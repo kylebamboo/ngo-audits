@@ -45,7 +45,14 @@ FL_SFTP_HOST = "sftp.floridados.gov"
 FL_SFTP_PORT = 22
 FL_SFTP_USER = "Public"
 FL_SFTP_PASS = "PubAccess1845!"
-FL_CORDATA_REMOTE_PATH = "/Public/doc/quarterly/cor/cordata.zip"
+FL_CORDATA_CANDIDATE_PATHS = (
+    "/Public/doc/quarterly/cor/cordata.zip",
+    "doc/quarterly/cor/cordata.zip",
+    "/Public/doc/Quarterly/Cor/cordata.zip",
+    "doc/Quarterly/Cor/cordata.zip",
+)
+FL_HTTPS_BASE = "https://sftp.floridados.gov"
+FL_EXPECTED_SHARDS = tuple(f"cordata{i}.txt" for i in range(10))
 
 SOCRATA_ENDPOINTS: dict[str, dict[str, str]] = {
     "PA": {
@@ -375,7 +382,14 @@ def stream_parse_fl_cordata_zip(
 
 
 def probe_fl_sunbiz_sftp(timeout_sec: int = 12) -> dict[str, Any]:
-    """Check whether Florida DOS SFTP (`Public` virtual root) is currently mounted."""
+    """Check whether Florida DOS SFTP (`Public` virtual root) or VShell HTTPS portal is mounted.
+
+    Tries lowercase and mixed-case chroot paths (`/Public/doc/quarterly/cor/cordata.zip`,
+    `doc/quarterly/cor/cordata.zip`, etc.), plus VShell HTTPS Data Access Portal fallback
+    (`https://sftp.floridados.gov`), logging `UNSCREENED_ARTIFACT_GAP (FL_SFTP_NO_VIRTUAL_ROOTS)`
+    cleanly whenever the backend SMB share is offline.
+    """
+    sftp_detail = ""
     try:
         import paramiko
 
@@ -392,30 +406,71 @@ def probe_fl_sunbiz_sftp(timeout_sec: int = 12) -> dict[str, Any]:
         )
         try:
             sftp = client.open_sftp()
-            stat = sftp.stat(FL_CORDATA_REMOTE_PATH)
+            for cand in FL_CORDATA_CANDIDATE_PATHS:
+                try:
+                    stat = sftp.stat(cand)
+                    sftp.close()
+                    client.close()
+                    return {
+                        "state": "FL",
+                        "status": "AVAILABLE",
+                        "transport": "sftp",
+                        "remote_path": cand,
+                        "expected_shards": list(FL_EXPECTED_SHARDS),
+                        "size_bytes": int(stat.st_size or 0),
+                    }
+                except OSError:
+                    continue
             sftp.close()
             client.close()
-            return {
-                "state": "FL",
-                "status": "AVAILABLE",
-                "remote_path": FL_CORDATA_REMOTE_PATH,
-                "size_bytes": int(stat.st_size or 0),
-            }
+            sftp_detail = "SFTP connected but cordata.zip not found in candidate quarterly paths"
         except Exception as exc:
             client.close()
-            return {
-                "state": "FL",
-                "status": "UNSCREENED_ARTIFACT_GAP",
-                "reason": "FL_SFTP_NO_VIRTUAL_ROOTS",
-                "detail": str(exc)[:240],
-            }
+            sftp_detail = str(exc)[:200]
     except Exception as exc:
-        return {
-            "state": "FL",
-            "status": "UNSCREENED_ARTIFACT_GAP",
-            "reason": "FL_SFTP_CONNECTION_ERROR",
-            "detail": str(exc)[:240],
-        }
+        sftp_detail = str(exc)[:200]
+
+    # Secondary fallback: VanDyke VShell HTTPS Data Access Portal (same official Public credentials)
+    https_detail = ""
+    try:
+        with httpx.Client(timeout=timeout_sec, follow_redirects=True) as hclient:
+            for cand in FL_CORDATA_CANDIDATE_PATHS:
+                url = f"{FL_HTTPS_BASE}/{cand.lstrip('/')}"
+                resp = hclient.head(url, auth=(FL_SFTP_USER, FL_SFTP_PASS))
+                if resp.status_code == 200:
+                    return {
+                        "state": "FL",
+                        "status": "AVAILABLE",
+                        "transport": "https_vshell",
+                        "remote_path": cand,
+                        "url": url,
+                        "expected_shards": list(FL_EXPECTED_SHARDS),
+                        "size_bytes": int(resp.headers.get("content-length") or 0),
+                    }
+                if resp.status_code == 550 or "No Virtual Roots" in resp.text:
+                    https_detail = "VShell HTTPS 550 No Virtual Roots (SMB share temporarily unmounted)"
+                    break
+                https_detail = f"VShell HTTPS HTTP {resp.status_code}"
+    except httpx.HTTPError as exc:
+        https_detail = f"HTTPS fallback error: {type(exc).__name__}"
+
+    return {
+        "state": "FL",
+        "status": "UNSCREENED_ARTIFACT_GAP",
+        "reason": "FL_SFTP_NO_VIRTUAL_ROOTS",
+        "sftp_detail": sftp_detail,
+        "https_detail": https_detail,
+        "daily_delta_template": "doc/cor/YYYYMMDDc.txt",
+        "expected_shards": list(FL_EXPECTED_SHARDS),
+    }
+
+
+def build_fl_daily_delta_path(yyyymmdd: str) -> str:
+    """Return the official Florida DOS daily delta file path (`doc/cor/YYYYMMDDc.txt`)."""
+    digits = re.sub(r"[^0-9]", "", yyyymmdd)
+    if len(digits) != 8:
+        raise ValueError(f"Expected YYYYMMDD date, got {yyyymmdd!r}")
+    return f"doc/cor/{digits}c.txt"
 
 
 # ---------------------------------------------------------------------------

@@ -146,6 +146,10 @@ configs:
     data_files:
       - split: train
         path: data/detector_leads_d05_table_clone_and_entropy_leads/*.parquet
+  - config_name: detector_leads_d10_co_located_hybrids_and_vendor_self_dealing_leads
+    data_files:
+      - split: train
+        path: data/detector_leads_d10_co_located_hybrids_and_vendor_self_dealing_leads/*.parquet
 ---
 
 # USAID Full-History Public Ledger (1946–2026)
@@ -228,6 +232,9 @@ ORDER BY 1;
    - **Physical Street & CAGE Enrichment (`sam_crosswalk_entities`, `sam_shared_address_clusters`):** Stream-filtered from `piercewetter3/irs-990-parsed` (`CC0-1.0`), attaching `CAGE` codes (`29,587`) and exact physical street addresses (`30,472 / 30,472`) across `entity_crosswalk` UEIs and isolating `781` deterministic multi-UEI shared-address clusters (e.g., `44 FARNSWORTH ST BOSTON MA` hybrid `FOR_PROFIT` + `US_501C3` JSI/World Education cluster; `4800 WESTFIELDS BLVD CHANTILLY VA` 8-UEI PAE/Amentum/DynCorp cluster).
    - **Authoritative EIN Bridge (`sam_authoritative_ein_matches`):** Resolves `3,020` unique EINs for `entity_crosswalk` entities lacking EINs and `4,330` unique EINs for Form 990 `Part VII-B` (`>$100k`) contractors while strictly quarantining ambiguous multi-EIN name collisions (`AMBIGUOUS_MULTI_EIN`).
    - **State Corporate Registry Fence:** Local state Secretary of State extracts (`PA`, `NY`, `CO`, `CT`, `OR`, `TX`, `FL`) under `data/parquet/state_registries/` are **strictly excluded** from this public Hugging Face dataset via hard fence in `export_hf.py`.
+11. **`v1.6` `d10` Co-Located Twin-Shell Hybrids, Same-Roof FSRS Loops & Physical ZIP5 Disambiguation:**
+   - **Physical `(state, zip5)` Disambiguation & Commercial RA Tagging:** Rescued `+108` quarantined `Part VII-B` contractor collisions (`75` EINs) and `+19` crosswalk collisions (`19` EINs) via unique `(state, zip5)` match (`ZIP5_DISAMBIGUATED_EIN`), while tagging commercial registered-agent / coworking hubs as `COMMERCIAL_RA_OR_COWORKING`.
+   - **`d10_co_located_hybrids_and_vendor_self_dealing` (Passed M3 Gate: `10.0×` enrichment, `1.10%` FDR, `p = 0.00498`):** Emits `26` public leads across non-RA `PHYSICAL_HQ_CLUSTER` addresses (`16` `d10a` co-located `US_501C3` + `FOR_PROFIT` hybrid clusters `>= $25M`, led by `44 FARNSWORTH ST` `$6.14B` with `$284.45M` Part VII-B & `$59.09M` Schedule L cross-boundary flows; `10` `d10b` same-roof `FSRS` sub-award loops `>= $1M`, led by `$254.54M` CEPPS $\rightarrow$ IRI and `$12.65M` JSI $\rightarrow$ World Education; `0` false-positive `d10c` leads after filtering foreign qualifications and 501(c)(3) hospital/university trustee interlocks).
 
 ---
 

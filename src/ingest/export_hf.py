@@ -253,6 +253,7 @@ def export_hf_usaid_dataset(
             "d05_table_clone_and_entropy_leads",
             "d08_redaction_share_drift_leads",
             "d09_forprofit_retention_and_insider_leads",
+            "d10_co_located_hybrids_and_vendor_self_dealing_leads",
         }
         leads_dir = src_root / "detector_leads"
         if leads_dir.exists():

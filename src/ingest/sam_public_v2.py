@@ -193,11 +193,14 @@ def ingest_sam_public_v2_and_ein_bridge(
         if has_awards:
             oblig_cte = f"""
                 uei_oblig AS (
-                    SELECT UPPER(TRIM(recipient_uei)) AS uei, SUM(CAST(net_obligated AS DOUBLE)) AS total_oblig_usd
+                    SELECT
+                        UPPER(TRIM(recipient_uei)) AS uei,
+                        SUM(CAST(net_obligated AS DOUBLE)) AS total_oblig_usd,
+                        ANY_VALUE(NULLIF(UPPER(TRIM(recipient_parent_uei)), '')) AS parent_uei
                     FROM (
-                        SELECT recipient_uei, net_obligated FROM read_parquet('{_esc(awards_standalone)}')
+                        SELECT recipient_uei, recipient_parent_uei, net_obligated FROM read_parquet('{_esc(awards_standalone)}')
                         UNION ALL
-                        SELECT recipient_uei, net_obligated FROM read_parquet('{_esc(awards_child)}')
+                        SELECT recipient_uei, recipient_parent_uei, net_obligated FROM read_parquet('{_esc(awards_child)}')
                     )
                     WHERE recipient_uei IS NOT NULL AND TRIM(recipient_uei) <> ''
                     GROUP BY 1
@@ -206,7 +209,11 @@ def ingest_sam_public_v2_and_ein_bridge(
         else:
             oblig_cte = """
                 uei_oblig AS (
-                    SELECT CAST(NULL AS VARCHAR) AS uei, CAST(0.0 AS DOUBLE) AS total_oblig_usd WHERE 1 = 0
+                    SELECT
+                        CAST(NULL AS VARCHAR) AS uei,
+                        CAST(0.0 AS DOUBLE) AS total_oblig_usd,
+                        CAST(NULL AS VARCHAR) AS parent_uei
+                    WHERE 1 = 0
                 )
             """
 
@@ -218,35 +225,52 @@ def ingest_sam_public_v2_and_ein_bridge(
                 enriched AS (
                     SELECT
                         s.*,
-                        COALESCE(o.total_oblig_usd, 0.0) AS total_oblig_usd
+                        COALESCE(o.total_oblig_usd, 0.0) AS total_oblig_usd,
+                        COALESCE(o.parent_uei, s.uei) AS effective_parent_uei
                     FROM read_parquet('{sam_dst_esc}') s
                     LEFT JOIN uei_oblig o ON s.uei = o.uei
                     WHERE s.phy_addr_norm IS NOT NULL
                       AND s.entity_class <> 'REDACTED_AGGREGATE_BUCKET'
                       AND NOT REGEXP_MATCHES(UPPER(COALESCE(s.phy_line1, '')), '^(P\\.?\\s*O\\.?\\s*BOX|PO BOX|POST OFFICE BOX|EMBASSY|USAID|U S EMBASSY|DEPARTMENT OF STATE|N/A|NONE|UNKNOWN)')
+                ),
+                grouped AS (
+                    SELECT
+                        phy_addr_norm,
+                        ANY_VALUE(phy_line1) AS sample_phy_line1,
+                        ANY_VALUE(phy_city) AS phy_city,
+                        ANY_VALUE(phy_state) AS phy_state,
+                        ANY_VALUE(phy_zip5) AS phy_zip5,
+                        ANY_VALUE(phy_country) AS phy_country,
+                        COUNT(DISTINCT uei) AS distinct_uei_count,
+                        COUNT(DISTINCT effective_parent_uei) AS distinct_parent_uei_count,
+                        COUNT(DISTINCT legal_name_norm) AS distinct_legal_name_count,
+                        COUNT(DISTINCT entity_class) AS distinct_entity_class_count,
+                        ROUND(SUM(total_oblig_usd), 2) AS cluster_total_oblig_usd,
+                        STRING_AGG(DISTINCT entity_class, ',' ORDER BY entity_class) AS entity_classes,
+                        STRING_AGG(uei || ':' || COALESCE(legal_name, ''), ' ; ' ORDER BY total_oblig_usd DESC, uei) AS member_ueis_and_names
+                    FROM enriched
+                    GROUP BY phy_addr_norm
+                    HAVING COUNT(DISTINCT uei) >= 2 AND COUNT(DISTINCT legal_name_norm) >= 2
                 )
                 SELECT
-                    phy_addr_norm,
-                    ANY_VALUE(phy_line1) AS sample_phy_line1,
-                    ANY_VALUE(phy_city) AS phy_city,
-                    ANY_VALUE(phy_state) AS phy_state,
-                    ANY_VALUE(phy_zip5) AS phy_zip5,
-                    ANY_VALUE(phy_country) AS phy_country,
-                    COUNT(DISTINCT uei) AS distinct_uei_count,
-                    COUNT(DISTINCT legal_name_norm) AS distinct_legal_name_count,
-                    COUNT(DISTINCT entity_class) AS distinct_entity_class_count,
-                    ROUND(SUM(total_oblig_usd), 2) AS cluster_total_oblig_usd,
-                    STRING_AGG(DISTINCT entity_class, ',' ORDER BY entity_class) AS entity_classes,
-                    STRING_AGG(uei || ':' || COALESCE(legal_name, ''), ' ; ' ORDER BY total_oblig_usd DESC, uei) AS member_ueis_and_names
-                FROM enriched
-                GROUP BY phy_addr_norm
-                HAVING COUNT(DISTINCT uei) >= 2 AND COUNT(DISTINCT legal_name_norm) >= 2
+                    *,
+                    CASE
+                        WHEN distinct_parent_uei_count >= 15
+                          OR REGEXP_MATCHES(
+                                UPPER(phy_addr_norm || ' ' || COALESCE(member_ueis_and_names, '')),
+                                '(CORPORATION SERVICE|C ?T CORPORATION|COGENCY GLOBAL|REGISTERED AGENTS INC|REGUS|WEWORK|251 LITTLE FALLS DR|1209 ORANGE ST|1800 F ST NW)'
+                             )
+                        THEN 'COMMERCIAL_RA_OR_COWORKING'
+                        ELSE 'PHYSICAL_HQ_CLUSTER'
+                    END AS cluster_address_type
+                FROM grouped
             """,
             dest_path=cluster_dst,
             order_by="cluster_total_oblig_usd DESC, distinct_uei_count DESC, phy_addr_norm",
         )
 
         # 3. AuthoritativeEin bridge for entity_crosswalk (missing EIN) + Part VII-B contractors
+        #    with deterministic physical (state, zip5) disambiguation of AMBIGUOUS_MULTI_EIN collisions.
         p7b_union_sql = ""
         if part7b_files:
             p7b_paths_sql = ", ".join(f"'{_esc(p)}'" for p in part7b_files)
@@ -257,10 +281,26 @@ def ingest_sam_public_v2_and_ein_bridge(
                     ein AS source_key,
                     contractor_name AS raw_name,
                     REGEXP_REPLACE({normalize_org_name_sql('contractor_name')}, '\\s+', ' ', 'g') AS name_norm,
-                    CAST(NULL AS VARCHAR) AS entity_class
+                    CAST(NULL AS VARCHAR) AS entity_class,
+                    NULLIF(UPPER(TRIM(COALESCE(contractor_state, ''))), '') AS target_state,
+                    NULLIF(LEFT(REGEXP_REPLACE(COALESCE(contractor_zip5, ''), '[^0-9]', '', 'g'), 5), '') AS target_zip5
                 FROM read_parquet([{p7b_paths_sql}], union_by_name=true)
                 WHERE contractor_name IS NOT NULL AND TRIM(contractor_name) <> ''
             """
+
+        bmf_path = parquet_root / "irs_eo_bmf.parquet"
+        bmf_geo_sql = (
+            f"""
+            SELECT
+                LPAD(REGEXP_REPLACE(COALESCE(ein, ''), '[^0-9]', '', 'g'), 9, '0') AS ein_clean,
+                NULLIF(UPPER(TRIM(COALESCE(state, ''))), '') AS geo_state,
+                NULLIF(LEFT(REGEXP_REPLACE(COALESCE(zip5, ''), '[^0-9]', '', 'g'), 5), '') AS geo_zip5
+            FROM read_parquet('{_esc(bmf_path)}')
+            WHERE ein IS NOT NULL
+            """
+            if bmf_path.exists()
+            else "SELECT CAST(NULL AS VARCHAR) AS ein_clean, CAST(NULL AS VARCHAR) AS geo_state, CAST(NULL AS VARCHAR) AS geo_zip5 WHERE 1 = 0"
+        )
 
         ein_dst = target_dir / "authoritative_ein_matches.parquet"
         ein_res = write_sorted_zstd_parquet(
@@ -272,18 +312,23 @@ def ingest_sam_public_v2_and_ein_bridge(
                         source_key,
                         raw_name,
                         name_norm,
-                        entity_class
+                        entity_class,
+                        target_state,
+                        target_zip5
                     FROM (
                         SELECT
                             'ENTITY_CROSSWALK_NO_EIN' AS target_source,
-                            canonical_entity_id AS source_key,
-                            canonical_name_norm AS raw_name,
-                            REGEXP_REPLACE({normalize_org_name_sql('canonical_name_norm')}, '\\s+', ' ', 'g') AS name_norm,
-                            entity_class
-                        FROM read_parquet('{cw_esc}')
-                        WHERE (ein IS NULL OR TRIM(ein) = '')
-                          AND entity_class <> 'REDACTED_AGGREGATE_BUCKET'
-                          AND canonical_name_norm IS NOT NULL AND TRIM(canonical_name_norm) <> ''
+                            c.canonical_entity_id AS source_key,
+                            c.canonical_name_norm AS raw_name,
+                            REGEXP_REPLACE({normalize_org_name_sql('c.canonical_name_norm')}, '\\s+', ' ', 'g') AS name_norm,
+                            c.entity_class,
+                            NULLIF(UPPER(TRIM(COALESCE(s.phy_state, ''))), '') AS target_state,
+                            NULLIF(LEFT(REGEXP_REPLACE(COALESCE(s.phy_zip5, ''), '[^0-9]', '', 'g'), 5), '') AS target_zip5
+                        FROM read_parquet('{cw_esc}') c
+                        LEFT JOIN read_parquet('{sam_dst_esc}') s ON UPPER(TRIM(c.uei)) = s.uei
+                        WHERE (c.ein IS NULL OR TRIM(c.ein) = '')
+                          AND c.entity_class <> 'REDACTED_AGGREGATE_BUCKET'
+                          AND c.canonical_name_norm IS NOT NULL AND TRIM(c.canonical_name_norm) <> ''
                         {p7b_union_sql}
                     )
                     WHERE LENGTH(name_norm) >= 4
@@ -309,6 +354,37 @@ def ingest_sam_public_v2_and_ein_bridge(
                         ARG_MAX(auth_sample_name, total_filings_count) AS auth_sample_name
                     FROM auth_raw
                     GROUP BY name_norm
+                ),
+                ein_geo AS (
+                    SELECT DISTINCT ein_clean, geo_state, geo_zip5
+                    FROM (
+                        {bmf_geo_sql}
+                        UNION ALL
+                        SELECT
+                            LPAD(REGEXP_REPLACE(COALESCE(crosswalk_ein, ''), '[^0-9]', '', 'g'), 9, '0') AS ein_clean,
+                            NULLIF(UPPER(TRIM(COALESCE(phy_state, ''))), '') AS geo_state,
+                            NULLIF(LEFT(REGEXP_REPLACE(COALESCE(phy_zip5, ''), '[^0-9]', '', 'g'), 5), '') AS geo_zip5
+                        FROM read_parquet('{sam_dst_esc}')
+                        WHERE crosswalk_ein IS NOT NULL AND TRIM(crosswalk_ein) <> ''
+                    )
+                    WHERE geo_zip5 IS NOT NULL AND LENGTH(ein_clean) = 9
+                ),
+                zip_disambig AS (
+                    SELECT
+                        t.target_source,
+                        t.source_key,
+                        t.name_norm,
+                        t.target_zip5,
+                        COUNT(DISTINCT r.ein_clean) AS zip_cand_count,
+                        ANY_VALUE(r.ein_clean) AS zip_unique_ein
+                    FROM targets t
+                    INNER JOIN auth_raw r ON t.name_norm = r.name_norm
+                    INNER JOIN ein_geo g
+                      ON r.ein_clean = g.ein_clean
+                     AND g.geo_zip5 = t.target_zip5
+                     AND (t.target_state IS NULL OR g.geo_state IS NULL OR g.geo_state = t.target_state)
+                    WHERE t.target_zip5 IS NOT NULL
+                    GROUP BY 1, 2, 3, 4
                 )
                 SELECT
                     t.target_source,
@@ -316,16 +392,21 @@ def ingest_sam_public_v2_and_ein_bridge(
                     t.raw_name,
                     t.name_norm,
                     t.entity_class,
+                    t.target_state,
+                    t.target_zip5,
                     CASE
                         WHEN a.candidate_ein_count = 1 AND a.top_ein_count >= 2 THEN 'UNIQUE_AUTHORITATIVE_EIN'
                         WHEN a.candidate_ein_count = 1 THEN 'SINGLETON_AUTHORITATIVE_EIN'
                         WHEN a.candidate_ein_count > 1 AND a.top_ein_count >= 5 * (a.total_evidence_count - a.top_ein_count) THEN 'DOMINANT_AUTHORITATIVE_EIN'
+                        WHEN a.candidate_ein_count > 1 AND COALESCE(z.zip_cand_count, 0) = 1 THEN 'ZIP5_DISAMBIGUATED_EIN'
                         ELSE 'AMBIGUOUS_MULTI_EIN'
                     END AS match_status,
                     CASE
                         WHEN a.candidate_ein_count = 1
                           OR (a.candidate_ein_count > 1 AND a.top_ein_count >= 5 * (a.total_evidence_count - a.top_ein_count))
                         THEN a.top_ein
+                        WHEN a.candidate_ein_count > 1 AND COALESCE(z.zip_cand_count, 0) = 1
+                        THEN z.zip_unique_ein
                         ELSE NULL
                     END AS matched_ein,
                     a.candidate_ein_count,
@@ -335,6 +416,11 @@ def ingest_sam_public_v2_and_ein_bridge(
                     'CC0-1.0:piercewetter3/irs-990-parsed/AuthoritativeEin' AS source_license
                 FROM targets t
                 INNER JOIN auth_agg a ON t.name_norm = a.name_norm
+                LEFT JOIN zip_disambig z
+                  ON t.target_source = z.target_source
+                 AND t.source_key = z.source_key
+                 AND t.name_norm = z.name_norm
+                 AND COALESCE(t.target_zip5, '') = COALESCE(z.target_zip5, '')
             """,
             dest_path=ein_dst,
             order_by="target_source, match_status, name_norm, source_key",
