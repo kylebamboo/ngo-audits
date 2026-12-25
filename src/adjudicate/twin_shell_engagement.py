@@ -562,15 +562,20 @@ def run_farnsworth_twin_shell_3lab_engagement(
             elif err:
                 r1_errors[ch] = err
 
+    (eng_dir / "r1_verdicts.json").write_text(
+        json.dumps([v.model_dump(mode="json") for v in r1_verdicts], indent=2) + "\n",
+        encoding="utf-8",
+    )
+
     route_r1 = route_three_lab_verdicts(r1_verdicts) if len(r1_verdicts) == 3 else None
 
     # Auto-EQCR Round 2 if split (1/3 or 2/3)
     final_verdicts = list(r1_verdicts)
     r2_verdicts: list[VerdictJSON] = []
     route_final = route_r1
-    if run_eqcr_if_split and route_r1 and route_r1.destination == "CROSS_EXAM":
-        confirming = [v for v in r1_verdicts if v.verdict == "DISCREPANCY_CONFIRMED"]
-        dissenting = [v for v in r1_verdicts if v.verdict != "DISCREPANCY_CONFIRMED"]
+    if run_eqcr_if_split and route_r1 and route_r1.status == "CROSS_EXAM":
+        confirming = [v for v in r1_verdicts if v.verdict_label == "DISCREPANCY_CONFIRMED"]
+        dissenting = [v for v in r1_verdicts if v.verdict_label != "DISCREPANCY_CONFIRMED"]
         spec_by_ch = {s.lab_channel: s for s in lab_specs}
         updated: dict[LabChannel, VerdictJSON] = {v.lab_channel: v for v in r1_verdicts}
         cross_exam_payload = {
@@ -578,9 +583,11 @@ def run_farnsworth_twin_shell_3lab_engagement(
             "round1_confirming_verdicts": [
                 {
                     "lab_channel": cv.lab_channel,
-                    "verdict": cv.verdict,
-                    "confidence": cv.confidence,
-                    "recomputed_math": cv.recomputed_math,
+                    "verdict_label": cv.verdict_label,
+                    "entity_identity_confidence": cv.entity_identity_confidence,
+                    "recomputed_inflow_usd": str(cv.recomputed_inflow_usd),
+                    "recomputed_outflow_usd": str(cv.recomputed_outflow_usd),
+                    "recomputed_delta_usd": str(cv.recomputed_delta_usd),
                     "citations": [c.model_dump() for c in cv.citations],
                     "summary_note": cv.summary_note,
                 }
@@ -597,7 +604,7 @@ def run_farnsworth_twin_shell_3lab_engagement(
                     packet_path=manifest_path,
                     cross_exam_payload={
                         **cross_exam_payload,
-                        "your_round1_verdict": dv.verdict,
+                        "your_round1_verdict": dv.verdict_label,
                         "your_round1_summary": dv.summary_note,
                     },
                     timeout_seconds=float(timeout_sec),
@@ -606,54 +613,93 @@ def run_farnsworth_twin_shell_3lab_engagement(
                 updated[dv.lab_channel] = rv
             except Exception as exc:
                 r1_errors[f"{dv.lab_channel}_r2"] = str(exc)[:300]
+        (eng_dir / "r2_verdicts.json").write_text(
+            json.dumps([v.model_dump(mode="json") for v in r2_verdicts], indent=2) + "\n",
+            encoding="utf-8",
+        )
         final_verdicts = list(updated.values())
         if len(final_verdicts) == 3:
             route_final = route_three_lab_verdicts(final_verdicts)
 
     # Persist packet & verdicts to PostgreSQL
+    return _persist_and_render_twin_shell(
+        packet_id=packet_id,
+        binder=binder,
+        manifest=manifest,
+        b_sha=b_sha,
+        s_sha=s_sha,
+        exposure_usd=exposure_usd,
+        r1_verdicts=r1_verdicts,
+        r2_verdicts=r2_verdicts,
+        route_r1=route_r1,
+        route_final=route_final,
+        final_verdicts=final_verdicts,
+        elapsed_sec=round(time.monotonic() - t0, 1),
+        errors=r1_errors,
+    )
+
+
+def _persist_and_render_twin_shell(
+    *,
+    packet_id: str,
+    binder: dict[str, Any],
+    manifest: Any,
+    b_sha: str,
+    s_sha: str,
+    exposure_usd: float,
+    r1_verdicts: list[VerdictJSON],
+    r2_verdicts: list[VerdictJSON],
+    route_r1: Any,
+    route_final: Any,
+    final_verdicts: list[VerdictJSON],
+    elapsed_sec: float,
+    errors: dict[str, str],
+) -> dict[str, Any]:
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO suspect_packets (
                     packet_id, detector_id, award_identifier, constant_dollars,
-                    manifest_json, artifact_sha256s, routing_status
+                    manifest_json, artifact_sha256s, status
                 ) VALUES (%s::uuid, %s, %s, %s, %s::jsonb, %s, %s)
-                ON CONFLICT (packet_id) DO UPDATE SET routing_status = EXCLUDED.routing_status
+                ON CONFLICT (packet_id) DO UPDATE SET status = EXCLUDED.status, updated_at = now()
                 """,
                 (
                     packet_id,
                     "d10_co_located_hybrids_and_vendor_self_dealing",
                     f"D10A_HYBRID:{FARNSWORTH_ADDR}",
                     Decimal(str(round(exposure_usd, 2))),
-                    manifest.model_dump_json(),
+                    manifest.model_dump_json() if hasattr(manifest, "model_dump_json") else json.dumps(manifest),
                     [b_sha, s_sha],
-                    route_final.destination if route_final else "INCOMPLETE",
+                    route_final.status if route_final else "INCOMPLETE",
                 ),
             )
             for rnd, vlist in ((1, r1_verdicts), (2, r2_verdicts)):
                 for v in vlist:
+                    recomputed_math = {
+                        "recomputed_inflow_usd": str(v.recomputed_inflow_usd),
+                        "recomputed_outflow_usd": str(v.recomputed_outflow_usd),
+                        "recomputed_delta_usd": str(v.recomputed_delta_usd),
+                        "entity_identity_confidence": float(v.entity_identity_confidence),
+                        "summary_note": v.summary_note,
+                    }
                     cur.execute(
                         """
                         INSERT INTO model_verdicts (
-                            packet_id, lab_channel, model_name, round_number, verdict,
-                            confidence, recomputed_math_json, citations_json,
-                            harmless_checklist_json, summary_note
-                        ) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s)
-                        ON CONFLICT (packet_id, lab_channel, round_number) DO UPDATE
-                        SET verdict = EXCLUDED.verdict, summary_note = EXCLUDED.summary_note
+                            verdict_id, packet_id, lab_channel, round_number, verdict_label,
+                            recomputed_math_json, citations_json, harmless_checklist_json, llm_cost_usd
+                        ) VALUES (%s::uuid, %s::uuid, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, 0.0000)
                         """,
                         (
+                            str(uuid.uuid4()),
                             packet_id,
                             v.lab_channel,
-                            v.model_name,
                             rnd,
-                            v.verdict,
-                            float(v.confidence),
-                            json.dumps(v.recomputed_math),
+                            v.verdict_label,
+                            json.dumps(recomputed_math),
                             json.dumps([c.model_dump() for c in v.citations]),
-                            v.harmless_accounting_checklist.model_dump_json(),
-                            v.summary_note,
+                            v.harmless_checklist.model_dump_json(),
                         ),
                     )
 
@@ -668,14 +714,16 @@ def run_farnsworth_twin_shell_3lab_engagement(
         "- **Co-Located Entities:** `John Snow, Incorporated` (`FOR_PROFIT`, UEI `UJEKQ1HZQCW5`, DOL EIN `04-2578580`) + `JSI Research & Training Institute, Inc.` (`US_501C3`, EIN `04-2679824`, UEI `LKTNULLR6FL6`) + `World Education, Inc.` (`US_501C3`, EIN `13-1804349`, UEI `FHJYG4BAAZ36`)",
         f"- **Total Cluster Federal Obligations:** `${binder['total_cluster_usaspending_nominal_usd']:,.2f}` nominal / `${exposure_usd:,.2f}` constant 2026 USD",
         f"- **Workpaper Binder SHA-256:** `{b_sha}`",
-        f"- **Round-1 Routing:** `{route_r1.destination if route_r1 else 'INCOMPLETE'}` (`{route_r1.confirmed_count if route_r1 else 0}/3` confirmed)",
-        f"- **Final Routing:** `{route_final.destination if route_final else 'INCOMPLETE'}` (`{route_final.confirmed_count if route_final else 0}/3` confirmed)",
+        f"- **Round-1 Routing:** `{route_r1.status if route_r1 else 'INCOMPLETE'}` (`{len(route_r1.confirming_labs) if route_r1 else 0}/3` confirmed)",
+        f"- **Final Routing:** `{route_final.status if route_final else 'INCOMPLETE'}` (`{len(route_final.confirming_labs) if route_final else 0}/3` confirmed)",
         "",
         "## 3-Lab Verdicts",
         "",
     ]
     for v in final_verdicts:
-        lines.append(f"### `{v.lab_channel}` (`{v.model_name}`) — `{v.verdict}` (confidence `{v.confidence:.2f}`)")
+        lines.append(
+            f"### `{v.lab_channel}` (Round `{v.round_number}`) — `{v.verdict_label}` (identity confidence `{v.entity_identity_confidence:.2f}`)"
+        )
         lines.append("")
         lines.append(v.summary_note)
         lines.append("")
@@ -686,13 +734,53 @@ def run_farnsworth_twin_shell_3lab_engagement(
         "phy_addr_norm": FARNSWORTH_ADDR,
         "binder_sha256": b_sha,
         "dossier_path": str(dossier_path),
-        "elapsed_sec": round(time.monotonic() - t0, 1),
-        "round1_verdicts": {v.lab_channel: {"verdict": v.verdict, "confidence": v.confidence} for v in r1_verdicts},
-        "round2_verdicts": {v.lab_channel: {"verdict": v.verdict, "confidence": v.confidence} for v in r2_verdicts},
-        "final_destination": route_final.destination if route_final else "INCOMPLETE",
-        "final_confirmed_count": route_final.confirmed_count if route_final else 0,
-        "errors": r1_errors,
+        "elapsed_sec": elapsed_sec,
+        "round1_verdicts": {
+            v.lab_channel: {"verdict": v.verdict_label, "confidence": v.entity_identity_confidence}
+            for v in r1_verdicts
+        },
+        "round2_verdicts": {
+            v.lab_channel: {"verdict": v.verdict_label, "confidence": v.entity_identity_confidence}
+            for v in r2_verdicts
+        },
+        "final_status": route_final.status if route_final else "INCOMPLETE",
+        "final_target_channel": route_final.target_channel if route_final else None,
+        "final_confirmed_count": len(route_final.confirming_labs) if route_final else 0,
+        "errors": errors,
     }
+
+
+def persist_saved_engagement_dir(eng_dir: Path) -> dict[str, Any]:
+    """Persist an already-completed Round-1/Round-2 engagement folder to Postgres and render its dossier."""
+    manifest = json.loads((eng_dir / "binder_manifest.json").read_text(encoding="utf-8"))
+    binder = json.loads((eng_dir / "binder_data.json").read_text(encoding="utf-8"))
+    r1 = [VerdictJSON.model_validate(x) for x in json.loads((eng_dir / "r1_verdicts.json").read_text(encoding="utf-8"))]
+    r2_p = eng_dir / "r2_verdicts.json"
+    r2 = [VerdictJSON.model_validate(x) for x in json.loads(r2_p.read_text(encoding="utf-8"))] if r2_p.exists() else []
+    updated: dict[LabChannel, VerdictJSON] = {v.lab_channel: v for v in r1}
+    for v in r2:
+        updated[v.lab_channel] = v
+    final_v = list(updated.values())
+    route_r1 = route_three_lab_verdicts(r1) if len(r1) == 3 else None
+    route_final = route_three_lab_verdicts(final_v) if len(final_v) == 3 else route_r1
+    arts = manifest.get("artifacts", [])
+    b_sha = arts[0]["sha256"] if len(arts) > 0 else ""
+    s_sha = arts[1]["sha256"] if len(arts) > 1 else ""
+    return _persist_and_render_twin_shell(
+        packet_id=str(manifest["packet_id"]),
+        binder=binder,
+        manifest=manifest,
+        b_sha=b_sha,
+        s_sha=s_sha,
+        exposure_usd=float(binder["total_cluster_usaspending_const_2026_usd"]),
+        r1_verdicts=r1,
+        r2_verdicts=r2,
+        route_r1=route_r1,
+        route_final=route_final,
+        final_verdicts=final_v,
+        elapsed_sec=0.0,
+        errors={},
+    )
 
 
 if __name__ == "__main__":
