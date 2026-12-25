@@ -1,0 +1,213 @@
+# `usaid-audit` / Generic NGO Forensic Audit Runbook
+
+> **Design Principle (Big 4 Engagement Pattern):** Separate **universal nonprofit accounting invariants** (`Core`) from **funding-source & sector supplements** (`Packs`), wired dynamically at runtime by a zero-token **Auto-Scoping Entity Profiler (`Step 0`)** and governed by **3-Tier Namespaced Code-as-Memory**.
+>
+> This keeps every audit engagement **cent-exact in SQL/DuckDB** while allowing lift-and-shift across any U.S. nonprofit—international USAID implementers, domestic hospital foundations, housing/homelessness charities, university affiliates, or `(c)(3)/(c)(4)` advocacy clusters—without leaking agency-specific assumptions.
+
+---
+
+## 0. Standing Operational Guardrails
+
+1. **Zero-Token First, Lock-Free Compute:**
+   - Query immutable ZSTD Parquet tables (`data/parquet/`) in place via ephemeral `:memory:` DuckDB connections; never write `.duckdb` files to disk.
+   - Store mutable workflow state (`entity_crosswalk`, `dark_edge_queue`, `harvester_budget_ledger`, `suspect_packets`, `model_verdicts`) exclusively in PostgreSQL 16+ (`postgresql://localhost:5432/usaid_audit`).
+2. **Approved 3-Lab Blind Adjudication Fleet (Strict Non-Claude Isolation):**
+   - `#ngo-usaid-codex` — `codex-acp` (`gpt-6.2-sol`, `effort=high`)
+   - `#ngo-usaid-neon` — `agy acp --sandbox` (`gemini-4-neon-high`)
+   - `#ngo-usaid-deepseek` — `goose acp` (`deepseek-flash`)
+   - Each lab receives an identical self-contained `SuspectPacket` (`2–8` SHA-256-indexed artifacts) with zero cross-lab visibility in Round 1.
+3. **Transport & Anti-Bot Discipline:**
+   - Strictly `httpx`-first (`src/harvester/transport.py`). Never invoke LLM browsing endpoints (`/api/v4/runs`, `/api/v4/sessions`, `Agent`). Never bypass CAPTCHAs, WAFs, or login gates—log blocked portals and unreadable scanned PDFs explicitly as `UNSCREENED_ARTIFACT_GAP`.
+4. **Statutory Public-Data Fence (`5 U.S.C. § 13107(c)`):**
+   - Congressional/executive personal financial disclosures (`data/parquet/stage1c/`) stay strictly local and are never exported to public datasets (`usaid/` / `kylebamboo/usaid-full-history` on Hugging Face).
+5. **Evidentiary Standard (GAGAS 5-Cs):**
+   - State strictly verifiable numerical and documentary discrepancies (**Criteria, Condition, Context, Effect, Cause/Gap**) backed by exact XML XPaths, `generated_unique_award_id`s, PDF page/table coordinates, and SHA-256 digests. Never assert fraud, motive, or unlawful intent.
+
+---
+
+## 1. Step 0: Auto-Scoping `entity_profile.json` (Capability Discovery)
+
+Before invoking any LLM lab or mounting domain packs, run a zero-token SQL profiler against `irs_eo_bmf.parquet`, `irs990_core.parquet`, `irs990_schedules_*.parquet`, `normalized/entity_crosswalk.parquet`, and federal/external inflow indices from a single `EIN` (or target slug) to emit `entity_profile.json`:
+
+```json
+{
+  "ein": "132702768",
+  "canonical_entity_id": "...",
+  "org_name": "PACT INC",
+  "tax_filing_archetype": "501C3_CHARITY",
+  "inflow_regimes": ["FEDERAL_ASSISTANCE", "INSTITUTIONAL_PHILANTHROPY"],
+  "delivery_topology": ["CROSS_BORDER", "DIRECT_OPERATIONS"],
+  "boundary_topology": "MULTI_ENTITY_CLUSTER",
+  "schedule_r_cluster_eins": ["132702768", "455008824", "522131854", "824838175"],
+  "has_990_part_ix": true,
+  "has_schedule_f": true,
+  "has_schedule_i": false,
+  "has_schedule_l": true,
+  "has_fac_single_audits": true,
+  "mounted_packs": ["federal_2cfr200", "cross_border_aid"]
+}
+```
+
+### Capability Dimensions Detected in Step 0
+
+| Dimension | Enum Values | Routing Effect |
+| :--- | :--- | :--- |
+| **Tax & Filing Archetype** | `501C3_CHARITY`, `501C3_PRIVATE_FOUNDATION` (`990-PF`), `501C4_ADVOCACY`, `CHURCH_OR_GROUP_EXEMPT` | Tags religious/group-exemption non-990 filers (e.g., USCCB group `0928` / CRS) as `FORM_990_EXEMPT_CHURCH_AFFILIATE` and routes to external grantor/contract ledgers instead of empty 990 schedules. |
+| **Inflow Regime** | `FEDERAL_ASSISTANCE`, `STATE_MUNICIPAL`, `INSTITUTIONAL_PHILANTHROPY`, `FEE_FOR_SERVICE` | Mounts `USAspending` + `FAC` (`federal_2cfr200`), state Socrata checkbooks (`state_local_procurement`), or reverse-indexed `990-PF` / `Schedule I` grantor inflows. |
+| **Delivery Topology** | `CROSS_BORDER` (`Schedule F > $0`), `DOMESTIC_PASS_THROUGH` (`Schedule I > $0`), `DIRECT_OPERATIONS` | Selects the right `Mission_Outflow_Channel` and adjusts expense denominators (subtracting domestic Schedule I pass-throughs for conduit NGOs like CEPPS). |
+| **Boundary Topology** | `STANDALONE_EIN`, `MULTI_ENTITY_CLUSTER` | When `Schedule R` discloses sister `(c)(3)`, `(c)(4)`, taxable corp, or disregarded LLC EINs, triggers mandatory cluster consolidation before testing Single Audits, LOE hours, or cost-shifting. |
+
+> **Non-Federal Data Lake Unlock (Reverse-Indexing Redacted `Schedule B`):** Public Form 990s redact incoming `Schedule B` donor schedules. To reconstruct institutional inflows for privately funded domestic NGOs, index outbound grants by `recipient_ein` across *all* IRS e-filers' **`Form 990 Schedule I`** and **`Form 990-PF Part XIV`**—rebuilding grantor-to-grantee cash flows from the payer side of the ledger.
+
+---
+
+## 2. Five Abstract Semantic Slots & Domain Adapters
+
+All runbook tests and workpapers bind to **five universal NGO conservation slots** rather than hardcoded agency tables. Step 0 binds concrete SQL views to each slot based on `entity_profile.json`:
+
+| Abstract Slot | Universal Forensic Question | USAID / Federal Aid Binding | Domestic / Foundation-Funded NGO Binding |
+| :--- | :--- | :--- | :--- |
+| **`External_Inflow_Ledger`** | Do third-party payer disbursements reconcile with `Part VIII` reported revenue? | `usaspending_prime` + `unified_subawards` + `fac_single_audits` SEFA + `doge_receipts` | Reverse-indexed `990-PF Part XIV` & `Schedule I` grants + state/municipal Socrata checkbooks |
+| **`Mission_Outflow_Channel`** | What share of net resources exits into verifiable program delivery? | `Schedule F` (`GREATEST(part1, part2)` to avoid double-count) net of `Schedule I` | `Schedule I` domestic sub-grants, `Part III` program outputs, or direct-service payroll |
+| **`Friction_And_Leakage_Pool`** | Is administrative/consultant capture rising faster than peers after GAAP controls? | `Part IX Col C (M&G)` + `Line 11g` fees + `Schedule J` (`d01_v3`, `ASU 2016-14` adjusted) | Same `Part IX` / `Line 11g` / `Schedule J` longitudinal drift (`(ntee, asu_2016_14_active)` demeaned) |
+| **`Insider_Counterparty_Graph`** | Are officers, relatives, or affiliates on the receiving end of vendor/loan flows? | `Part VII-A` + FFATA officers $\leftrightarrow$ `Schedule L` / `Schedule R` / `Part VII-B` | `Part VII-A` + Secretary of State LLC officers $\leftrightarrow$ `Schedule L` / `Schedule R` / `Part VII-B` |
+| **`Harmless_Accounting_Checklist`** | Which benign rules must all 3 labs explicitly test & rule out before confirming? | `NICRA`, multi-year forward funding, in-kind commodities (`98.007`), group exemptions, `ASU 2016-14` | `ASU 2016-14` step-shift, endowment/donor restrictions, fiscal-sponsorship pass-throughs, capital campaigns |
+
+---
+
+## 3. Modular Runbook Architecture (`Core` vs. `Packs` vs. `Targets`)
+
+To lift-and-shift cleanly to any new NGO without editing engine code, organize declarative workprograms into three layers:
+
+```text
+runbook/
+├── core/                                 # Runs on every 990-filing nonprofit
+│   ├── wp_01_entity_cluster_scope.yaml   # EIN/UEI/DUNS crosswalk, Schedule R cluster, BMF status
+│   ├── wp_02_governance_and_loe.yaml     # Board independence, Schedule-R-collapsed >90 hr/wk LOE, Sched J
+│   ├── wp_03_overhead_and_11g_drift.yaml # d01_v3: cohort-demeaned M&G + Line 11g (ASU 2016-14 aware)
+│   ├── wp_04_insider_transactions.yaml   # Schedule L Parts I-IV + Part VII-B >$100k contractor overlap
+│   └── wp_05_table_integrity.yaml        # d05: non-round multi-field table clones & LZMA compressibility
+├── packs/                                # Auto-mounted by Step 0 entity_profile.json
+│   ├── federal_2cfr200.yaml              # SEFA vs. USAspending, d02 DOGE bridge, d04 Single Audit cliffs, NICRA
+│   ├── cross_border_aid.yaml             # Schedule F, ForeignAssistance.gov deflators, d03 novation filter, IATI
+│   ├── c3_c4_advocacy_boundary.yaml      # Shared staff/facilities cost allocation, Schedule C lobbying, Sched R Pt V
+│   └── state_local_procurement.yaml      # State checkbooks, municipal contracts, Secretary of State LLC officers
+├── protocol/
+│   └── gagas_5cs_eqcr.yaml               # Immutable 3-lab blind -> Round-2 EQCR -> 5-Cs dossier & PR contract
+└── targets/
+    └── <target_slug>.yaml                # ~15-line brief for a new NGO engagement (only file needed per target)
+```
+
+### Example Core Workprogram Spec (`core/wp_03_overhead_and_11g_drift.yaml`)
+
+```yaml
+module_id: core.wp_03_overhead_and_11g_drift
+applies_when: "profile.has_990_part_ix == true"
+peer_stratum: ["ntee_major_group", "asu_2016_14_active"]
+regime_cutover: "tax_period_end >= DATE '2018-12-15'"  # FASB ASU 2016-14 (FY beginning after 2017-12-15)
+metrics_view: "v_d01_longitudinal_panel"
+statistical_gate:
+  type: "PERMUTATION_NULL"
+  min_enrichment: 5.0
+  max_empirical_fdr: 0.05
+benign_hypotheses_to_test:
+  - id: ASU_2016_14_RECLASS
+    rule: "One-time M&G jump on first return with tax_period_end >= 2018-12-15 without post-adoption drift or Line 11g surge"
+  - id: PASS_THROUGH_DENOMINATOR_SHIFT
+    rule: "Apparent M&G ratio jump caused by winding down low-overhead Schedule I or in-kind commodity pass-throughs"
+citation_contract:
+  require: ["ein", "tax_period_end", "xml_xpath_or_pdf_sha256", "cohort_demeaned_jump_pp", "post_asu_drift_pp"]
+```
+
+### Example Target Brief (`targets/example_new_ngo.yaml`)
+
+```yaml
+target_slug: example_domestic_housing_ngo
+ein: "XX-XXXXXXX"
+display_name: "Example Metro Housing Alliance"
+auto_profile: true
+force_packs:
+  - state_local_procurement
+target_exceptions:
+  - id: FY2021_HOSPITAL_MERGER
+    scope: TARGET_EXCEPTION
+    note: "Absorbed affiliated clinic EIN YY-YYYYYYY on 2021-07-01; treat FY2021 revenue spike as structural merger."
+```
+
+---
+
+## 4. End-to-End Operational Execution Flow
+
+### A. Horizontal Fleet Scan (All Entities in Parquet Lake)
+
+```bash
+# 1. Stage 1A -> Stage 1B bulk ingestion (idempotent, atomic .tmp -> .parquet)
+.venv/bin/usaid-ingest foreign-assistance
+.venv/bin/usaid-ingest fac
+.venv/bin/usaid-ingest doge
+.venv/bin/usaid-ingest usaspending --fy 2001-2026
+.venv/bin/usaid-ingest irs-eo-bmf
+.venv/bin/usaid-ingest build-seeds
+.venv/bin/usaid-ingest irs990 --years 1987-2026
+
+# 2. Phase 2 deterministic normalizer (DECIMAL(18,2) $0.00 internal control-sum diff, hard-edge crosswalk)
+.venv/bin/usaid-normalize
+
+# 3. Phase 3 zero-token detector tournament (fail-closed: only gate-passing detectors emit leads)
+.venv/bin/usaid-detect
+
+# 4. Phase 4-5 stratified 3-lab blind sweep + automatic Round-2 EQCR + #ngo-usaid-dossiers publishing
+.venv/bin/python -m adjudicate.sweep50 --workers 3 --timeout 240
+.venv/bin/python -m adjudicate.d01_minisweep --limit 7 --workers 2 --timeout 300
+
+# 5. Local 4-pane forensic workbench + Hugging Face export (strictly excluding stage1c/)
+.venv/bin/usaid-workbench --host 127.0.0.1 --port 8765
+.venv/bin/usaid-ingest export-hf
+```
+
+### B. Single-NGO Big 4 Engagement Deep Dive (`engagement` Mode)
+
+```bash
+# Run a single-EIN cradle-to-grave engagement (PBC Workpaper Binder -> 3-Lab Blind -> GAGAS 5-Cs Memo)
+.venv/bin/usaid-engagement --ein 132702768
+
+# Or batch empirical Top-10 US_501C3 engagements + 20-year Overhead Capture Curves
+.venv/bin/python -m adjudicate.top10_engagements --workers 2 --timeout 240
+```
+
+**Workpaper Binder Hygiene (Learned from `CWS` / `PHI` / `IRC` Runs):**
+- Cap multi-year dense schedule arrays to top-15 material rows (`cap_schedule_rows()` in `src/adjudicate/packets.py`) alongside pre-aggregated annual 2009–2025 summary tables so prompts stay `< 24 KB`.
+- Use `GREATEST(sched_f_part1_exp, sched_f_part2_grants)` instead of summing Parts I + II (Schedule F Part I regional expenditures already include Part II foreign grants).
+- Keep `VerdictJSON.summary_note` max length at `8,000` chars and use newline-tolerant JSON extraction (`strict=False` fallback in `src/adjudicate/acp_client.py`).
+
+### C. Routing & EQCR Consensus Protocol (`src/adjudicate/router.py`)
+
+| Round-1 3-Lab Outcome | Automatic Action | Destination Channel |
+| :--- | :--- | :--- |
+| **`3/3` `DISCREPANCY_CONFIRMED`** + cent-exact arithmetic check | Render GAGAS 5-Cs dossier & promote immediately | `#ngo-usaid-dossiers` |
+| **`1/3` or `2/3` split** | Trigger **Round-2 EQCR (`Cold Partner`)**: send confirming labs' exact cited spans/XPaths to dissenting lab(s) for targeted rebuttal | `#ngo-usaid-cross-exam` $\rightarrow$ re-route |
+| **`0/3` confirmed** (`BENIGN_ACCOUNTING` / `ENTITY_HOMONYM_MISMATCH` / `INSUFFICIENT_EVIDENCE`) | Emit deterministic SQL/Python exclusion proposal + regression test fixture | `#ngo-usaid-detector-prs` |
+
+---
+
+## 5. Three-Tier Namespaced "Code-as-Memory" Governance
+
+Every `#detector-prs` rule distilled from 3-lab reviews **must** carry an explicit portability scope tag and a unit-test regression in `tests/test_detectors.py` (or `tests/test_stage1c.py`) so false-positive fixes transfer safely across nonprofits without cross-contaminating unrelated domains:
+
+| Tier | Scope Tag | Transfers To | Active Distilled Rules in `usaid-audit` |
+| :--- | :--- | :--- | :--- |
+| **Tier 1** | `SCOPE: CORE_IRS_GAAP` | **Every future NGO** (domestic or international) | 1. **`FASB ASU 2016-14` (`d01_v3`):** Key adoption break to `tax_period_end >= 2018-12-15` (not `tax_year >= 2018`); demean by `(ntee, asu_active)` + require post-adoption or function-invariant `11g`/`Sched F` confirmation (`tests/test_detectors.py`).<br>2. **XML Mirror Dedup (`d05`):** Canonicalize `object_id` by stripping `OID-` / `_public` prefixes/suffixes before pairing.<br>3. **Surname-Particle Homonym Lock (`d04`):** Exclude `O`, `MC`, `MAC`, `DE`, `LA`, `VAN`, `VON`, etc. from middle-initial corroboration (`KELLY O BRIEN` fix); collapse Schedule R clusters before summing `>90 hr/wk`.<br>4. **Schedule R / Group-Exemption Exclusion (`d05`):** Exclude disclosed sister EINs and shared IRS `group_exemption_num` clusters via `O(1)` lookup.<br>5. **Schedule F Non-Double-Count:** Use `GREATEST(part1, part2)` rather than `part1 + part2`. |
+| **Tier 2** | `SCOPE: PACK_<DOMAIN>` | **NGOs mounting the same Domain Pack** | 1. **`PACK_FEDERAL_2CFR200` (`d04`):** Gate Single Audit checks on `audit_year <= 2024` (9-month `§ 200.512` window), check full Schedule R cluster for parent consolidated audits, and use File C outlays / 3-yr rolling averages rather than Year-1 upfront obligations.<br>2. **`PACK_CROSS_BORDER_AID` (`d03`):** Exclude transparent statutory interagency balance re-obligations (`RE-OBLIGATION OF REMAINING BALANCE` to identical UEI) and reject CSV-shifted fragments / redacted placeholder UEIs (`LN9PU5M2YZN5`, `KA5HQCLKUVW1`).<br>3. **`PACK_STAGE1C_ETHICS` (`d06_v2` / `d07_v2`, local only):** Require Hop-1 $\leftrightarrow$ Hop-2 FEC `RETIRED`/state consistency (`Henrietta Levin` fix), tag `$0` Part VII trustees as `BOARD_TRUSTEE_UNPAID`, and cap vendor arrival rates ($\lambda_i \le 12$/yr) + enforce buy/sell sign coherence. |
+| **Tier 3** | `SCOPE: TARGET_EXCEPTION` | **Single target NGO only** (`targets/<slug>.yaml`) | Entity-specific mergers, court receiverships, fiscal-year-end changes, or religious group-exemption overrides (`FORM_990_EXEMPT_CHURCH_AFFILIATE`). Never hardcode into `src/detectors/`. |
+
+---
+
+## 6. Quality & Release Verification Checklist
+
+Before tagging any dataset release (`hf upload-large-folder kylebamboo/usaid-full-history ./usaid --repo-type dataset`) or publishing final dossiers:
+
+1. **Code & Tests:** `.venv/bin/ruff check src tests && .venv/bin/pytest -v` (`30/30` passing, zero lint warnings).
+2. **Normalizer Integrity:** Verify `control_sum_diff_usd == $0.00` (`DECIMAL(18, 2)`), `100%` `US_501C3` `DUNS -> UEI` continuity, and `0` `.duckdb` files on disk.
+3. **Fail-Closed M3 Gates:** Verify `data/parquet/detector_leads/validation_summary.json` confirms every emitted lead table passed its statistical null or cent-exact reconciliation gate (`FDR < 0.05` / `enrichment >= 5x` for permutation detectors; `0` placebo FPs for `d04`; `FDR < 0.01` for `d05`).
+4. **Public Export Audit (`5 U.S.C. § 13107(c)`):** Verify `bad_sha == 0` across `usaid/manifest.json` and `stage1c_leaks == 0` before running `hf upload-large-folder`.
+5. **Workbench & Fleet Telemetry:** Verify `http://127.0.0.1:8765/api/health` returns `{"status":"ok"}` and refresh `~/.local/bin/buzz-dashboard --force`.

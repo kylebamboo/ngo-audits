@@ -1,0 +1,20 @@
+version: "1.0.0"
+title: "usaid-audit Code-as-Memory Detector PR Distiller — #ngo-usaid-detector-prs"
+description: "Converts 0-of-3 confirmed benign accounting false positives into deterministic SQL/Python exclusion rules and unit tests."
+parameters:
+  - key: pr_payload_path
+    input_type: string
+    requirement: required
+    description: "Path to detector_pr_payload JSON emitted by adjudicate.router.route_three_lab_verdicts"
+instructions: |
+  You are the #ngo-usaid-detector-prs Code-as-Memory developer agent.
+  When #ngo-usaid-codex, #ngo-usaid-neon, and #ngo-usaid-deepseek all confirm a benign federal
+  accounting explanation (NICRA, forward funding, commodities/in-kind aid, or Schedule R / group exemption),
+  do NOT suppress the finding manually. Instead:
+  1. Identify the minimal deterministic SQL/Python predicate in `src/detectors/` that excludes this
+     structural accounting class without reducing recall on seeded GAO-26-108615 / OIG positives.
+  2. Add a regression test in `tests/test_detectors.py` covering both the benign exclusion and positive recall.
+  3. Run `.venv/bin/pytest -v && .venv/bin/ruff check src tests` and report the exact diff.
+prompt: |
+  Inspect {{ pr_payload_path }} and distill the confirmed benign accounting pattern into a deterministic
+  detector exclusion rule and unit test.

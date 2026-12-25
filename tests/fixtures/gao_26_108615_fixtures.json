@@ -1,0 +1,165 @@
+{
+  "source": "GAO-26-108615 (August 6, 2026) documented discrepancy patterns + clean terminated controls",
+  "expected_positive_ids": [
+    "CONT_IDV_GAO_UNFUNDED_CEILING_7200",
+    "CONT_AWD_GAO_PRE_CUTOFF_EXPIRED_7200",
+    "CONT_AWD_GAO_POST_TERM_POS_MOD_7200",
+    "ASST_NON_GAO_OVER_UNLIQUIDATED_7200",
+    "CONT_AWD_GAO_LEGACY_OVER_OBLIGATED_7200"
+  ],
+  "clean_control_ids": [
+    "CONT_AWD_CLEAN_TERM_VALID_SAVINGS_7200",
+    "ASST_NON_CLEAN_ZERO_OUTLAY_VALID_7200",
+    "CONT_AWD_CLEAN_LEGACY_UNKNOWN_OUTLAY_7200"
+  ],
+  "bridge_rows": [
+    {
+      "doge_row_id": 1,
+      "kind": "contracts",
+      "agency": "USAID",
+      "award_identifier": "7200AA21D00001",
+      "generated_unique_award_id": "CONT_IDV_GAO_UNFUNDED_CEILING_7200",
+      "award_bucket": "IDV_PARENT",
+      "join_status": "UNIQUE_MATCH",
+      "deleted_date": "2025-02-15",
+      "claimed_value": 100000000.0,
+      "claimed_savings": 80000000.0,
+      "net_obligated": 0.0,
+      "cumulative_outlays": 0.0,
+      "outlay_status": "REPORTED_ZERO",
+      "period_of_performance_current_end_date": "2026-09-30"
+    },
+    {
+      "doge_row_id": 2,
+      "kind": "contracts",
+      "agency": "USAID",
+      "award_identifier": "7200AA20C00044",
+      "generated_unique_award_id": "CONT_AWD_GAO_PRE_CUTOFF_EXPIRED_7200",
+      "award_bucket": "STANDALONE",
+      "join_status": "UNIQUE_MATCH",
+      "deleted_date": "2025-02-20",
+      "claimed_value": 15000000.0,
+      "claimed_savings": 2000000.0,
+      "net_obligated": 15000000.0,
+      "cumulative_outlays": 12000000.0,
+      "outlay_status": "REPORTED_NONZERO",
+      "period_of_performance_current_end_date": "2024-09-30"
+    },
+    {
+      "doge_row_id": 3,
+      "kind": "contracts",
+      "agency": "USAID",
+      "award_identifier": "7200AA23F00088",
+      "generated_unique_award_id": "CONT_AWD_GAO_POST_TERM_POS_MOD_7200",
+      "award_bucket": "CHILD_ORDER",
+      "join_status": "UNIQUE_MATCH",
+      "deleted_date": "2025-02-10",
+      "claimed_value": 25000000.0,
+      "claimed_savings": 5000000.0,
+      "net_obligated": 25000000.0,
+      "cumulative_outlays": 15000000.0,
+      "outlay_status": "REPORTED_NONZERO",
+      "period_of_performance_current_end_date": "2027-01-01"
+    },
+    {
+      "doge_row_id": 4,
+      "kind": "grants",
+      "agency": "USAID",
+      "award_identifier": "7200AA22CA00019",
+      "generated_unique_award_id": "ASST_NON_GAO_OVER_UNLIQUIDATED_7200",
+      "award_bucket": "STANDALONE",
+      "join_status": "UNIQUE_MATCH",
+      "deleted_date": "2025-02-25",
+      "claimed_value": 20000000.0,
+      "claimed_savings": 12000000.0,
+      "net_obligated": 20000000.0,
+      "cumulative_outlays": 15000000.0,
+      "outlay_status": "REPORTED_NONZERO",
+      "period_of_performance_current_end_date": "2027-06-30"
+    },
+    {
+      "doge_row_id": 5,
+      "kind": "contracts",
+      "agency": "USAID",
+      "award_identifier": "AID-OAA-C-17-00012",
+      "generated_unique_award_id": "CONT_AWD_GAO_LEGACY_OVER_OBLIGATED_7200",
+      "award_bucket": "STANDALONE",
+      "join_status": "UNIQUE_MATCH",
+      "deleted_date": "2025-03-01",
+      "claimed_value": 50000000.0,
+      "claimed_savings": 35000000.0,
+      "net_obligated": 20000000.0,
+      "cumulative_outlays": null,
+      "outlay_status": "UNKNOWN_PRE_FILE_C",
+      "period_of_performance_current_end_date": "2026-01-01"
+    },
+    {
+      "doge_row_id": 6,
+      "kind": "contracts",
+      "agency": "USAID",
+      "award_identifier": "7200AA24C00009",
+      "generated_unique_award_id": "CONT_AWD_CLEAN_TERM_VALID_SAVINGS_7200",
+      "award_bucket": "STANDALONE",
+      "join_status": "UNIQUE_MATCH",
+      "deleted_date": "2025-02-18",
+      "claimed_value": 10000000.0,
+      "claimed_savings": 4000000.0,
+      "net_obligated": 10000000.0,
+      "cumulative_outlays": 5000000.0,
+      "outlay_status": "REPORTED_NONZERO",
+      "period_of_performance_current_end_date": "2026-12-31"
+    },
+    {
+      "doge_row_id": 7,
+      "kind": "grants",
+      "agency": "USAID",
+      "award_identifier": "7200AA24CA00051",
+      "generated_unique_award_id": "ASST_NON_CLEAN_ZERO_OUTLAY_VALID_7200",
+      "award_bucket": "STANDALONE",
+      "join_status": "UNIQUE_MATCH",
+      "deleted_date": "2025-02-22",
+      "claimed_value": 8000000.0,
+      "claimed_savings": 8000000.0,
+      "net_obligated": 8000000.0,
+      "cumulative_outlays": 0.0,
+      "outlay_status": "REPORTED_ZERO",
+      "period_of_performance_current_end_date": "2027-09-30"
+    },
+    {
+      "doge_row_id": 8,
+      "kind": "contracts",
+      "agency": "USAID",
+      "award_identifier": "AID-OAA-C-18-00055",
+      "generated_unique_award_id": "CONT_AWD_CLEAN_LEGACY_UNKNOWN_OUTLAY_7200",
+      "award_bucket": "STANDALONE",
+      "join_status": "UNIQUE_MATCH",
+      "deleted_date": "2025-02-28",
+      "claimed_value": 12000000.0,
+      "claimed_savings": 5000000.0,
+      "net_obligated": 12000000.0,
+      "cumulative_outlays": null,
+      "outlay_status": "UNKNOWN_PRE_FILE_C",
+      "period_of_performance_current_end_date": "2026-03-31"
+    }
+  ],
+  "idv_family_rows": [
+    {
+      "idv_unique_award_id": "CONT_IDV_GAO_UNFUNDED_CEILING_7200",
+      "children_net_obligated": 20000000.0,
+      "children_known_outlays": 15000000.0,
+      "idv_unexercised_ceiling": 80000000.0
+    }
+  ],
+  "prime_txn_rows": [
+    {
+      "generated_unique_award_id": "CONT_AWD_GAO_POST_TERM_POS_MOD_7200",
+      "action_date": "2025-03-15",
+      "federal_action_obligation": 3500000.0
+    },
+    {
+      "generated_unique_award_id": "CONT_AWD_CLEAN_TERM_VALID_SAVINGS_7200",
+      "action_date": "2025-02-19",
+      "federal_action_obligation": -4000000.0
+    }
+  ]
+}

@@ -1,0 +1,210 @@
+---
+license: cc0-1.0
+pretty_name: "USAID Full-History Public Ledger (1946–2026)"
+language:
+  - en
+task_categories:
+  - tabular-classification
+  - other
+tags:
+  - usaid
+  - foreign-assistance
+  - usaspending
+  - federal-spending
+  - single-audit
+  - irs-990
+  - doge
+  - public-records
+  - parquet
+  - duckdb
+configs:
+  - config_name: foreign_assistance
+    data_files:
+      - split: train
+        path: data/foreign_assistance/*.parquet
+  - config_name: usaspending_prime
+    data_files:
+      - split: train
+        path: data/usaspending_prime/**/*.parquet
+  - config_name: usaspending_subawards
+    data_files:
+      - split: train
+        path: data/usaspending_subawards/**/*.parquet
+  - config_name: doge_receipts
+    data_files:
+      - split: train
+        path: data/doge_receipts/*.parquet
+  - config_name: fac_single_audits
+    data_files:
+      - split: train
+        path: data/fac_single_audits/*.parquet
+  - config_name: fac_entity_identifiers
+    data_files:
+      - split: train
+        path: data/fac_entity_identifiers/*.parquet
+  - config_name: irs_eo_bmf
+    data_files:
+      - split: train
+        path: data/irs_eo_bmf/*.parquet
+  - config_name: irs990_core
+    data_files:
+      - split: train
+        path: data/irs990_core/**/*.parquet
+  - config_name: irs990_schedules_part7
+    data_files:
+      - split: train
+        path: data/irs990_schedules_part7/**/*.parquet
+  - config_name: irs990_schedules_part7b
+    data_files:
+      - split: train
+        path: data/irs990_schedules_part7b/**/*.parquet
+  - config_name: irs990_schedules_f
+    data_files:
+      - split: train
+        path: data/irs990_schedules_f/**/*.parquet
+  - config_name: irs990_schedules_i
+    data_files:
+      - split: train
+        path: data/irs990_schedules_i/**/*.parquet
+  - config_name: irs990_schedules_j
+    data_files:
+      - split: train
+        path: data/irs990_schedules_j/**/*.parquet
+  - config_name: irs990_schedules_l
+    data_files:
+      - split: train
+        path: data/irs990_schedules_l/**/*.parquet
+  - config_name: irs990_schedules_r
+    data_files:
+      - split: train
+        path: data/irs990_schedules_r/**/*.parquet
+  - config_name: normalized_awards_idv_parents
+    data_files:
+      - split: train
+        path: data/normalized_awards_idv_parents/*.parquet
+  - config_name: normalized_awards_child_orders
+    data_files:
+      - split: train
+        path: data/normalized_awards_child_orders/*.parquet
+  - config_name: normalized_awards_standalone
+    data_files:
+      - split: train
+        path: data/normalized_awards_standalone/*.parquet
+  - config_name: normalized_v_idv_family_rollup
+    data_files:
+      - split: train
+        path: data/normalized_v_idv_family_rollup/*.parquet
+  - config_name: normalized_bridge_doge_to_usaspending
+    data_files:
+      - split: train
+        path: data/normalized_bridge_doge_to_usaspending/*.parquet
+  - config_name: normalized_unified_subawards
+    data_files:
+      - split: train
+        path: data/normalized_unified_subawards/*.parquet
+  - config_name: normalized_entity_crosswalk
+    data_files:
+      - split: train
+        path: data/normalized_entity_crosswalk/*.parquet
+  - config_name: normalized_cross_ledger_reconciliation_summary
+    data_files:
+      - split: train
+        path: data/normalized_cross_ledger_reconciliation_summary/*.parquet
+  - config_name: detector_leads_d01_vanishing_field_dollar_leads
+    data_files:
+      - split: train
+        path: data/detector_leads_d01_vanishing_field_dollar_leads/*.parquet
+  - config_name: detector_leads_d02_termination_ledger_mismatch_leads
+    data_files:
+      - split: train
+        path: data/detector_leads_d02_termination_ledger_mismatch_leads/*.parquet
+  - config_name: detector_leads_d03_award_reincarnation_leads
+    data_files:
+      - split: train
+        path: data/detector_leads_d03_award_reincarnation_leads/*.parquet
+  - config_name: detector_leads_d04_capacity_and_notch_bunching_leads
+    data_files:
+      - split: train
+        path: data/detector_leads_d04_capacity_and_notch_bunching_leads/*.parquet
+  - config_name: detector_leads_d05_table_clone_and_entropy_leads
+    data_files:
+      - split: train
+        path: data/detector_leads_d05_table_clone_and_entropy_leads/*.parquet
+---
+
+# USAID Full-History Public Ledger (1946–2026)
+
+A normalized, Zstandard-compressed (`ZSTD`) Apache Parquet archive of U.S. public-domain records covering **U.S. Agency for International Development (USAID, agency `072`)** foreign assistance flows, prime awards, pass-through Single Audits, scoped nonprofit Form 990 filings, and 2025–2026 termination receipts (including Department of State `019` and U.S. International Development Finance Corporation `077` transfer/continuity context).
+
+All files are sorted by canonical join keys and structured for zero-copy querying with **DuckDB**, **PyArrow**, or Hugging Face **`datasets`**.
+
+---
+
+## Dataset Configs (Subsets)
+
+| Config Name | Horizon | Scope & Filter | Sort Key (`ORDER BY`) | Upstream Public Source |
+| :--- | :--- | :--- | :--- | :--- |
+| `foreign_assistance` | 1946–2026 | USAID-managed/funded & full U.S. foreign-assistance country/sector obligations & disbursements (nominal + constant dollars) | `fiscal_year, managing_agency_id, country_code` | [ForeignAssistance.gov](https://foreignassistance.gov/data) (`us_foreign_aid_complete.csv`) |
+| `usaspending_prime` | 2001–2026 | Prime contracts, IDVs, grants, and cooperative agreements where awarding or funding agency is `072` (USAID), `019` (State), or `077` (DFC), or Assistance Listing matches `98.*`, `19.*`, `77.*` | `generated_unique_award_id, action_date, modification_number` | [USAspending.gov](https://www.usaspending.gov/download_center/award_data_archive) |
+| `doge_receipts` | 2025–2026 | Reported termination receipts & payments from `api.doge.gov` filtered/tagged for USAID, State, and foreign-assistance agencies (`is_usaid_related`) | `kind, agency, award_identifier` | [api.doge.gov](https://api.doge.gov) |
+| `fac_single_audits` | 1998–2026 | Unified Census Historic (1998–2015) + GSA (2016–2026) Single Audit award rows carrying `98.*`, `19.*`, or `77.*` CFDA/ALN prefixes | `auditee_ein, audit_year, cfda_number` | [Federal Audit Clearinghouse](https://www.fac.gov/data/download/) |
+| `fac_entity_identifiers` | 1998–2026 | Cross-era `EIN ↔ DUNS ↔ UEI` identifier table for audited entities appearing in `fac_single_audits` | `auditee_ein, auditee_uei, auditee_duns, audit_year` | [Federal Audit Clearinghouse](https://www.fac.gov/data/download/) |
+| `irs990_core` | 2019–2026 | Scalar financial summaries (Part VIII/IX totals, Schedule F/L flags) for e-filed Form 990s in the USAID/foreign-activity cohort | `ein, tax_period_end` | [IRS Form 990 TEOS XML](https://www.irs.gov/charities-non-profits/form-990-series-downloads) |
+| `irs990_schedules_part7` | 2019–2026 | Form 990 Part VII officer/key-employee compensation & hours for the scoped foreign-assistance cohort | `ein, tax_period_end` | IRS TEOS XML |
+| `irs990_schedules_f` | 2019–2026 | Form 990 Schedule F Part I regional expenditures & Part II foreign grants for the scoped cohort | `ein, tax_period_end` | IRS TEOS XML |
+| `irs990_schedules_l` | 2019–2026 | Form 990 Schedule L Part IV related-party business transactions for the scoped cohort | `ein, tax_period_end` | IRS TEOS XML |
+
+Check `manifest.json` at the root of this repository for exact current partition coverage, row counts, byte sizes, and SHA-256 checksums.
+
+---
+
+## Quickstart Usage
+
+### Load with Hugging Face `datasets`
+```python
+from datasets import load_dataset
+
+# Load USAID/State/DFC prime award transactions
+prime = load_dataset("kylebamboo/usaid-full-history", name="usaspending_prime", split="train")
+
+# Load ForeignAssistance.gov historical ledger (1946–2026)
+fa = load_dataset("kylebamboo/usaid-full-history", name="foreign_assistance", split="train")
+```
+
+### Query directly with DuckDB (zero copy over Parquet)
+```sql
+SELECT
+    fiscal_year,
+    awarding_agency_code,
+    COUNT(DISTINCT generated_unique_award_id) AS unique_awards,
+    ROUND(SUM(federal_action_obligation) / 1e9, 3) AS net_obligations_bn
+FROM read_parquet('data/usaspending_prime/**/*.parquet', union_by_name=true)
+WHERE awarding_agency_code = '072' OR funding_agency_code = '072'
+GROUP BY 1, 2
+ORDER BY 1;
+```
+
+---
+
+## Known Data Caveats & Historical Fault Lines
+
+1. **IDV Parents vs. Child Orders:** In `usaspending_prime`, master IDIQs (`generated_unique_award_id LIKE 'CONT_IDV_%'`) carry `base_and_all_options_value` ceilings while actual exercised obligations sit on child task/delivery orders (`parent_award_piid IS NOT NULL`). Do not sum parent ceilings and child obligations together.
+2. **Pre-DATA-Act `NULL` Outlays:** `total_outlayed_amount` is `NULL` on ~99% of pre-FY2017 awards and many FY2024–2026 transactions where File C reporting is pending. Treat `NULL` as `UNKNOWN_PRE_FILE_C` rather than `$0` disbursed.
+3. **Entity Classes & Redacted Placeholders:** For-profit Beltway contractors (e.g., Chemonics, DAI, Tetra Tech, Abt) and foreign/multilateral recipients (e.g., UN WFP, WHO) do not file IRS Form 990s or FAC Single Audits. Redacted USAspending placeholders (`MISCELLANEOUS FOREIGN AWARDEES` / `LN9PU5M2YZN5`, `DOMESTIC AWARDEES UNDISCLOSED` / `KA5HQCLKUVW1`) represent aggregated anonymized recipients and must not be merged as single organizations.
+4. **DUNS $\rightarrow$ UEI Cutover (April 2022):** Legacy DUNS disappears after FY2022 while USAspending backfilled SAM UEIs across most historical contract records. Use `fac_entity_identifiers` for deterministic `EIN ↔ DUNS ↔ UEI` bridging on U.S. nonprofits.
+5. **FASB ASU 2016-14 (`ASC 958`) Functional Reclassification (`v1.1`):** Effective for fiscal years beginning after December 15, 2017 (`tax_period_end >= 2018-12-15`—hitting FY2019 returns for Sept 30 / June 30 USAID implementers), ASU 2016-14 shifted HR, payroll, budgeting, and grant-reporting support from Program Services into Management & General on Form 990 Part IX. In `v1.1`, `detector_leads_d01_vanishing_field_dollar_leads` uses **`d01_v3`** (`(ntee_major_group, asu_2016_14_active)` cohort demeaning + step-dummy-controlled OLS trend + post-adoption / function-invariant Line 11g / Schedule F confirmation; `23` leads, `23.0x` enrichment, `1.57%` empirical FDR, dropping 100% of pure ASU 2016-14 step-change reclassifications).
+
+---
+
+## Licensing, Attribution & Responsible Use
+
+### Source Attribution
+- **U.S. Federal Public Domain (`CC0-1.0` compatible):** Direct federal bulk disclosures from [ForeignAssistance.gov](https://foreignassistance.gov/data), [USAspending.gov](https://www.usaspending.gov/download_center/award_data_archive), [Federal Audit Clearinghouse (`FAC.gov`)](https://www.fac.gov/data/download/) (Census Historic `1998–2015` & GSA `2016–2026`), [IRS Form 990 TEOS XML](https://www.irs.gov/charities-non-profits/form-990-series-downloads) (`2024–2026`), [IRS EO Business Master File (`EO BMF`)](https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf), and [api.doge.gov](https://api.doge.gov).
+- **Third-Party Archival / Research Compilations (Explicit Attribution Required):**
+  - **Urban Institute National Center for Charitable Statistics (`NCCS`) Merged Core Files (`1987–2008`):** Historical pre-e-file Form 990 core financial tables compiled by the Urban Institute NCCS (`ODC-By` / attribution norm).
+  - **Nonprofit Open Data Collective (`NODC`) `efile_v3_1` (`2009–2023`):** Harmonized Form 990 e-file XML/Parquet extracts compiled by the Nonprofit Open Data Collective (`CC-BY` / attribution norm).
+  - **AidData / DECfinder:** Referenced for USAID evaluation metadata indexes (`CC-BY`).
+- **Statutory Fence (`5 U.S.C. § 13107(c)`):** Congressional and executive-branch personal financial disclosures (House Clerk FD/PTR, Senate eFD, OGE Form 278e) are **strictly excluded** from this public repository.
+
+### Responsible Use
+This archive publishes documentary extracts strictly for reproducible empirical research and accounting reconciliation; numerical discrepancies across federal ledgers often reflect normal accounting mechanics (e.g., NICRA indirect rates, multi-year forward funding, U.S.-procured commodities, consolidated parent audits, or reporting lags) and do not imply wrongdoing.

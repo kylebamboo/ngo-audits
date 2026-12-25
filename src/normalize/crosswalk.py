@@ -1,0 +1,717 @@
+"""Phase 2.1: Hard-edge EIN<->DUNS<->UEI entity crosswalk, cardinality circuit breaker, and non-transitive fuzzy links."""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pyarrow as pa
+
+from common.config import DATABASE_URL, PARQUET_DIR
+from common.parquet_io import memory_duckdb, write_arrow_sorted_zstd_parquet
+
+_ENTITY_NS = uuid.UUID("c4b1e7c0-6b4d-4d62-9f4e-77a9e6a8d072")
+
+# Known USAspending/FAC anonymized or migration placeholder UEIs (never merge or link).
+REDACTED_PLACEHOLDER_UEIS: frozenset[str] = frozenset({"LN9PU5M2YZN5", "KA5HQCLKUVW1"})
+IGNORED_SYNTHETIC_UEIS: frozenset[str] = frozenset({"GSAMIGRATION"})
+_REDACTED_NAME_RE = re.compile(
+    r"^(MISCELLANEOUS FOREIGN|DOMESTIC AWARDEES UNDISCLOSED|MULTIPLE RECIPIENTS|REDACTED)",
+    re.IGNORECASE,
+)
+_UNIV_GOV_RE = re.compile(
+    r"\b(UNIVERSITY|COLLEGE|BOARD OF REGENTS|STATE OF |COMMONWEALTH OF |CITY OF |COUNTY OF |"
+    r"DEPARTMENT OF |MINISTRY OF |SCHOOL DISTRICT|INSTITUTE OF TECHNOLOGY)\b",
+    re.IGNORECASE,
+)
+_MULTILAT_RE = re.compile(
+    r"\b(UNITED NATIONS|WORLD FOOD PROGRAMME|WORLD HEALTH ORGANIZATION|UNICEF|UNHCR|UNDP|FAO|"
+    r"INTERNATIONAL BANK FOR RECONSTRUCTION|WORLD BANK|GLOBAL FUND|INTERNATIONAL COMMITTEE OF THE RED CROSS)\b",
+    re.IGNORECASE,
+)
+_FOR_PROFIT_RE = re.compile(
+    r"\b(LLC|L L C|LP|L P|LLP|PLLC|CORPORATION|CORP|INC|INCORPORATED|LTD|LIMITED|COMPANY|CO|GROUP|PARTNERS|"
+    r"CONSULTING|DELOITTE|CHEMONICS|DAI GLOBAL|TETRA TECH|ABT GLOBAL|ABT ASSOCIATES|PALLADIUM|BECHTEL|"
+    r"LOUIS BERGER|BEARINGPOINT|BOOZ ALLEN|KPMG|PRICEWATERHOUSECOOPERS|ACCENTURE)\b",
+    re.IGNORECASE,
+)
+
+MAX_UEIS_PER_EIN = 3
+MAX_EINS_PER_UEI = 1
+MAX_EINS_PER_DUNS = 1
+
+CROSSWALK_SCHEMA = pa.schema(
+    [
+        pa.field("canonical_entity_id", pa.string(), nullable=False),
+        pa.field("ein", pa.string(), nullable=True),
+        pa.field("duns", pa.string(), nullable=True),
+        pa.field("uei", pa.string(), nullable=True),
+        pa.field("canonical_name_norm", pa.string(), nullable=False),
+        pa.field("entity_class", pa.string(), nullable=False),
+        pa.field("source_evidence_json", pa.string(), nullable=False),
+    ]
+)
+
+CONFLICTS_SCHEMA = pa.schema(
+    [
+        pa.field("conflict_type", pa.string(), nullable=False),
+        pa.field("anchor_id_type", pa.string(), nullable=False),
+        pa.field("anchor_id_value", pa.string(), nullable=False),
+        pa.field("conflicting_ids_json", pa.string(), nullable=False),
+        pa.field("source_tables", pa.list_(pa.string()), nullable=False),
+        pa.field("notes", pa.string(), nullable=True),
+    ]
+)
+
+FUZZY_LINKS_SCHEMA = pa.schema(
+    [
+        pa.field("left_id_type", pa.string(), nullable=False),
+        pa.field("left_id_value", pa.string(), nullable=False),
+        pa.field("right_ein", pa.string(), nullable=False),
+        pa.field("matched_name_norm", pa.string(), nullable=False),
+        pa.field("matched_zip5", pa.string(), nullable=True),
+        pa.field("matched_state", pa.string(), nullable=True),
+        pa.field("confidence_score", pa.float64(), nullable=False),
+        pa.field("is_transitive", pa.bool_(), nullable=False),
+        pa.field("match_features_json", pa.string(), nullable=False),
+    ]
+)
+
+
+@dataclass(frozen=True)
+class CrosswalkSummary:
+    """Summary & M2 continuity gate metrics for entity resolution."""
+
+    entity_count: int
+    conflict_count: int
+    fuzzy_link_count: int
+    us_501c3_bridging_2022_duns_total: int
+    us_501c3_bridging_2022_quarantined: int
+    us_501c3_bridging_2022_linked: int
+    us_501c3_duns_to_uei_continuity: float
+    entity_class_counts: dict[str, int]
+
+
+class _UnionFind:
+    def __init__(self) -> None:
+        self.parent: dict[str, str] = {}
+
+    def find(self, x: str) -> str:
+        self.parent.setdefault(x, x)
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a: str, b: str) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            if ra < rb:
+                self.parent[rb] = ra
+            else:
+                self.parent[ra] = rb
+
+
+def _is_redacted(uei: str | None, name_norm: str) -> bool:
+    if uei and uei in REDACTED_PLACEHOLDER_UEIS:
+        return True
+    return bool(name_norm and _REDACTED_NAME_RE.match(name_norm))
+
+
+def _classify_entity(
+    *,
+    ein: str | None,
+    name_norm: str,
+    country_code: str | None,
+    irs_form_type: str | None,
+    in_fac: bool,
+) -> str:
+    if _MULTILAT_RE.search(name_norm):
+        return "FOREIGN_OR_MULTILATERAL"
+    if country_code and country_code not in ("USA", "US", ""):
+        return "FOREIGN_OR_MULTILATERAL"
+    if _UNIV_GOV_RE.search(name_norm):
+        return "UNIVERSITY_OR_GOV"
+    if irs_form_type in ("990", "990EZ", "990PF", "990O"):
+        return "US_501C3"
+    if in_fac and ein:
+        # FAC filers not matching university/government are U.S. nonprofits.
+        return "US_501C3"
+    if _FOR_PROFIT_RE.search(name_norm):
+        return "FOR_PROFIT"
+    if ein:
+        return "US_OTHER_NONPROFIT"
+    return "UNCLASSIFIED"
+
+
+def build_entity_crosswalk(
+    *,
+    parquet_root: Path | None = None,
+    out_dir: Path | None = None,
+    write_postgres: bool = True,
+    database_url: str = DATABASE_URL,
+) -> CrosswalkSummary:
+    """Build hard-edge EIN<->DUNS<->UEI crosswalk with conflict quarantine & non-transitive fuzzy links."""
+    p_root = parquet_root or PARQUET_DIR
+    norm_dir = out_dir or (p_root / "normalized")
+    norm_dir.mkdir(parents=True, exist_ok=True)
+
+    fac_ids_path = p_root / "fac" / "fac_entity_identifiers.parquet"
+    fac_aud_path = p_root / "fac" / "fac_single_audits.parquet"
+    prime_files = list((p_root / "usaspending_prime").rglob("*.parquet"))
+    sub_files = list((p_root / "usaspending_subawards").rglob("*.parquet"))
+    irs_core_files = list((p_root / "irs990").rglob("irs990_core.parquet"))
+
+    ein_to_ueis: dict[str, set[str]] = defaultdict(set)
+    uei_to_eins: dict[str, set[str]] = defaultdict(set)
+    duns_to_eins: dict[str, set[str]] = defaultdict(set)
+    ein_to_duns: dict[str, set[str]] = defaultdict(set)
+    uei_to_duns: dict[str, set[str]] = defaultdict(set)
+
+    id_names: dict[str, str] = {}
+    id_countries: dict[str, str] = {}
+    id_zips: dict[str, str] = {}
+    id_states: dict[str, str] = {}
+    id_sources: dict[str, set[str]] = defaultdict(set)
+    fac_eins_all: set[str] = set()
+    fac_foreign_eins_pre2022: set[str] = set()
+    fac_foreign_eins_post2022: set[str] = set()
+    irs_ein_form_type: dict[str, str] = {}
+    irs_name_zip_to_eins: dict[tuple[str, str], set[str]] = defaultdict(set)
+    irs_name_state_to_eins: dict[tuple[str, str], set[str]] = defaultdict(set)
+
+    with memory_duckdb() as conn:
+        # 1. Load FAC foreign-assistance EINs (only scope crosswalk to foreign-assistance cohort + USAspending recipients)
+        foreign_fac_eins: set[str] = set()
+        if fac_aud_path.exists():
+            esc = str(fac_aud_path).replace("'", "''")
+            rows = conn.execute(
+                f"""
+                SELECT
+                    auditee_ein,
+                    MIN(audit_year) AS min_yr,
+                    MAX(audit_year) AS max_yr
+                FROM read_parquet('{esc}')
+                WHERE auditee_ein IS NOT NULL
+                  AND (cfda_number LIKE '98.%' OR cfda_number LIKE '19.%' OR cfda_number LIKE '77.%')
+                GROUP BY auditee_ein
+                """
+            ).fetchall()
+            for ein, min_yr, max_yr in rows:
+                foreign_fac_eins.add(str(ein))
+                if min_yr is not None and int(min_yr) <= 2021:
+                    fac_foreign_eins_pre2022.add(str(ein))
+                if max_yr is not None and int(max_yr) >= 2022:
+                    fac_foreign_eins_post2022.add(str(ein))
+
+        # 2. Load FAC identifier observations for all foreign-assistance EINs (full 28-year history!)
+        if fac_ids_path.exists() and foreign_fac_eins:
+            esc = str(fac_ids_path).replace("'", "''")
+            conn.register("_foreign_eins", pa.table({"ein": sorted(foreign_fac_eins)}))
+            rows = conn.execute(
+                f"""
+                SELECT
+                    i.auditee_ein,
+                    i.auditee_duns,
+                    i.auditee_uei,
+                    i.auditee_name_norm,
+                    i.auditee_state,
+                    i.auditee_zip5,
+                    i.source_era
+                FROM read_parquet('{esc}') i
+                SEMI JOIN _foreign_eins f ON i.auditee_ein = f.ein
+                """
+            ).fetchall()
+            for ein, duns, uei, name_norm, state, zip5, src in rows:
+                if uei in IGNORED_SYNTHETIC_UEIS:
+                    uei = None
+                name_s = str(name_norm or "").strip()
+                if _is_redacted(uei, name_s):
+                    continue
+                if ein:
+                    fac_eins_all.add(ein)
+                    if name_s:
+                        id_names.setdefault(f"ein:{ein}", name_s)
+                    if state:
+                        id_states.setdefault(f"ein:{ein}", state)
+                    if zip5:
+                        id_zips.setdefault(f"ein:{ein}", zip5)
+                    id_sources[f"ein:{ein}"].add(f"FAC:{src}")
+                if ein and uei:
+                    ein_to_ueis[ein].add(uei)
+                    uei_to_eins[uei].add(ein)
+                    id_sources[f"uei:{uei}"].add(f"FAC:{src}")
+                if ein and duns:
+                    ein_to_duns[ein].add(duns)
+                    duns_to_eins[duns].add(ein)
+                    id_sources[f"duns:{duns}"].add(f"FAC:{src}")
+                if uei and duns:
+                    uei_to_duns[uei].add(duns)
+
+        # 3. Load USAspending Prime & Sub-Award recipients (UEI / DUNS / name / country / zip / state)
+        if prime_files:
+            esc = str(p_root / "usaspending_prime" / "**" / "*.parquet").replace("'", "''")
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT
+                    recipient_uei,
+                    recipient_duns,
+                    recipient_name_norm,
+                    recipient_country_code,
+                    recipient_state_code,
+                    recipient_zip5
+                FROM read_parquet('{esc}', union_by_name=true)
+                WHERE recipient_uei IS NOT NULL OR recipient_duns IS NOT NULL
+                """
+            ).fetchall()
+            for uei, duns, name_norm, country, state, zip5 in rows:
+                name_s = str(name_norm or "").strip()
+                if _is_redacted(uei, name_s):
+                    continue
+                if uei:
+                    k = f"uei:{uei}"
+                    if name_s:
+                        id_names.setdefault(k, name_s)
+                    if country:
+                        id_countries.setdefault(k, country)
+                    if state:
+                        id_states.setdefault(k, state)
+                    if zip5 and len(zip5) == 5:
+                        id_zips.setdefault(k, zip5)
+                    id_sources[k].add("USASPENDING_PRIME")
+                if duns:
+                    k = f"duns:{duns}"
+                    if name_s:
+                        id_names.setdefault(k, name_s)
+                    if country:
+                        id_countries.setdefault(k, country)
+                    if state:
+                        id_states.setdefault(k, state)
+                    if zip5 and len(zip5) == 5:
+                        id_zips.setdefault(k, zip5)
+                    id_sources[k].add("USASPENDING_PRIME")
+                if uei and duns:
+                    uei_to_duns[uei].add(duns)
+
+        if sub_files:
+            esc = str(p_root / "usaspending_subawards" / "**" / "*.parquet").replace("'", "''")
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT
+                    subawardee_uei,
+                    subawardee_duns,
+                    subawardee_name_norm,
+                    subawardee_country_code,
+                    subawardee_state_code,
+                    subawardee_zip5
+                FROM read_parquet('{esc}', union_by_name=true)
+                WHERE subawardee_uei IS NOT NULL OR subawardee_duns IS NOT NULL
+                """
+            ).fetchall()
+            for uei, duns, name_norm, country, state, zip5 in rows:
+                name_s = str(name_norm or "").strip()
+                if _is_redacted(uei, name_s):
+                    continue
+                if uei:
+                    k = f"uei:{uei}"
+                    if name_s:
+                        id_names.setdefault(k, name_s)
+                    if country:
+                        id_countries.setdefault(k, country)
+                    if state:
+                        id_states.setdefault(k, state)
+                    if zip5 and len(zip5) == 5:
+                        id_zips.setdefault(k, zip5)
+                    id_sources[k].add("USASPENDING_SUBAWARD")
+                if duns:
+                    k = f"duns:{duns}"
+                    if name_s:
+                        id_names.setdefault(k, name_s)
+                    id_sources[k].add("USASPENDING_SUBAWARD")
+                if uei and duns:
+                    uei_to_duns[uei].add(duns)
+
+        # 4. Load IRS 990 core for form_type classification & non-transitive Tier-2 fuzzy links
+        if irs_core_files:
+            esc = str(p_root / "irs990" / "**" / "irs990_core.parquet").replace("'", "''")
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT
+                    ein,
+                    name_norm,
+                    zip5,
+                    state,
+                    form_type
+                FROM read_parquet('{esc}', union_by_name=true)
+                WHERE ein IS NOT NULL
+                """
+            ).fetchall()
+            for ein, name_norm, zip5, state, form_type in rows:
+                if form_type:
+                    irs_ein_form_type.setdefault(str(ein), str(form_type))
+                name_s = str(name_norm or "").strip()
+                if name_s and len(name_s) >= 4:
+                    if zip5 and len(str(zip5)) == 5:
+                        irs_name_zip_to_eins[(name_s, str(zip5))].add(str(ein))
+                    if state and len(str(state)) == 2:
+                        irs_name_state_to_eins[(name_s, str(state))].add(str(ein))
+
+    # --- Step A: Cardinality Circuit Breaker (quarantine before union-find!) ---
+    conflicts: list[dict[str, Any]] = []
+    quarantined_eins: set[str] = set()
+    quarantined_ueis: set[str] = set()
+    quarantined_duns: set[str] = set()
+
+    for ein, ueis in sorted(ein_to_ueis.items()):
+        if len(ueis) > MAX_UEIS_PER_EIN:
+            quarantined_eins.add(ein)
+            conflicts.append(
+                {
+                    "conflict_type": "EIN_MULTI_UEI",
+                    "anchor_id_type": "EIN",
+                    "anchor_id_value": ein,
+                    "conflicting_ids_json": json.dumps(sorted(ueis)),
+                    "source_tables": ["fac_entity_identifiers"],
+                    "notes": f"EIN linked to {len(ueis)} UEIs (> {MAX_UEIS_PER_EIN}); quarantined.",
+                }
+            )
+
+    for uei, eins in sorted(uei_to_eins.items()):
+        if len(eins) > MAX_EINS_PER_UEI:
+            quarantined_ueis.add(uei)
+            conflicts.append(
+                {
+                    "conflict_type": "UEI_MULTI_EIN",
+                    "anchor_id_type": "UEI",
+                    "anchor_id_value": uei,
+                    "conflicting_ids_json": json.dumps(sorted(eins)),
+                    "source_tables": ["fac_entity_identifiers"],
+                    "notes": f"UEI linked to {len(eins)} EINs (> {MAX_EINS_PER_UEI}); quarantined.",
+                }
+            )
+
+    for duns, eins in sorted(duns_to_eins.items()):
+        if len(eins) > MAX_EINS_PER_DUNS:
+            quarantined_duns.add(duns)
+            conflicts.append(
+                {
+                    "conflict_type": "DUNS_MULTI_EIN",
+                    "anchor_id_type": "DUNS",
+                    "anchor_id_value": duns,
+                    "conflicting_ids_json": json.dumps(sorted(eins)),
+                    "source_tables": ["fac_entity_identifiers"],
+                    "notes": f"DUNS linked to {len(eins)} EINs (> {MAX_EINS_PER_DUNS}); quarantined.",
+                }
+            )
+
+    # --- Step B: Hard-Edge Connected Components (EIN <-> DUNS <-> UEI ONLY!) ---
+    uf = _UnionFind()
+    all_nodes: set[str] = set(id_sources.keys())
+    for n in all_nodes:
+        uf.find(n)
+
+    for ein, ueis in ein_to_ueis.items():
+        if ein in quarantined_eins:
+            continue
+        for uei in ueis:
+            if uei in quarantined_ueis:
+                continue
+            uf.union(f"ein:{ein}", f"uei:{uei}")
+
+    for ein, duns_set in ein_to_duns.items():
+        if ein in quarantined_eins:
+            continue
+        for duns in duns_set:
+            if duns in quarantined_duns:
+                continue
+            uf.union(f"ein:{ein}", f"duns:{duns}")
+
+    for uei, duns_set in uei_to_duns.items():
+        if uei in quarantined_ueis:
+            continue
+        for duns in duns_set:
+            if duns in quarantined_duns:
+                continue
+            # Guard against bridging two different EINs indirectly via a shared DUNS.
+            u_eins = uei_to_eins.get(uei, set())
+            d_eins = duns_to_eins.get(duns, set())
+            if u_eins and d_eins and u_eins != d_eins:
+                continue
+            uf.union(f"uei:{uei}", f"duns:{duns}")
+
+    components: dict[str, list[str]] = defaultdict(list)
+    for node in sorted(all_nodes):
+        components[uf.find(node)].append(node)
+
+    crosswalk_rows: list[dict[str, Any]] = []
+    used_eins: set[str] = set()
+    used_ueis: set[str] = set()
+    resolved_uei_has_ein: set[str] = set()
+    resolved_duns_has_ein: set[str] = set()
+    class_counts: dict[str, int] = defaultdict(int)
+
+    # Track per-EIN continuity for M2 gate (pre-2022 DUNS -> post-2022 UEI).
+    ein_bridged_duns_to_uei: set[str] = set()
+
+    for root_key, members in sorted(components.items()):
+        eins = sorted(m.split(":", 1)[1] for m in members if m.startswith("ein:"))
+        ueis = sorted(m.split(":", 1)[1] for m in members if m.startswith("uei:"))
+        duns_list = sorted(m.split(":", 1)[1] for m in members if m.startswith("duns:"))
+
+        # Post-union sanity guard: never allow >1 EIN in one component!
+        if len(eins) > 1:
+            conflicts.append(
+                {
+                    "conflict_type": "EIN_MULTI_UEI",
+                    "anchor_id_type": "COMPONENT",
+                    "anchor_id_value": root_key,
+                    "conflicting_ids_json": json.dumps({"eins": eins, "ueis": ueis, "duns": duns_list}),
+                    "source_tables": ["entity_crosswalk_guard"],
+                    "notes": "Transitive multi-EIN merge blocked by post-union circuit breaker.",
+                }
+            )
+            continue
+
+        primary_ein = eins[0] if eins else None
+        primary_uei = ueis[0] if ueis else None
+        primary_duns = duns_list[0] if duns_list else None
+
+        if primary_ein and primary_ein in used_eins:
+            continue
+        if primary_uei and primary_uei in used_ueis:
+            primary_uei = next((u for u in ueis if u not in used_ueis), None)
+
+        if primary_ein:
+            used_eins.add(primary_ein)
+        if primary_uei:
+            used_ueis.add(primary_uei)
+
+        if primary_ein and ueis:
+            for u in ueis:
+                resolved_uei_has_ein.add(u)
+        if primary_ein and duns_list:
+            for d in duns_list:
+                resolved_duns_has_ein.add(d)
+        if primary_ein and ueis and duns_list:
+            ein_bridged_duns_to_uei.add(primary_ein)
+
+        # Pick best name/country/evidence across component members.
+        name_candidates = [id_names[m] for m in members if m in id_names and id_names[m]]
+        canonical_name = name_candidates[0] if name_candidates else (primary_ein or primary_uei or primary_duns or "UNKNOWN")
+        countries = [id_countries[m] for m in members if m in id_countries]
+        country = countries[0] if countries else None
+        sources = sorted({s for m in members for s in id_sources.get(m, set())})
+
+        e_class = _classify_entity(
+            ein=primary_ein,
+            name_norm=canonical_name,
+            country_code=country,
+            irs_form_type=irs_ein_form_type.get(primary_ein) if primary_ein else None,
+            in_fac=(primary_ein in fac_eins_all) if primary_ein else False,
+        )
+        class_counts[e_class] += 1
+
+        anchor = f"ein:{primary_ein}" if primary_ein else (f"uei:{primary_uei}" if primary_uei else f"duns:{primary_duns}")
+        entity_id = str(uuid.uuid5(_ENTITY_NS, anchor))
+        evidence = {
+            "sources": sources,
+            "all_ueis": ueis,
+            "all_duns": duns_list,
+            "country": country,
+        }
+        crosswalk_rows.append(
+            {
+                "canonical_entity_id": entity_id,
+                "ein": primary_ein,
+                "duns": primary_duns,
+                "uei": primary_uei,
+                "canonical_name_norm": canonical_name,
+                "entity_class": e_class,
+                "source_evidence_json": json.dumps(evidence, separators=(",", ":")),
+            }
+        )
+
+    # --- Step C: Non-Transitive Tier-2 Fuzzy Links (UEI/DUNS without hard EIN -> IRS 990 EIN) ---
+    fuzzy_rows: list[dict[str, Any]] = []
+    seen_fuzzy: set[tuple[str, str, str]] = set()
+    for node in sorted(all_nodes):
+        if not (node.startswith("uei:") or node.startswith("duns:")):
+            continue
+        id_type, id_val = node.split(":", 1)
+        id_type_up = id_type.upper()
+        if id_type_up == "UEI" and id_val in resolved_uei_has_ein:
+            continue
+        if id_type_up == "DUNS" and id_val in resolved_duns_has_ein:
+            continue
+        name_s = id_names.get(node, "")
+        if not name_s or len(name_s) < 4:
+            continue
+        zip5 = id_zips.get(node)
+        state = id_states.get(node)
+
+        candidates: list[tuple[str, float, str]] = []
+        if zip5 and (name_s, zip5) in irs_name_zip_to_eins:
+            eins_hit = irs_name_zip_to_eins[(name_s, zip5)]
+            if len(eins_hit) == 1:
+                candidates.append((next(iter(eins_hit)), 0.95, "exact_name_zip5_unique"))
+        elif state and (name_s, state) in irs_name_state_to_eins:
+            eins_hit = irs_name_state_to_eins[(name_s, state)]
+            if len(eins_hit) == 1:
+                candidates.append((next(iter(eins_hit)), 0.85, "exact_name_state_unique"))
+
+        for right_ein, score, rule in candidates:
+            key = (id_type_up, id_val, right_ein)
+            if key in seen_fuzzy:
+                continue
+            seen_fuzzy.add(key)
+            fuzzy_rows.append(
+                {
+                    "left_id_type": id_type_up,
+                    "left_id_value": id_val,
+                    "right_ein": right_ein,
+                    "matched_name_norm": name_s,
+                    "matched_zip5": zip5,
+                    "matched_state": state,
+                    "confidence_score": score,
+                    "is_transitive": False,
+                    "match_features_json": json.dumps({"rule": rule}),
+                }
+            )
+
+    # Write Parquet snapshots under data/parquet/normalized/
+    write_arrow_sorted_zstd_parquet(
+        pa.Table.from_pylist(crosswalk_rows, schema=CROSSWALK_SCHEMA),
+        dest_path=norm_dir / "entity_crosswalk.parquet",
+        order_by="canonical_entity_id",
+    )
+    write_arrow_sorted_zstd_parquet(
+        pa.Table.from_pylist(conflicts, schema=CONFLICTS_SCHEMA),
+        dest_path=norm_dir / "entity_id_conflicts.parquet",
+        order_by="conflict_type, anchor_id_value",
+    )
+    write_arrow_sorted_zstd_parquet(
+        pa.Table.from_pylist(fuzzy_rows, schema=FUZZY_LINKS_SCHEMA),
+        dest_path=norm_dir / "entity_fuzzy_links.parquet",
+        order_by="left_id_type, left_id_value, right_ein",
+    )
+
+    # Upsert cleanly into PostgreSQL mutable state tables.
+    if write_postgres and database_url:
+        with psycopg.connect(database_url) as pg:
+            with pg.cursor() as cur:
+                cur.execute("TRUNCATE TABLE entity_fuzzy_links, entity_id_conflicts CASCADE")
+                # Keep downstream FKs safe if empty; clear and reload entity_crosswalk deterministically.
+                cur.execute("DELETE FROM entity_crosswalk")
+                cur.executemany(
+                    """
+                    INSERT INTO entity_crosswalk (
+                        canonical_entity_id, ein, duns, uei, canonical_name_norm,
+                        entity_class, source_evidence
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+                    ON CONFLICT (canonical_entity_id) DO UPDATE SET
+                        ein = EXCLUDED.ein,
+                        duns = EXCLUDED.duns,
+                        uei = EXCLUDED.uei,
+                        canonical_name_norm = EXCLUDED.canonical_name_norm,
+                        entity_class = EXCLUDED.entity_class,
+                        source_evidence = EXCLUDED.source_evidence,
+                        updated_at = now()
+                    """,
+                    [
+                        (
+                            r["canonical_entity_id"],
+                            r["ein"],
+                            r["duns"],
+                            r["uei"],
+                            r["canonical_name_norm"],
+                            r["entity_class"],
+                            r["source_evidence_json"],
+                        )
+                        for r in crosswalk_rows
+                    ],
+                )
+                cur.executemany(
+                    """
+                    INSERT INTO entity_id_conflicts (
+                        conflict_type, anchor_id_type, anchor_id_value,
+                        conflicting_ids, source_tables, notes
+                    ) VALUES (%s, %s, %s, %s::jsonb, %s, %s)
+                    ON CONFLICT (conflict_type, anchor_id_type, anchor_id_value) DO UPDATE SET
+                        conflicting_ids = EXCLUDED.conflicting_ids,
+                        notes = EXCLUDED.notes
+                    """,
+                    [
+                        (
+                            c["conflict_type"],
+                            c["anchor_id_type"],
+                            c["anchor_id_value"],
+                            c["conflicting_ids_json"],
+                            c["source_tables"],
+                            c["notes"],
+                        )
+                        for c in conflicts
+                    ],
+                )
+                cur.executemany(
+                    """
+                    INSERT INTO entity_fuzzy_links (
+                        left_id_type, left_id_value, right_ein, matched_name_norm,
+                        matched_zip5, matched_state, confidence_score, is_transitive,
+                        match_features
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, FALSE, %s::jsonb)
+                    ON CONFLICT (left_id_type, left_id_value, right_ein) DO UPDATE SET
+                        confidence_score = EXCLUDED.confidence_score,
+                        match_features = EXCLUDED.match_features
+                    """,
+                    [
+                        (
+                            f["left_id_type"],
+                            f["left_id_value"],
+                            f["right_ein"],
+                            f["matched_name_norm"],
+                            f["matched_zip5"],
+                            f["matched_state"],
+                            f["confidence_score"],
+                            f["match_features_json"],
+                        )
+                        for f in fuzzy_rows
+                    ],
+                )
+            pg.commit()
+
+    # M2 Gate: US_501C3 FAC auditees bridging 2022 with a historical DUNS (excluding quarantined conflicts).
+    us_501c3_eins = {
+        r["ein"]
+        for r in crosswalk_rows
+        if r["ein"] and r["entity_class"] == "US_501C3"
+    }
+    bridging_with_duns = (fac_foreign_eins_pre2022 & fac_foreign_eins_post2022) & us_501c3_eins & set(ein_to_duns.keys())
+    bridging_quarantined = {
+        ein
+        for ein in bridging_with_duns
+        if (
+            ein in quarantined_eins
+            or any(u in quarantined_ueis for u in ein_to_ueis.get(ein, set()))
+            or any(d in quarantined_duns for d in ein_to_duns.get(ein, set()))
+        )
+    }
+    clean_bridging_duns = bridging_with_duns - bridging_quarantined
+    bridged_ok = clean_bridging_duns & ein_bridged_duns_to_uei
+    continuity = (len(bridged_ok) / len(clean_bridging_duns)) if clean_bridging_duns else 1.0
+
+    return CrosswalkSummary(
+        entity_count=len(crosswalk_rows),
+        conflict_count=len(conflicts),
+        fuzzy_link_count=len(fuzzy_rows),
+        us_501c3_bridging_2022_duns_total=len(clean_bridging_duns),
+        us_501c3_bridging_2022_quarantined=len(bridging_quarantined),
+        us_501c3_bridging_2022_linked=len(bridged_ok),
+        us_501c3_duns_to_uei_continuity=round(continuity, 6),
+        entity_class_counts=dict(sorted(class_counts.items())),
+    )

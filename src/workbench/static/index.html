@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>USAID Full-History Forensic Workbench (1946–2026)</title>
+  <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <style>
+    :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --warn:#f85149; --ok:#3fb950; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
+    header { display:flex; align-items:center; gap:12px; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    header h1 { font-size:15px; margin:0; letter-spacing:0.3px; }
+    .kpi { font-size:12px; padding:4px 9px; border-radius:6px; background:#21262d; border:1px solid var(--border); }
+    .kpi b { color:var(--accent); }
+    .kpi.gap b { color:var(--warn); }
+    .search-box { margin-left:auto; display:flex; gap:6px; }
+    input, select, button { background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; font-size:12px; }
+    button { cursor:pointer; background:#238636; border-color:#2ea043; font-weight:600; }
+    button.sec { background:#21262d; border-color:var(--border); font-weight:500; }
+    .grid { flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:8px; padding:8px; min-height:0; }
+    .pane { background:var(--panel); border:1px solid var(--border); border-radius:8px; display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+    .pane-hdr { display:flex; align-items:center; justify-content:space-between; padding:7px 12px; border-bottom:1px solid var(--border); font-size:12px; font-weight:600; color:var(--muted); }
+    .pane-body { flex:1; position:relative; overflow:auto; padding:8px; min-height:0; }
+    #cy { width:100%; height:100%; min-height:260px; }
+    #chart { width:100%; height:100%; min-height:260px; }
+    table { width:100%; border-collapse:collapse; font-size:11.5px; }
+    th, td { text-align:left; padding:5px 6px; border-bottom:1px solid #21262d; }
+    tr:hover { background:#21262d; cursor:pointer; }
+    .badge { padding:2px 6px; border-radius:4px; font-size:10px; font-weight:600; background:#1f6feb33; color:var(--accent); }
+    .badge.ok { background:#23863633; color:var(--ok); }
+    .badge.warn { background:#f8514933; color:var(--warn); }
+    pre { white-space:pre-wrap; font-size:11.5px; line-height:1.45; margin:0; color:#c9d1d9; }
+    .tabs { display:flex; gap:6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>USAID Forensic Engine (1946–2026)</h1>
+    <div id="kpis" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+    <div class="search-box">
+      <input id="q" placeholder="EIN, UEI, or NGO name (e.g. 521943638)" style="width:240px;" />
+      <button onclick="doSearch()">Inspect</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- Pane 1: Cytoscape Multi-Hop Entity & Flow Graph -->
+    <div class="pane">
+      <div class="pane-hdr">
+        <span>1. MULTI-HOP ENTITY &amp; PASS-THROUGH GRAPH (Cytoscape)</span>
+        <span id="graph-title" style="color:var(--accent)">EIN 521943638</span>
+      </div>
+      <div class="pane-body" style="padding:0;"><div id="cy"></div></div>
+    </div>
+
+    <!-- Pane 2: Macro Cross-Ledger Divergence & 20-Year Capture Curve -->
+    <div class="pane">
+      <div class="pane-hdr">
+        <span>2. CROSS-LEDGER RECONCILIATION &amp; CAPTURE CURVE (Plotly)</span>
+        <div class="tabs">
+          <button class="sec" onclick="renderMacroChart()">Macro 2001–2026</button>
+          <button class="sec" onclick="loadCaptureCurve(currentEin)">NGO Capture Curve</button>
+        </div>
+      </div>
+      <div class="pane-body" style="padding:0;"><div id="chart"></div></div>
+    </div>
+
+    <!-- Pane 3: Live Detector Queue & Dossiers -->
+    <div class="pane">
+      <div class="pane-hdr">
+        <span>3. FAIL-CLOSED DETECTOR QUEUE (M3 PROMOTED)</span>
+        <select id="det-select" onchange="loadLeads(this.value)">
+          <option value="d02_termination_ledger_mismatch">d02: DOGE vs USAspending</option>
+          <option value="d03_award_reincarnation">d03: USAID -> State/DFC</option>
+          <option value="d04_capacity_and_notch_bunching">d04: Missing Audit &amp; Hours</option>
+          <option value="d05_table_clone_and_entropy">d05: Table Clones</option>
+        </select>
+      </div>
+      <div class="pane-body"><table id="leads-tbl"><thead><tr><th>Flag</th><th>Award / ID</th><th>EIN/UEI</th><th>2026 USD</th></tr></thead><tbody></tbody></table></div>
+    </div>
+
+    <!-- Pane 4: GAGAS 5-Cs Verified Dossiers & Mermaid Lineage -->
+    <div class="pane">
+      <div class="pane-hdr">
+        <span>4. VERIFIED #NGO-USAID-DOSSIERS &amp; BIG 4 BINDERS</span>
+        <select id="doc-select" onchange="renderSelectedDoc()"></select>
+      </div>
+      <div class="pane-body">
+        <div id="mermaid-box" style="margin-bottom:10px;"></div>
+        <pre id="doc-body">Loading verified dossiers...</pre>
+      </div>
+    </div>
+  </div>
+
+<script>
+mermaid.initialize({ startOnLoad: false, theme: 'dark' });
+let overviewData = null;
+let docsBundle = null;
+let currentEin = '521943638';
+let cy = null;
+
+async function init() {
+  overviewData = await (await fetch('/api/overview')).json();
+  const t = overviewData.totals || {};
+  document.getElementById('kpis').innerHTML = `
+    <span class="kpi">FA Oblig: <b>$${t.fa_oblig_bn || 0}B</b></span>
+    <span class="kpi">USAspending: <b>$${t.usasp_oblig_bn || 0}B</b></span>
+    <span class="kpi gap">FA–USAsp Gap: <b>$${t.fa_vs_usasp_gap_bn || 0}B</b></span>
+    <span class="kpi">FAC 98.*: <b>$${t.fac_98_bn || 0}B</b></span>
+    <span class="kpi">DOGE Claimed: <b>$${t.doge_savings_bn || 0}B</b></span>
+  `;
+  renderMacroChart();
+  await Promise.all([loadGraph(currentEin), loadLeads('d02_termination_ledger_mismatch'), loadDocs()]);
+}
+
+function renderMacroChart() {
+  const rows = (overviewData && overviewData.reconciliation_by_year) || [];
+  const x = rows.map(r => r.fiscal_year);
+  Plotly.newPlot('chart', [
+    { x, y: rows.map(r => r.fa_oblig_usd/1e9), name: 'FA.gov USAID Oblig ($B)', type: 'scatter', mode: 'lines+markers' },
+    { x, y: rows.map(r => r.usasp_oblig_usd/1e9), name: 'USAspending 072 Oblig ($B)', type: 'scatter', mode: 'lines+markers' },
+    { x, y: rows.map(r => r.fac_98_usd/1e9), name: 'FAC 98.* Audited ($B)', type: 'scatter', mode: 'lines' },
+    { x, y: rows.map(r => r.doge_savings_usd/1e9), name: 'DOGE Claimed Savings ($B)', type: 'bar' }
+  ], {
+    paper_bgcolor:'#161b22', plot_bgcolor:'#0d1117', font:{color:'#e6edf3', size:11},
+    margin:{t:20, r:15, l:45, b:35}, legend:{orientation:'h', y:1.12}
+  }, { responsive: true });
+}
+
+async function loadCaptureCurve(ein) {
+  const data = await (await fetch('/api/capture-curve?ein=' + encodeURIComponent(ein))).json();
+  const s = data.series || [];
+  Plotly.newPlot('chart', [
+    { x: s.map(r => r.tax_year), y: s.map(r => r.overhead_plus_11g_pct), name: 'Mgmt + Line 11g (% Exp)', type:'scatter', mode:'lines+markers', line:{color:'#f85149'} },
+    { x: s.map(r => r.tax_year), y: s.map(r => r.sched_f_foreign_pct), name: 'Schedule F Foreign (% Exp)', type:'scatter', mode:'lines+markers', line:{color:'#3fb950'} },
+    { x: s.map(r => r.tax_year), y: s.map(r => r.govt_dependency_pct), name: 'Govt Grant Dependency (% Rev)', type:'scatter', mode:'lines', line:{color:'#58a6ff', dash:'dot'} }
+  ], {
+    title: { text: `${data.org_name || ein} — Multi-Decade Capture Curve`, font:{size:12} },
+    paper_bgcolor:'#161b22', plot_bgcolor:'#0d1117', font:{color:'#e6edf3', size:11},
+    margin:{t:35, r:15, l:45, b:35}, yaxis:{title:'%'}, legend:{orientation:'h', y:-0.2}
+  }, { responsive: true });
+}
+
+async function loadGraph(ident) {
+  const data = await (await fetch('/api/graph?id=' + encodeURIComponent(ident))).json();
+  if (data.ein) currentEin = data.ein;
+  document.getElementById('graph-title').textContent = `${data.label || ident} (EIN ${data.ein || 'N/A'})`;
+  const colors = { agency:'#1f6feb', target_entity:'#f85149', schedule_r_affiliate:'#d29922', subgrantee:'#3fb950', officer:'#a371f7' };
+  if (cy) cy.destroy();
+  cy = cytoscape({
+    container: document.getElementById('cy'),
+    elements: data.elements || [],
+    style: [
+      { selector:'node', style:{ 'label':'data(label)', 'color':'#e6edf3', 'font-size':'10px', 'text-wrap':'wrap', 'text-max-width':'100px', 'background-color': ele => colors[ele.data('kind')] || '#8b949e', 'width':'30px', 'height':'30px' } },
+      { selector:'edge', style:{ 'label':'data(label)', 'color':'#8b949e', 'font-size':'9px', 'width':1.5, 'line-color':'#30363d', 'target-arrow-shape':'triangle', 'target-arrow-color':'#58a6ff', 'curve-style':'bezier' } }
+    ],
+    layout: { name:'cose', animate:false, padding:20 }
+  });
+}
+
+async function loadLeads(det) {
+  const data = await (await fetch('/api/leads?detector=' + encodeURIComponent(det) + '&limit=60')).json();
+  const tbody = document.querySelector('#leads-tbl tbody');
+  tbody.innerHTML = (data.leads || []).map(l => {
+    const id = l.ein || l.uei || '';
+    const usd = l.constant_dollars ? '$' + (l.constant_dollars/1e6).toFixed(2) + 'M' : '$0';
+    return `<tr onclick="if('${id}'){loadGraph('${id}'); if('${l.ein||''}') loadCaptureCurve('${l.ein}');}">
+      <td><span class="badge">${l.status_flag}</span></td>
+      <td>${l.award_identifier || ''}</td>
+      <td>${id}</td>
+      <td>${usd}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function loadDocs() {
+  docsBundle = await (await fetch('/api/dossiers')).json();
+  const sel = document.getElementById('doc-select');
+  const opts = [];
+  (docsBundle.dossiers || []).forEach((d, i) => opts.push(`<option value="dossier:${i}">Dossier: ${d.packet_id.slice(0,8)} (${d.category})</option>`));
+  (docsBundle.engagements || []).forEach((e, i) => opts.push(`<option value="eng:${i}">Big 4 Engagement: EIN ${e.ein}</option>`));
+  sel.innerHTML = opts.join('');
+  renderSelectedDoc();
+}
+
+async function renderSelectedDoc() {
+  const val = document.getElementById('doc-select').value;
+  const mb = document.getElementById('mermaid-box');
+  const body = document.getElementById('doc-body');
+  if (!val || !docsBundle) return;
+  const [kind, idx] = val.split(':');
+  if (kind === 'dossier') {
+    const d = docsBundle.dossiers[Number(idx)];
+    body.textContent = d.markdown;
+    const { svg } = await mermaid.render('mmd_' + Date.now(), d.mermaid);
+    mb.innerHTML = svg;
+  } else {
+    const e = docsBundle.engagements[Number(idx)];
+    mb.innerHTML = '';
+    body.textContent = e.memorandum_markdown || JSON.stringify(e.manifest, null, 2);
+    loadGraph(e.ein);
+    loadCaptureCurve(e.ein);
+  }
+}
+
+async function doSearch() {
+  const q = document.getElementById('q').value.trim();
+  if (!q) return;
+  const res = await (await fetch('/api/search?q=' + encodeURIComponent(q))).json();
+  const first = (res.results || [])[0];
+  const target = (first && (first.ein || first.uei)) || q;
+  await loadGraph(target);
+  if (first && first.ein) await loadCaptureCurve(first.ein);
+}
+
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+# Secrets, credentials & local environment overrides
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.crt
+*.secret
+secrets/
+keys/
+*credentials*.json
+
+# Bulk Parquet data, Hugging Face export data/cache, and 5 U.S.C. § 13107(c) fenced Stage 1C files
+data/
+usaid/data/
+usaid/.cache/
+usaid/manifest.json
+*.parquet
+*.parquet.tmp
+
+# Local databases & logs (no persistent .duckdb files allowed)
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite3
+*.db
+*.log
+*.tmp
+
+# Python & tooling caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# OS & editor junk
+.DS_Store
+.vscode/
+.idea/

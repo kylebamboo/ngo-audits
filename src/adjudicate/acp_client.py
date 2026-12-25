@@ -1,0 +1,564 @@
+"""Real ACP (Agent Client Protocol) JSON-RPC stdio client for 3-lab blind adjudication.
+
+Strictly uses the 3 approved non-Claude lab models & transports:
+1. `#ngo-usaid-codex`:    codex-acp (`~/.config/buzz-agents/codex-acp-shim.py` -> `/opt/homebrew/bin/codex-acp`)
+                          model `gpt-6.2-sol`, reasoning_effort `high`
+2. `#ngo-usaid-neon`:     agy acp (`/opt/homebrew/bin/agy acp --sandbox`)
+                          model `gemini-4-neon-high`
+3. `#ngo-usaid-deepseek`: goose acp (`/opt/homebrew/bin/goose acp`)
+                          GOOSE_PROVIDER=`deepseek_api`, GOOSE_MODEL=`deepseek-flash`
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from adjudicate.schemas import LabChannel, VerdictJSON
+from common.config import REPO_ROOT
+
+
+@dataclass(frozen=True)
+class ACPLabSpec:
+    """Configuration for one isolated blind ACP lab worker."""
+
+    lab_channel: LabChannel
+    slug: str
+    command: list[str]
+    model_candidates: tuple[str, ...]
+    effort_level: str | None = None
+    extra_env: dict[str, str] | None = None
+    env_file: Path | None = None
+
+
+def _parse_env_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.exists():
+        return out
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def default_three_lab_specs() -> list[ACPLabSpec]:
+    """Return the exact 3 approved non-Claude ACP lab specifications."""
+    agents_dir = Path(os.environ.get("BUZZ_AGENTS_DIR", str(Path.home() / ".config/buzz-agents")))
+    codex_shim = agents_dir / "codex-acp-shim.py"
+    codex_cmd = [str(codex_shim)] if codex_shim.exists() else ["codex-acp"]
+    return [
+        ACPLabSpec(
+            lab_channel="#ngo-usaid-codex",
+            slug="ngo_usaid_codex",
+            command=codex_cmd,
+            model_candidates=("gpt-6.2-sol", "gpt-sol-6.2"),
+            effort_level="high",
+        ),
+        ACPLabSpec(
+            lab_channel="#ngo-usaid-neon",
+            slug="ngo_usaid_neon",
+            command=["agy", "acp", "--sandbox", "--add-dir", str(REPO_ROOT)],
+            model_candidates=("gemini-4-neon-high", "neon-high"),
+            effort_level=None,
+        ),
+        ACPLabSpec(
+            lab_channel="#ngo-usaid-deepseek",
+            slug="ngo_usaid_deepseek",
+            command=["goose", "acp"],
+            model_candidates=("deepseek-flash",),
+            effort_level=None,
+            extra_env={
+                "GOOSE_MODE": "auto",
+                "GOOSE_PROVIDER": "deepseek_api",
+                "GOOSE_MODEL": "deepseek-flash",
+            },
+            env_file=agents_dir / "keys/deepseek.env",
+        ),
+    ]
+
+
+def _extract_json_object(text: str) -> dict[str, Any]:
+    """Extract the final valid VerdictJSON object using json.JSONDecoder.raw_decode (string-aware)."""
+    # 1. Try fenced ```json ... ``` blocks first (from last to first).
+    fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
+    for block in reversed(fenced):
+        try:
+            obj = json.loads(block)
+            if isinstance(obj, dict) and "verdict_label" in obj:
+                return obj
+        except json.JSONDecodeError:
+            continue
+
+    # 2. Scan every '{' with JSONDecoder.raw_decode (properly ignores braces inside quoted strings).
+    for strict_mode in (True, False):
+        dec = json.JSONDecoder(strict=strict_mode)
+        best: dict[str, Any] | None = None
+        for m in re.finditer(r"\{", text):
+            try:
+                obj, _end = dec.raw_decode(text, m.start())
+                if isinstance(obj, dict) and "verdict_label" in obj:
+                    best = obj
+            except json.JSONDecodeError:
+                continue
+        if best is not None:
+            return best
+
+    raise ValueError(f"Could not extract valid VerdictJSON object from ACP response (len={len(text)}): {text[-400:]}")
+
+
+class ACPSessionClient:
+    """Minimal synchronous JSON-RPC 2.0 ACP client over stdio."""
+
+    def __init__(self, spec: ACPLabSpec, cwd: Path = REPO_ROOT, timeout_seconds: float = 180.0) -> None:
+        self.spec = spec
+        self.cwd = cwd
+        self.timeout_seconds = timeout_seconds
+        self._req_id = 0
+        self._proc: subprocess.Popen[str] | None = None
+        self.session_id: str | None = None
+        self.active_model: str | None = None
+        self.active_effort: str | None = None
+
+    def _next_id(self) -> int:
+        self._req_id += 1
+        return self._req_id
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        assert self._proc is not None and self._proc.stdin is not None
+        self._proc.stdin.write(json.dumps(payload) + "\n")
+        self._proc.stdin.flush()
+
+    def _read_until_response(self, expected_id: int) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+        assert self._proc is not None and self._proc.stdout is not None
+        chunks: list[str] = []
+        usage_meta: dict[str, Any] = {}
+        deadline = time.monotonic() + self.timeout_seconds
+
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"ACP {self.spec.lab_channel} timed out waiting for id={expected_id}")
+            line = self._proc.stdout.readline()
+            if not line:
+                stderr_tail = ""
+                if self._proc.stderr is not None:
+                    try:
+                        stderr_tail = self._proc.stderr.read()[-500:]
+                    except Exception:
+                        pass
+                raise RuntimeError(f"ACP {self.spec.lab_channel} exited prematurely: {stderr_tail}")
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+
+            # Auto-approve read-only permission requests if an ACP server asks.
+            if "method" in msg and "id" in msg and "permission" in str(msg.get("method", "")).lower():
+                options = (msg.get("params") or {}).get("options") or []
+                pick = None
+                for opt in options:
+                    if isinstance(opt, dict) and str(opt.get("kind", "")).startswith("allow"):
+                        pick = opt.get("optionId")
+                        break
+                self._send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": msg["id"],
+                        "result": {"outcome": {"outcome": "selected", "optionId": pick or "allow_once"}},
+                    }
+                )
+                continue
+
+            # Collect streamed agent text from session/update notifications.
+            if msg.get("method") == "session/update":
+                upd = (msg.get("params") or {}).get("update") or {}
+                utype = upd.get("sessionUpdate") or upd.get("type") or ""
+                if "agent_message" in str(utype):
+                    content = upd.get("content")
+                    if isinstance(content, dict) and content.get("type") == "text":
+                        chunks.append(str(content.get("text") or ""))
+                    elif isinstance(content, list):
+                        for item in content:
+                            if isinstance(item, dict) and item.get("type") == "text":
+                                chunks.append(str(item.get("text") or ""))
+                if "usage" in upd and isinstance(upd["usage"], dict):
+                    usage_meta.update(upd["usage"])
+                continue
+
+            # Check response matching expected_id.
+            if msg.get("id") == expected_id and "method" not in msg:
+                if "error" in msg:
+                    raise RuntimeError(f"ACP {self.spec.lab_channel} error: {msg['error']}")
+                res = msg.get("result") or {}
+                if isinstance(res, dict) and isinstance(res.get("usage"), dict):
+                    usage_meta.update(res["usage"])
+                return res, chunks, usage_meta
+
+    def start(self) -> None:
+        env = dict(os.environ)
+        env["PATH"] = f"{Path.home() / '.local/bin'}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{env.get('PATH', '')}"
+        if self.spec.env_file:
+            env.update(_parse_env_file(self.spec.env_file))
+        if self.spec.extra_env:
+            env.update(self.spec.extra_env)
+
+        self._proc = subprocess.Popen(
+            self.spec.command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=str(self.cwd),
+            env=env,
+            bufsize=1,
+        )
+
+        # 1. ACP initialize
+        init_id = self._next_id()
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": init_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": 1,
+                    "clientCapabilities": {},
+                    "clientInfo": {"name": "usaid-audit-adjudicator", "version": "0.1.0"},
+                },
+            }
+        )
+        self._read_until_response(init_id)
+
+        # 2. ACP session/new
+        sess_id = self._next_id()
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": sess_id,
+                "method": "session/new",
+                "params": {"cwd": str(self.cwd), "mcpServers": []},
+            }
+        )
+        sess_res, _, _ = self._read_until_response(sess_id)
+        self.session_id = str(sess_res["sessionId"])
+
+        # 3. Inspect advertised configOptions and explicitly pin requested model + effort!
+        cfg_opts = sess_res.get("configOptions") or []
+        models_block = sess_res.get("models") or {}
+        avail_models: list[str] = []
+        model_cfg_id: str | None = None
+        effort_cfg_id: str | None = None
+        effort_values: list[str] = []
+
+        for opt in cfg_opts:
+            if not isinstance(opt, dict):
+                continue
+            oid = str(opt.get("id", ""))
+            vals = [str(o.get("value")) for o in (opt.get("options") or []) if isinstance(o, dict) and o.get("value")]
+            if oid == "model" or opt.get("category") == "model":
+                model_cfg_id = oid
+                avail_models.extend(vals)
+            elif oid in ("reasoning_effort", "effort", "thought_level") or "effort" in oid.lower():
+                effort_cfg_id = oid
+                effort_values.extend(vals)
+
+        for m in models_block.get("availableModels") or []:
+            if isinstance(m, dict) and m.get("modelId"):
+                avail_models.append(str(m["modelId"]))
+
+        chosen_model: str | None = None
+        for cand in self.spec.model_candidates:
+            for am in avail_models:
+                if am == cand or cand in am:
+                    chosen_model = am
+                    break
+            if chosen_model:
+                break
+        if chosen_model is None and self.spec.model_candidates:
+            chosen_model = self.spec.model_candidates[0]
+
+        if chosen_model and model_cfg_id:
+            mid = self._next_id()
+            self._send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": mid,
+                    "method": "session/set_config_option",
+                    "params": {"sessionId": self.session_id, "configId": model_cfg_id, "value": chosen_model},
+                }
+            )
+            self._read_until_response(mid)
+            self.active_model = chosen_model
+        elif chosen_model and models_block:
+            mid = self._next_id()
+            self._send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": mid,
+                    "method": "session/set_model",
+                    "params": {"sessionId": self.session_id, "modelId": chosen_model},
+                }
+            )
+            try:
+                self._read_until_response(mid)
+                self.active_model = chosen_model
+            except RuntimeError:
+                self.active_model = str(models_block.get("currentModelId") or chosen_model)
+        else:
+            self.active_model = chosen_model
+
+        if self.spec.effort_level and effort_cfg_id:
+            val = self.spec.effort_level
+            if effort_values and val not in effort_values:
+                for ev in effort_values:
+                    if val in ev.lower():
+                        val = ev
+                        break
+            eid = self._next_id()
+            self._send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": eid,
+                    "method": "session/set_config_option",
+                    "params": {"sessionId": self.session_id, "configId": effort_cfg_id, "value": val},
+                }
+            )
+            self._read_until_response(eid)
+            self.active_effort = val
+
+    def prompt_text(self, text: str) -> tuple[str, dict[str, Any]]:
+        assert self.session_id is not None
+        pid = self._next_id()
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": pid,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": self.session_id,
+                    "prompt": [{"type": "text", "text": text}],
+                },
+            }
+        )
+        res, chunks, usage = self._read_until_response(pid)
+        full = "".join(chunks)
+        if not full.strip() and isinstance(res, dict):
+            # Some servers include final text in result content.
+            full = json.dumps(res)
+        return full, usage
+
+    def close(self) -> None:
+        if self._proc is not None:
+            try:
+                if self._proc.stdin:
+                    self._proc.stdin.close()
+                self._proc.terminate()
+                self._proc.wait(timeout=5)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+
+
+def build_blind_review_prompt(packet_path: Path, lab_channel: LabChannel) -> str:
+    """Build a self-contained blind-review prompt embedding the packet manifest and primary ledger slice."""
+    manifest = json.loads(packet_path.read_text(encoding="utf-8"))
+    embedded_docs: list[str] = []
+    for art in manifest.get("artifacts", []):
+        rel = art["relative_path"]
+        p = REPO_ROOT / rel if not Path(rel).is_absolute() else Path(rel)
+        if p.exists():
+            raw = p.read_text(encoding="utf-8", errors="ignore")
+            # Keep prompt compact (<24 KB per packet) so cost stays well below $0.40/packet.
+            excerpt = raw[:12_000]
+            embedded_docs.append(
+                f"--- ARTIFACT role={art['role']} sha256={art['sha256']} path={rel} ---\n{excerpt}\n"
+            )
+
+    return (
+        f"You are an independent forensic accounting reviewer assigned exclusively to {lab_channel}.\n"
+        f"Do NOT call any tools or read any other lab channels; all primary evidence for packet "
+        f"{manifest['packet_id']} is provided verbatim below.\n\n"
+        "Evidentiary rules:\n"
+        "1. State strictly verifiable numerical and documentary discrepancies without alleging fraud, motive, or intent.\n"
+        "2. Recompute exact inflow, outflow, and delta (`recomputed_inflow_usd - recomputed_outflow_usd == recomputed_delta_usd`).\n"
+        "   For DOGE/USAspending d02 leads: set recomputed_inflow_usd = claimed_savings (or net_obligated) and "
+        "   recomputed_outflow_usd = verifiable_unliquidated_or_baseline so delta = inflow - outflow.\n"
+        "   For d04 missing Single Audit / excess hours leads: set inflow = federal_outlays_or_total_hours, "
+        "   outflow = era_threshold_or_90_hours, delta = inflow - outflow.\n"
+        "3. Cite at least one exact artifact_sha256 from the manifest below with source_type in "
+        "   ['XML_XPATH','USASPENDING_MOD','PDF_PAGE_BBOX','PPTX_SLIDE','FAC_ROW'].\n"
+        "4. Explicitly rule on all 4 Harmless Federal Accounting Checklist items:\n"
+        "   - nicra_ruled_out / nicra_rationale\n"
+        "   - forward_funding_ruled_out / forward_funding_rationale\n"
+        "   - commodities_in_kind_ruled_out / commodities_in_kind_rationale\n"
+        "   - group_exemption_or_fiscal_sponsor_ruled_out / group_exemption_rationale\n"
+        "5. verdict_label MUST be one of: 'DISCREPANCY_CONFIRMED', 'BENIGN_ACCOUNTING', "
+        "   'ENTITY_HOMONYM_MISMATCH', 'INSUFFICIENT_EVIDENCE'.\n"
+        "6. Keep citations concise (2-6 entries) and summary_note under 2500 characters; keep all JSON strings single-line (escape newlines as \\n).\n\n"
+        "Return ONLY a single valid JSON object (no prose outside JSON) matching this exact schema:\n"
+        "{\n"
+        f'  "packet_id": "{manifest["packet_id"]}",\n'
+        f'  "lab_channel": "{lab_channel}",\n'
+        '  "round_number": 1,\n'
+        '  "verdict_label": "DISCREPANCY_CONFIRMED | BENIGN_ACCOUNTING | ENTITY_HOMONYM_MISMATCH | INSUFFICIENT_EVIDENCE",\n'
+        '  "recomputed_inflow_usd": "0.00",\n'
+        '  "recomputed_outflow_usd": "0.00",\n'
+        '  "recomputed_delta_usd": "0.00",\n'
+        '  "entity_identity_confidence": 0.95,\n'
+        '  "citations": [{"source_type": "USASPENDING_MOD", "locator": "...", "artifact_sha256": "<64-hex>", "excerpt": "..."}],\n'
+        '  "harmless_checklist": {\n'
+        '    "nicra_ruled_out": true, "nicra_rationale": "...",\n'
+        '    "forward_funding_ruled_out": true, "forward_funding_rationale": "...",\n'
+        '    "commodities_in_kind_ruled_out": true, "commodities_in_kind_rationale": "...",\n'
+        '    "group_exemption_or_fiscal_sponsor_ruled_out": true, "group_exemption_rationale": "..."\n'
+        "  },\n"
+        '  "summary_note": "..."\n'
+        "}\n\n"
+        f"=== PACKET MANIFEST ===\n{json.dumps(manifest, indent=2)}\n\n"
+        f"=== PRIMARY ARTIFACTS ===\n{''.join(embedded_docs)}"
+    )
+
+
+def run_blind_packet_review(
+    spec: ACPLabSpec,
+    packet_path: Path,
+    *,
+    timeout_seconds: float = 180.0,
+) -> tuple[VerdictJSON, dict[str, Any]]:
+    """Run one fresh isolated ACP session for one packet and return validated VerdictJSON + telemetry."""
+    t0 = time.monotonic()
+    client = ACPSessionClient(spec, cwd=REPO_ROOT, timeout_seconds=timeout_seconds)
+    try:
+        client.start()
+        prompt = build_blind_review_prompt(packet_path, spec.lab_channel)
+        manifest = json.loads(packet_path.read_text(encoding="utf-8"))
+        last_err: Exception | None = None
+        usage: dict[str, Any] = {}
+        for attempt in range(2):
+            cur_prompt = (
+                prompt
+                if attempt == 0
+                else (
+                    f"Your previous JSON failed strict VerdictJSON validation with error: {last_err}\n"
+                    "Return ONLY a single valid RFC-8259 JSON object matching VerdictJSON (with exact 64-char hex "
+                    "artifact_sha256 from the manifest and valid source_type)."
+                )
+            )
+            raw_text, u = client.prompt_text(cur_prompt)
+            usage.update(u)
+            try:
+                obj = _extract_json_object(raw_text)
+                obj["packet_id"] = manifest["packet_id"]
+                obj["lab_channel"] = spec.lab_channel
+                verdict = VerdictJSON.model_validate(obj)
+                break
+            except Exception as exc:
+                last_err = exc
+        else:
+            assert last_err is not None
+            raise last_err
+        meta = {
+            "lab_channel": spec.lab_channel,
+            "active_model": client.active_model,
+            "active_effort": client.active_effort,
+            "wall_clock_seconds": round(time.monotonic() - t0, 2),
+            "usage": usage,
+        }
+        return verdict, meta
+    finally:
+        client.close()
+
+
+def run_eqcr_cross_exam_round2(
+    spec: ACPLabSpec,
+    packet_path: Path,
+    cross_exam_payload: dict[str, Any],
+    *,
+    timeout_seconds: float = 180.0,
+) -> tuple[VerdictJSON, dict[str, Any]]:
+    """Run Round 2 adversarial EQCR Cold-Partner cross-examination on a dissenting lab using ONLY flagged spans."""
+    t0 = time.monotonic()
+    manifest = json.loads(packet_path.read_text(encoding="utf-8"))
+    # Include only the artifacts explicitly cited in flagged_document_spans.
+    cited_hashes = {
+        c["artifact_sha256"]
+        for span in cross_exam_payload.get("flagged_document_spans", [])
+        for c in span.get("citations", [])
+        if c.get("artifact_sha256")
+    }
+    docs: list[str] = []
+    for art in manifest.get("artifacts", []):
+        if cited_hashes and art["sha256"] not in cited_hashes:
+            continue
+        rel = art["relative_path"]
+        p = REPO_ROOT / rel if not Path(rel).is_absolute() else Path(rel)
+        if p.exists():
+            docs.append(
+                f"--- CITED ARTIFACT role={art['role']} sha256={art['sha256']} ---\n"
+                f"{p.read_text(encoding='utf-8', errors='ignore')[:12_000]}\n"
+            )
+
+    prompt = (
+        f"You are the EQCR ('Cold Partner') executing Round 2 targeted cross-examination in {spec.lab_channel}.\n"
+        "You MUST inspect ONLY the flagging lab's cited document spans and referenced SHA-256 artifacts below.\n"
+        "Determine strictly whether the cited span proves a documentary discrepancy (DISCREPANCY_CONFIRMED) OR "
+        "reflects a parser misread / harmless federal accounting rule (BENIGN_ACCOUNTING / INSUFFICIENT_EVIDENCE).\n"
+        "Format `summary_note` in GAGAS 5-Cs. Emit ONLY valid VerdictJSON with `round_number: 2`, "
+        f'packet_id="{manifest["packet_id"]}", and lab_channel="{spec.lab_channel}".\n\n'
+        f"=== CROSS-EXAM FLAGGED SPANS ===\n{json.dumps(cross_exam_payload, indent=2)}\n\n"
+        f"=== REFERENCED SHA-256 ARTIFACTS ===\n{''.join(docs)}"
+    )
+
+    client = ACPSessionClient(spec, cwd=REPO_ROOT, timeout_seconds=timeout_seconds)
+    try:
+        client.start()
+        last_err: Exception | None = None
+        usage: dict[str, Any] = {}
+        for attempt in range(2):
+            cur_p = (
+                prompt
+                if attempt == 0
+                else f"Fix JSON/schema error ({last_err}) and return ONLY valid VerdictJSON with round_number=2."
+            )
+            raw_text, u = client.prompt_text(cur_p)
+            usage.update(u)
+            try:
+                obj = _extract_json_object(raw_text)
+                obj["packet_id"] = manifest["packet_id"]
+                obj["lab_channel"] = spec.lab_channel
+                obj["round_number"] = 2
+                verdict = VerdictJSON.model_validate(obj)
+                break
+            except Exception as exc:
+                last_err = exc
+        else:
+            assert last_err is not None
+            raise last_err
+        return verdict, {
+            "lab_channel": spec.lab_channel,
+            "round_number": 2,
+            "active_model": client.active_model,
+            "active_effort": client.active_effort,
+            "wall_clock_seconds": round(time.monotonic() - t0, 2),
+            "usage": usage,
+        }
+    finally:
+        client.close()
