@@ -150,6 +150,14 @@ configs:
     data_files:
       - split: train
         path: data/detector_leads_d10_co_located_hybrids_and_vendor_self_dealing_leads/*.parquet
+  - config_name: detector_leads_entity_surprise_rankings
+    data_files:
+      - split: train
+        path: data/detector_leads_entity_surprise_rankings/*.parquet
+  - config_name: detector_leads_closed_flow_triangles
+    data_files:
+      - split: train
+        path: data/detector_leads_closed_flow_triangles/*.parquet
 ---
 
 # USAID Full-History Public Ledger (1946–2026)
@@ -235,6 +243,10 @@ ORDER BY 1;
 11. **`v1.6` `d10` Co-Located Twin-Shell Hybrids, Same-Roof FSRS Loops & Physical ZIP5 Disambiguation:**
    - **Physical `(state, zip5)` Disambiguation & Commercial RA Tagging:** Rescued `+108` quarantined `Part VII-B` contractor collisions (`75` EINs) and `+19` crosswalk collisions (`19` EINs) via unique `(state, zip5)` match (`ZIP5_DISAMBIGUATED_EIN`), while tagging commercial registered-agent / coworking hubs as `COMMERCIAL_RA_OR_COWORKING`.
    - **`d10_co_located_hybrids_and_vendor_self_dealing` (Passed M3 Gate: `10.0×` enrichment, `1.10%` FDR, `p = 0.00498`):** Emits `26` public leads across non-RA `PHYSICAL_HQ_CLUSTER` addresses (`16` `d10a` co-located `US_501C3` + `FOR_PROFIT` hybrid clusters `>= $25M`, led by `44 FARNSWORTH ST` `$6.14B` with `$284.45M` Part VII-B & `$59.09M` Schedule L cross-boundary flows; `10` `d10b` same-roof `FSRS` sub-award loops `>= $1M`, led by `$254.54M` CEPPS $\rightarrow$ IRI and `$12.65M` JSI $\rightarrow$ World Education; `0` false-positive `d10c` leads after filtering foreign qualifications and 501(c)(3) hospital/university trustee interlocks).
+12. **`v1.7` Anti-Whale Orthogonal Surprise Ranker, Typed Closed-Triangle Engine & Double-Blind `Index = 100.00` Mode:**
+   - **Scrutiny-Discounted Orthogonal Surprise (`detector_leads_entity_surprise_rankings`):** Scores **`9,110` active entities** (`>= $1M` const-2026, rescuing `77` quarantined active UEIs including Chemonics & FHI 360 while excluding `REDACTED_AGGREGATE_BUCKET` and placeholder DUNS `000000001`/`000010001`, bridging `d02` DOGE leads to UEIs, and neutralizing SBA 8(a)/ANC statutory sole-source firms) across 6 orthogonal custodian families via Cauchy Combination Test + Effective-DOF Fisher survival + archetype-specific `ScrutinyIndex` + per-archetype Benjamini-Hochberg FDR.
+   - **Typed Closed Flow-Control Triangles (`detector_leads_closed_flow_triangles`):** Replaces open multi-hop person chains with **`264` closed flow-control triangles** (`14` `M2` same-roof FSRS loops with `action_date`-clamped years + `250` `M3` undisclosed shared-officer `Schedule I × Part VII-A` grant triangles), weighted by exact typed multipartite Chung-Lu surprise bits and multi-ledger bidirectional exclusivity.
+   - **Public XML Narrative Hydrator & Double-Blind `Index = 100.00` Packetizer:** Extracts `<SupplementalInformationDetail>` from IRS TEOS Form 990 XMLs (`Schedules L/R/O`) + DOL Form 5500 `FINAL_FILING_IND` / `Schedule H Line 2l` plan-migration flags (confirming `John Snow, Inc.` `04-2578580` `PN 002` migrated into `JSI Research & Training` `04-2679824` in PY2023 while `World Education` `13-1804349` filed `FINAL_FILING_IND = 1`) and enables isolated, zero-leakage `Index = 100.00` Round-1 adjudication.
 
 ---
 

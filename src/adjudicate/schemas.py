@@ -57,6 +57,24 @@ class HarmlessAccountingChecklist(BaseModel):
         return factors
 
 
+class StatisticalPrior(BaseModel):
+    """Precomputed DuckDB combinatorial base-rate & surprise metadata for GAGAS Criteria/Cause."""
+
+    archetype: str
+    magnitude_band: Literal["BAND_1M_5M", "BAND_5M_75M", "BAND_75M_500M", "BAND_GT_500M"]
+    scrutiny_index: float = Field(ge=0.0)
+    orthogonal_families_observed: int = Field(ge=1)
+    orthogonal_families_active: int = Field(ge=0)
+    calibrated_surprise_bits: float = Field(ge=0.0)
+    scrutiny_discounted_score: float = Field(ge=0.0)
+    archetype_bh_q_value: float = Field(ge=0.0, le=1.0)
+    triangle_motif_type: str | None = None
+    expected_random_overlaps: float | None = Field(default=None, ge=0.0)
+    chung_lu_surprise_bits: float | None = Field(default=None, ge=0.0)
+    reverse_exclusivity: float | None = Field(default=None, ge=0.0, le=1.0)
+    temporal_status: Literal["VERIFIED_CONCURRENT", "UNDATED_EDGE_BOUNDED", "NOT_APPLICABLE"] = "NOT_APPLICABLE"
+
+
 class VerdictJSON(BaseModel):
     """Strict output contract for #ngo-usaid-codex, #ngo-usaid-neon, and #ngo-usaid-deepseek blind review."""
 
@@ -64,6 +82,7 @@ class VerdictJSON(BaseModel):
     lab_channel: LabChannel
     round_number: int = Field(default=1, ge=1)
     verdict_label: VerdictLabel
+    value_unit: Literal["USD", "INDEX_100"] = "USD"
     recomputed_inflow_usd: Decimal
     recomputed_outflow_usd: Decimal
     recomputed_delta_usd: Decimal
@@ -96,6 +115,9 @@ class SuspectPacketManifest(BaseModel):
     constant_dollars: Decimal
     ledger_slice: dict[str, Any]
     artifacts: list[PacketArtifactRef] = Field(min_length=2, max_length=8)
+    packet_mode: Literal["RAW_USD", "BLIND_COMMON_SIZE_100"] = "RAW_USD"
+    index_anchor_label: str | None = None
+    statistical_prior: StatisticalPrior | None = None
 
     @field_validator("artifacts")
     @classmethod

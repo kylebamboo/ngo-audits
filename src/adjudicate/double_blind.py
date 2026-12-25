@@ -1,0 +1,379 @@
+"""Double-Blind Common-Size (`Index = 100.00`) Round-1 Packetizer & Post-Lock Re-Hydrator (`v1.7`).
+
+Strips RLHF whale/reputation bias from Round-1 3-lab blind adjudication by:
+  1. Scaling ALL monetary values to common-size `Index = 100.00` relative to an explicit packet
+     anchor $D_0$ (with Hamilton largest-remainder footing so additive sub-tables foot to `0.00`),
+     accompanied only by a coarse magnitude band (`BAND_5M_75M`, `BAND_75M_500M`, etc.).
+  2. Tokenizing all identifying fields (EINs, UEIs, DUNS, CAGEs, PIID/FAINs, IRS `object_id`s,
+     organization names, vendor names, officer names, physical streets, ZIP5s, and ProPublica URLs)
+     into typed opaque tokens (`ORG_TARGET`, `AFFILIATE_01`, `VENDOR_01`, `OFFICER_01`, `AWARD_001`).
+  3. Staging blinded artifacts into an isolated directory (`blind_stage/<blind_packet_id>/`) with
+     NO raw `.sql` queries and NO `REPO_ROOT` mount, running a hard `assert_zero_leakage()` check
+     before dispatching to any ACP lab.
+  4. Keeping `token_map.json` strictly local in Python (`private_maps/<packet_id>.token_map.json`)
+     and re-hydrating locked Round-1 / Round-2 verdicts back to cent-exact USD + canonical SHA-256s
+     only AFTER 3-lab verdicts lock.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import uuid
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+from typing import Any
+
+from adjudicate.schemas import (
+    DocumentCitation,
+    PacketArtifactRef,
+    StatisticalPrior,
+    SuspectPacketManifest,
+    VerdictJSON,
+)
+from common.config import ARTIFACTS_DIR, REPO_ROOT
+
+BLIND_STAGE_DIR = ARTIFACTS_DIR / "blind_stage"
+PRIVATE_MAPS_DIR = ARTIFACTS_DIR / "private_maps"
+
+_MONETARY_KEY_RE = re.compile(
+    r"(usd|amt|amount|oblig|outlay|revenue|expense|grant|comp|fee|asset|liab|ceiling|savings|delta|inflow|outflow|sched_f|line_11g|mgmt_general|paid|balance)",
+    re.IGNORECASE,
+)
+_EXACT_EIN_RE = re.compile(r"\b\d{2}-\d{7}\b")
+_PIID_FAIN_RE = re.compile(r"\b(?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Z0-9_-]+\b|\b(?:AID-[A-Z0-9-]+|720[A-Z0-9]{6,}|19AQMM[A-Z0-9]+)\b")
+_URL_RE = re.compile(r"https?://[^\s\"']+")
+_CURRENCY_LITERAL_RE = re.compile(r"\$\s*[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?")
+
+
+class BlindingLeakageError(RuntimeError):
+    """Raised when any sensitive identifier or raw path survives inside a blinded packet directory."""
+
+
+def hamilton_common_size_100(values: list[Decimal], anchor: Decimal) -> list[Decimal]:
+    """Scale additive amounts to `Index = 100.00` using Hamilton largest-remainder rounding (`0.01` footing)."""
+    if anchor <= 0:
+        raise ValueError(f"Common-size anchor must be positive, got {anchor}")
+    if not values:
+        return []
+    scale = Decimal("100") / anchor
+    exact = [v * scale for v in values]
+    target_total = sum(exact, Decimal("0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    floors = [e.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) for e in exact]
+    diff_cents = int(((target_total - sum(floors, Decimal("0"))) * Decimal("100")).to_integral_value(rounding=ROUND_HALF_UP))
+    if diff_cents != 0:
+        step = Decimal("0.01") if diff_cents > 0 else Decimal("-0.01")
+        remainders = sorted(
+            range(len(exact)),
+            key=lambda i: (exact[i] - floors[i]) if diff_cents > 0 else (floors[i] - exact[i]),
+            reverse=True,
+        )
+        for idx in remainders[: abs(diff_cents)]:
+            floors[idx] = floors[idx] + step
+    return floors
+
+
+def scale_decimal_to_index100(val: float | int | Decimal, anchor: Decimal) -> float:
+    """Scale a single monetary figure to Index = 100.00 (2 decimal places)."""
+    d = Decimal(str(val))
+    return float((d * Decimal("100") / anchor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class _TokenRegistry:
+    """Deterministic reversible token registry for one blinded packet."""
+
+    def __init__(self) -> None:
+        self.forward: dict[str, str] = {}
+        self.reverse: dict[str, str] = {}
+        self._counters: dict[str, int] = {}
+
+    def register(self, raw: str | None, prefix: str) -> str:
+        if not raw or not str(raw).strip():
+            return ""
+        clean = str(raw).strip()
+        key = clean.upper()
+        if key in self.forward:
+            return self.forward[key]
+        cnt = self._counters.get(prefix, 0) + 1
+        self._counters[prefix] = cnt
+        tok = f"{prefix}_{cnt:02d}"
+        self.forward[key] = tok
+        self.reverse[tok] = clean
+        return tok
+
+    def scrub_text(self, text: str, anchor: Decimal) -> str:
+        out = text
+        # Longest-first exact case-insensitive replacement of registered sensitive strings
+        for raw_upper in sorted(self.forward.keys(), key=len, reverse=True):
+            if len(raw_upper) < 4:
+                continue
+            tok = self.forward[raw_upper]
+            out = re.sub(re.escape(raw_upper), tok, out, flags=re.IGNORECASE)
+        out = _PIID_FAIN_RE.sub(lambda m: self.register(m.group(0), "AWARD"), out)
+        out = _EXACT_EIN_RE.sub(lambda m: self.register(m.group(0), "EIN"), out)
+        out = _URL_RE.sub("[REDACTED_URL]", out)
+        out = _CURRENCY_LITERAL_RE.sub(
+            lambda m: f"INDEX_{scale_decimal_to_index100(m.group(0).replace('$', '').replace(',', '').strip(), anchor):.2f}",
+            out,
+        )
+        return out
+
+
+def _transform_obj(
+    obj: Any,
+    reg: _TokenRegistry,
+    anchor: Decimal,
+    *,
+    key_hint: str = "",
+) -> Any:
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            kl = k.lower()
+            if kl in ("ein", "auditee_ein", "paying_ein", "related_ein", "spons_dfe_ein", "crosswalk_ein"):
+                out[k] = reg.register(str(v), "EIN") if v else None
+            elif kl in ("uei", "prime_uei", "subawardee_uei", "recipient_uei"):
+                out[k] = reg.register(str(v), "UEI") if v else None
+            elif kl in ("cage", "duns", "canonical_entity_id", "object_id", "ack_id"):
+                out[k] = reg.register(str(v), "ID") if v else None
+            elif kl in ("org_name", "legal_name", "sam_legal_name", "crosswalk_name", "display_name", "filer_name", "related_org_name", "contractor_name", "sponsor_name", "sponsor_name_norm", "recipient"):
+                out[k] = reg.register(str(v), "ORG") if v else None
+            elif kl in ("person_name", "interested_person", "ngo_officer_name", "state_officer_name"):
+                out[k] = reg.register(str(v), "PERSON") if v else None
+            elif kl in ("phy_addr_norm", "phy_line1", "phy_city", "phy_zip5", "zip5"):
+                out[k] = reg.register(str(v), "LOC") if v else None
+            elif kl in ("award_identifier", "root_idv", "generated_unique_award_id", "piid", "fain"):
+                out[k] = reg.register(str(v), "AWARD") if v else None
+            elif kl in ("xml_local_path", "local_path", "relative_path", "url", "entity_url"):
+                out[k] = "[REDACTED_PATH]"
+            else:
+                out[k] = _transform_obj(v, reg, anchor, key_hint=k)
+        return out
+    if isinstance(obj, list):
+        return [_transform_obj(item, reg, anchor, key_hint=key_hint) for item in obj]
+    if isinstance(obj, (int, float)) and not isinstance(obj, bool):
+        if _MONETARY_KEY_RE.search(key_hint) and not key_hint.lower().endswith(("_pct", "_ratio", "_count", "_cnt", "_years", "_year")):
+            return scale_decimal_to_index100(obj, anchor)
+        return obj
+    if isinstance(obj, str):
+        return reg.scrub_text(obj, anchor)
+    return obj
+
+
+def assert_zero_leakage(blind_dir: Path, forbidden_literals: list[str]) -> None:
+    """Hard CI/runtime guard: refuse dispatch if any forbidden literal or REPO_ROOT path survives."""
+    leaks: list[str] = []
+    repo_str = str(REPO_ROOT)
+    checked = [s.strip() for s in forbidden_literals if s and len(s.strip()) >= 5]
+    for fp in sorted(blind_dir.rglob("*")):
+        if not fp.is_file():
+            continue
+        text = fp.read_text(encoding="utf-8", errors="ignore")
+        low = text.lower()
+        if repo_str.lower() in low:
+            leaks.append(f"{fp.name}:REPO_ROOT")
+        for lit in checked:
+            if lit.lower() in low:
+                leaks.append(f"{fp.name}:{lit[:24]}")
+    if leaks:
+        raise BlindingLeakageError(f"Blinding leakage guard failed ({len(leaks)} hits): {leaks[:8]}")
+
+
+def blind_suspect_packet(
+    canonical_manifest_path: Path,
+    *,
+    anchor_usd: Decimal,
+    anchor_label: str,
+    statistical_prior: StatisticalPrior,
+    sensitive_literals: list[str] | None = None,
+    blind_stage_root: Path = BLIND_STAGE_DIR,
+    private_maps_root: Path = PRIVATE_MAPS_DIR,
+) -> tuple[Path, Path]:
+    """Create an isolated double-blind `Index = 100.00` packet directory and local-only `token_map.json`."""
+    raw_manifest = json.loads(canonical_manifest_path.read_text(encoding="utf-8"))
+    canonical_packet_id = str(raw_manifest["packet_id"])
+    blind_packet_id = str(uuid.uuid4())
+
+    reg = _TokenRegistry()
+    for lit in sensitive_literals or []:
+        if lit and len(lit.strip()) >= 4:
+            reg.register(lit, "ENTITY")
+
+    blind_dir = blind_stage_root / blind_packet_id
+    blind_dir.mkdir(parents=True, exist_ok=True)
+    private_maps_root.mkdir(parents=True, exist_ok=True)
+
+    blind_artifacts: list[PacketArtifactRef] = []
+    artifact_hash_map: dict[str, dict[str, str]] = {}
+
+    art_idx = 0
+    for art in raw_manifest.get("artifacts", []):
+        role = str(art.get("role") or "artifact")
+        # Exclude raw .sql queries and raw ProPublica API JSONs from blind stage!
+        if role in ("reproducible_duckdb_query", "propublica_nonprofit_api_json"):
+            continue
+        rel = art["relative_path"]
+        src_p = REPO_ROOT / rel if not Path(rel).is_absolute() else Path(rel)
+        if not src_p.exists():
+            src_p = canonical_manifest_path.parent / rel
+        if not src_p.exists():
+            continue
+
+        art_idx += 1
+        raw_text = src_p.read_text(encoding="utf-8", errors="ignore")
+        if src_p.suffix.lower() == ".json":
+            parsed = json.loads(raw_text)
+            blinded_obj = _transform_obj(parsed, reg, anchor_usd)
+            blind_bytes = (json.dumps(blinded_obj, indent=2) + "\n").encode("utf-8")
+            ext = ".json"
+            mtype = "application/json"
+        else:
+            blind_bytes = reg.scrub_text(raw_text, anchor_usd).encode("utf-8")
+            ext = ".txt"
+            mtype = "text/plain"
+
+        blind_name = f"artifact_{art_idx:02d}{ext}"
+        (blind_dir / blind_name).write_bytes(blind_bytes)
+        b_sha = _sha256_bytes(blind_bytes)
+        artifact_hash_map[b_sha] = {
+            "canonical_sha256": str(art["sha256"]),
+            "canonical_relative_path": rel,
+            "role": role,
+        }
+        blind_artifacts.append(
+            PacketArtifactRef(
+                relative_path=blind_name,
+                sha256=b_sha,
+                media_type=mtype,
+                role=role,
+            )
+        )
+
+    # SuspectPacketManifest requires min_length=2 artifacts; emit a structured blinding methodology card as artifact #2 if needed
+    if len(blind_artifacts) < 2:
+        card = {
+            "protocol": "DOUBLE_BLIND_COMMON_SIZE_100",
+            "index_anchor_label": anchor_label,
+            "statistical_prior": statistical_prior.model_dump(),
+        }
+        c_bytes = (json.dumps(card, indent=2) + "\n").encode("utf-8")
+        c_name = "blinding_protocol_card.json"
+        (blind_dir / c_name).write_bytes(c_bytes)
+        c_sha = _sha256_bytes(c_bytes)
+        artifact_hash_map[c_sha] = {
+            "canonical_sha256": c_sha,
+            "canonical_relative_path": c_name,
+            "role": "blinding_protocol_card",
+        }
+        blind_artifacts.append(
+            PacketArtifactRef(
+                relative_path=c_name,
+                sha256=c_sha,
+                media_type="application/json",
+                role="blinding_protocol_card",
+            )
+        )
+
+    blinded_slice = _transform_obj(raw_manifest.get("ledger_slice") or {}, reg, anchor_usd)
+    blind_manifest = SuspectPacketManifest(
+        packet_id=blind_packet_id,
+        detector_id=str(raw_manifest["detector_id"]),
+        canonical_entity_id=None,
+        award_identifier=f"BLIND_CASE_{blind_packet_id[:8].upper()}",
+        constant_dollars=Decimal("100.00"),
+        ledger_slice=blinded_slice,
+        artifacts=blind_artifacts[:8],
+        packet_mode="BLIND_COMMON_SIZE_100",
+        index_anchor_label=anchor_label,
+        statistical_prior=statistical_prior,
+    )
+    blind_manifest_path = blind_dir / "blind_manifest.json"
+    blind_manifest_path.write_text(blind_manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+    # Automated zero-leakage gate BEFORE returning
+    all_forbidden = list(sensitive_literals or []) + list(reg.reverse.values())
+    assert_zero_leakage(blind_dir, all_forbidden)
+
+    token_map = {
+        "canonical_packet_id": canonical_packet_id,
+        "blind_packet_id": blind_packet_id,
+        "anchor_usd_D0": str(anchor_usd),
+        "index_anchor_label": anchor_label,
+        "reverse_tokens": reg.reverse,
+        "artifact_hash_map": artifact_hash_map,
+    }
+    token_map_path = private_maps_root / f"{canonical_packet_id}.token_map.json"
+    token_map_path.write_text(json.dumps(token_map, indent=2) + "\n", encoding="utf-8")
+    return blind_manifest_path, token_map_path
+
+
+def _unmask_text(text: str, reverse_tokens: dict[str, str]) -> str:
+    out = text
+    for tok in sorted(reverse_tokens.keys(), key=len, reverse=True):
+        out = re.sub(rf"\b{re.escape(tok)}\b", reverse_tokens[tok], out)
+    return out
+
+
+def rehydrate_locked_verdicts(
+    blind_verdicts: list[VerdictJSON],
+    token_map_path: Path,
+) -> list[dict[str, Any]]:
+    """Unmask locked blind `INDEX_100` verdicts back to exact USD and canonical SHA-256 provenance."""
+    tmap = json.loads(token_map_path.read_text(encoding="utf-8"))
+    anchor = Decimal(str(tmap["anchor_usd_D0"]))
+    rev: dict[str, str] = tmap["reverse_tokens"]
+    hmap: dict[str, dict[str, str]] = tmap["artifact_hash_map"]
+    canon_pid = str(tmap["canonical_packet_id"])
+
+    rehydrated: list[dict[str, Any]] = []
+    for v in blind_verdicts:
+        inflow_usd = (v.recomputed_inflow_usd * anchor / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        outflow_usd = (v.recomputed_outflow_usd * anchor / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        delta_usd = inflow_usd - outflow_usd
+
+        unmasked_cites: list[dict[str, Any]] = []
+        for c in v.citations:
+            h_entry = hmap.get(c.artifact_sha256, {})
+            canon_sha = h_entry.get("canonical_sha256", c.artifact_sha256)
+            unmasked_cites.append(
+                {
+                    **DocumentCitation(
+                        source_type=c.source_type,
+                        locator=_unmask_text(c.locator, rev),
+                        artifact_sha256=canon_sha,
+                        excerpt=_unmask_text(c.excerpt, rev),
+                    ).model_dump(),
+                    "blind_artifact_sha256": c.artifact_sha256,
+                }
+            )
+
+        rehydrated.append(
+            {
+                "canonical_packet_id": canon_pid,
+                "blind_packet_id": v.packet_id,
+                "lab_channel": v.lab_channel,
+                "round_number": v.round_number,
+                "verdict_label": v.verdict_label,
+                "blind_index_100_math": {
+                    "inflow_idx": str(v.recomputed_inflow_usd),
+                    "outflow_idx": str(v.recomputed_outflow_usd),
+                    "delta_idx": str(v.recomputed_delta_usd),
+                    "arithmetic_consistent": v.arithmetic_is_consistent(),
+                },
+                "rehydrated_usd_math": {
+                    "anchor_usd_D0": str(anchor),
+                    "inflow_usd": str(inflow_usd),
+                    "outflow_usd": str(outflow_usd),
+                    "delta_usd": str(delta_usd),
+                },
+                "entity_identity_confidence": v.entity_identity_confidence,
+                "citations": unmasked_cites,
+                "summary_note_unmasked": _unmask_text(v.summary_note, rev),
+            }
+        )
+    return rehydrated

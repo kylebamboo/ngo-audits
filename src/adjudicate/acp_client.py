@@ -380,22 +380,52 @@ class ACPSessionClient:
 def build_blind_review_prompt(packet_path: Path, lab_channel: LabChannel) -> str:
     """Build a self-contained blind-review prompt embedding the packet manifest and primary ledger slice."""
     manifest = json.loads(packet_path.read_text(encoding="utf-8"))
+    is_common_size = manifest.get("packet_mode") == "BLIND_COMMON_SIZE_100"
+    artifact_base = packet_path.parent if is_common_size else REPO_ROOT
+
     embedded_docs: list[str] = []
     for art in manifest.get("artifacts", []):
         rel = art["relative_path"]
-        p = REPO_ROOT / rel if not Path(rel).is_absolute() else Path(rel)
+        p = artifact_base / rel if not Path(rel).is_absolute() else Path(rel)
+        if not p.exists() and not is_common_size:
+            p = packet_path.parent / rel
         if p.exists():
             raw = p.read_text(encoding="utf-8", errors="ignore")
-            # Keep prompt compact (<24 KB per packet) so cost stays well below $0.40/packet.
             excerpt = raw[:12_000]
             embedded_docs.append(
                 f"--- ARTIFACT role={art['role']} sha256={art['sha256']} path={rel} ---\n{excerpt}\n"
             )
 
+    blinding_block = ""
+    if is_common_size:
+        anchor_lbl = manifest.get("index_anchor_label") or "BASELINE_ANCHOR = 100.00"
+        blinding_block = (
+            "=== COMMON-SIZE BLINDING PROTOCOL (STRICT) ===\n"
+            f"- ALL monetary amounts in this packet are scaled to common-size Index = 100.00 ({anchor_lbl}).\n"
+            "- ALL entity, vendor, person, award, and address identifiers are opaque tokens (ORG_TARGET, VENDOR_01, etc.).\n"
+            "- Do NOT attempt to guess real-world entity names; evaluate purely on accounting structure and ratios.\n"
+            "- Set value_unit = \"INDEX_100\" and compute recomputed_inflow_usd - recomputed_outflow_usd == recomputed_delta_usd "
+            "in Index = 100.00 units exact to 0.01.\n\n"
+        )
+
+    prior_block = ""
+    if manifest.get("statistical_prior"):
+        prior_block = (
+            "=== STATISTICAL BASE-RATE PRIOR (DUCKDB ZERO-TOKEN) ===\n"
+            f"{json.dumps(manifest['statistical_prior'], indent=2)}\n"
+            "Cite these precomputed combinatorial base rates (scrutiny_index, calibrated_surprise_bits, "
+            "archetype_bh_q_value, and expected_random_overlaps / chung_lu_surprise_bits when present) "
+            "in your GAGAS Criteria/Cause analysis, and note UNDATED_EDGE_BOUNDED PBC needs if flagged.\n\n"
+        )
+
+    value_unit_field = '  "value_unit": "INDEX_100",\n' if is_common_size else '  "value_unit": "USD",\n'
+
     return (
         f"You are an independent forensic accounting reviewer assigned exclusively to {lab_channel}.\n"
         f"Do NOT call any tools or read any other lab channels; all primary evidence for packet "
         f"{manifest['packet_id']} is provided verbatim below.\n\n"
+        f"{blinding_block}"
+        f"{prior_block}"
         "Evidentiary rules:\n"
         "1. State strictly verifiable numerical and documentary discrepancies without alleging fraud, motive, or intent.\n"
         "2. Recompute exact inflow, outflow, and delta (`recomputed_inflow_usd - recomputed_outflow_usd == recomputed_delta_usd`).\n"
@@ -419,6 +449,7 @@ def build_blind_review_prompt(packet_path: Path, lab_channel: LabChannel) -> str
         f'  "lab_channel": "{lab_channel}",\n'
         '  "round_number": 1,\n'
         '  "verdict_label": "DISCREPANCY_CONFIRMED | BENIGN_ACCOUNTING | ENTITY_HOMONYM_MISMATCH | INSUFFICIENT_EVIDENCE",\n'
+        f"{value_unit_field}"
         '  "recomputed_inflow_usd": "0.00",\n'
         '  "recomputed_outflow_usd": "0.00",\n'
         '  "recomputed_delta_usd": "0.00",\n'
@@ -437,6 +468,31 @@ def build_blind_review_prompt(packet_path: Path, lab_channel: LabChannel) -> str
     )
 
 
+def _isolate_spec_for_sandbox(spec: ACPLabSpec, sandbox_dir: Path) -> ACPLabSpec:
+    """Replace any `--add-dir REPO_ROOT` mount with isolated `sandbox_dir` for double-blind sessions."""
+    new_cmd: list[str] = []
+    skip_next = False
+    for tok in spec.command:
+        if skip_next:
+            new_cmd.append(str(sandbox_dir))
+            skip_next = False
+            continue
+        if tok == "--add-dir":
+            new_cmd.append(tok)
+            skip_next = True
+            continue
+        new_cmd.append(tok)
+    return ACPLabSpec(
+        lab_channel=spec.lab_channel,
+        slug=spec.slug,
+        command=new_cmd,
+        model_candidates=spec.model_candidates,
+        effort_level=spec.effort_level,
+        extra_env=spec.extra_env,
+        env_file=spec.env_file,
+    )
+
+
 def run_blind_packet_review(
     spec: ACPLabSpec,
     packet_path: Path,
@@ -445,11 +501,15 @@ def run_blind_packet_review(
 ) -> tuple[VerdictJSON, dict[str, Any]]:
     """Run one fresh isolated ACP session for one packet and return validated VerdictJSON + telemetry."""
     t0 = time.monotonic()
-    client = ACPSessionClient(spec, cwd=REPO_ROOT, timeout_seconds=timeout_seconds)
+    manifest = json.loads(packet_path.read_text(encoding="utf-8"))
+    is_common_size = manifest.get("packet_mode") == "BLIND_COMMON_SIZE_100"
+    run_cwd = packet_path.parent if is_common_size else REPO_ROOT
+    eff_spec = _isolate_spec_for_sandbox(spec, run_cwd) if is_common_size else spec
+
+    client = ACPSessionClient(eff_spec, cwd=run_cwd, timeout_seconds=timeout_seconds)
     try:
         client.start()
         prompt = build_blind_review_prompt(packet_path, spec.lab_channel)
-        manifest = json.loads(packet_path.read_text(encoding="utf-8"))
         last_err: Exception | None = None
         usage: dict[str, Any] = {}
         for attempt in range(2):
