@@ -50,6 +50,9 @@ CORE_SCHEMA = pa.schema(
         pa.field("mgmt_general_expenses", pa.float64(), nullable=True),
         pa.field("fundraising_expenses", pa.float64(), nullable=True),
         pa.field("other_fees_part_ix_11g", pa.float64(), nullable=True),
+        pa.field("other_fees_11g_prog", pa.float64(), nullable=True),
+        pa.field("other_fees_11g_mgmt", pa.float64(), nullable=True),
+        pa.field("asu_2016_14_part_x_two_class", pa.bool_(), nullable=True),
         pa.field("has_schedule_f_xml", pa.bool_(), nullable=False),
         pa.field("has_schedule_i_xml", pa.bool_(), nullable=False),
         pa.field("has_schedule_j_xml", pa.bool_(), nullable=False),
@@ -744,6 +747,9 @@ def parse_single_990_xml(
     mgmt_exp: float | None = None
     fund_exp: float | None = None
     other_fees_11g: float | None = None
+    other_fees_11g_prog: float | None = None
+    other_fees_11g_mgmt: float | None = None
+    asu_part_x_two_class: bool | None = None
 
     if form990 is not None:
         total_rev = _to_float(_find_text(form990, "CYTotalRevenueAmt", "TotalRevenueCurrentYear"))
@@ -761,6 +767,57 @@ def parse_single_990_xml(
         fees_other = _find_child(form990, "FeesForServicesOtherGrp", "FeesForServicesOther")
         if fees_other is not None:
             other_fees_11g = _to_float(_find_text(fees_other, "TotalAmt", "Total"))
+            other_fees_11g_prog = _to_float(_find_text(fees_other, "ProgramServicesAmt", "ProgramServices"))
+            other_fees_11g_mgmt = _to_float(
+                _find_text(fees_other, "ManagementAndGeneralAmt", "ManagementAndGeneral")
+            )
+        # Detect exact per-EIN FASB ASU 2016-14 (ASC 958) Part X two-class net assets adoption
+        # (matching BOTH IRS MeF XSD typo `Assests` and corrected `Assets` spellings vs legacy 3-class tags).
+        has_two_class = (
+            _find_child(
+                form990,
+                "NetAssetsOrFundBalancesGrp",
+                "NoDonorRestrictionNetAssetsGrp",
+                "DonorRestrictionNetAssetsGrp",
+                "NoDonorRstrNetAssestsEOYAmt",
+                "NoDonorRstrNetAssetsEOYAmt",
+                "DonorRstrNetAssestsEOYAmt",
+                "DonorRstrNetAssetsEOYAmt",
+            )
+            is not None
+        )
+        # Check inside nested balance-sheet elements too
+        if not has_two_class:
+            for desc_el in form990.iter():
+                ltag = _local(desc_el.tag)
+                if ltag in (
+                    "NoDonorRestrictionNetAssetsGrp",
+                    "DonorRestrictionNetAssetsGrp",
+                    "NoDonorRstrNetAssestsEOYAmt",
+                    "NoDonorRstrNetAssetsEOYAmt",
+                    "DonorRstrNetAssestsEOYAmt",
+                    "DonorRstrNetAssetsEOYAmt",
+                    "NetAssetsWithoutDonorRestrictionsGrp",
+                    "NetAssetsWithDonorRestrictionsGrp",
+                ):
+                    has_two_class = True
+                    break
+        if has_two_class:
+            asu_part_x_two_class = True
+        else:
+            for desc_el in form990.iter():
+                ltag = _local(desc_el.tag)
+                if ltag in (
+                    "UnrestrictedNetAssetsEOYAmt",
+                    "UnrestrictedNetAssetsGrp",
+                    "TemporarilyRstrNetAssetsGrp",
+                    "PermanentlyRstrNetAssetsGrp",
+                    "TemporarilyRestrictedNetAssetsEOYAmt",
+                    "TemporarilyRestrictedNetAssetsGrp",
+                    "UnrestrictedNetAssets",
+                ):
+                    asu_part_x_two_class = False
+                    break
     elif form990ez is not None:
         total_rev = _to_float(_find_text(form990ez, "TotalRevenueAmt", "TotalRevenue"))
         total_exp = _to_float(_find_text(form990ez, "TotalExpensesAmt", "TotalExpenses"))
@@ -850,6 +907,9 @@ def parse_single_990_xml(
         "mgmt_general_expenses": mgmt_exp,
         "fundraising_expenses": fund_exp,
         "other_fees_part_ix_11g": other_fees_11g,
+        "other_fees_11g_prog": other_fees_11g_prog,
+        "other_fees_11g_mgmt": other_fees_11g_mgmt,
+        "asu_2016_14_part_x_two_class": asu_part_x_two_class,
         "has_schedule_f_xml": sched_f_el is not None,
         "has_schedule_i_xml": sched_i_el is not None,
         "has_schedule_j_xml": sched_j_el is not None,

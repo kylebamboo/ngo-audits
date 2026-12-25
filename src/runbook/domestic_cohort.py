@@ -355,6 +355,18 @@ def run_domestic_zero_token_screens(
             if dom_si_p.exists()
             else "SELECT CAST(NULL AS VARCHAR) AS ein, CAST(NULL AS INTEGER) AS tax_year, 0.0::DOUBLE AS sched_i_cash WHERE FALSE"
         )
+        # PACK_DOMESTIC_HOUSING Code-as-Memory rule (from 0/3 WHPC 300002040 verdict):
+        # Stratify LIHTC affordable-housing syndicators (>=10 Schedule R Parts I/III partnerships/LLCs) separately from direct-service shelters.
+        lihtc_cte = (
+            f"""
+            SELECT ein, COUNT(DISTINCT COALESCE(related_ein, related_org_name_norm)) AS lihtc_affiliate_count
+            FROM read_parquet('{_esc(dom_sr_p)}')
+            WHERE schedule_r_part IN ('PART_I', 'PART_III')
+            GROUP BY ein
+            """
+            if dom_sr_p.exists()
+            else "SELECT CAST(NULL AS VARCHAR) AS ein, 0::BIGINT AS lihtc_affiliate_count WHERE FALSE"
+        )
         conn.execute(
             f"""
             CREATE TEMP VIEW v_d01_longitudinal_panel AS
@@ -374,6 +386,7 @@ def run_domestic_zero_token_screens(
                 FROM read_parquet('{_esc(bmf_p)}')
                 WHERE ntee_major_group = 'L'
             ),
+            lihtc AS ({lihtc_cte}),
             si AS ({si_cte}),
             core AS (
                 SELECT
@@ -394,7 +407,10 @@ def run_domestic_zero_token_screens(
                 core.ein AS canonical_entity_id,
                 core.ein,
                 CAST(NULL AS VARCHAR) AS uei,
-                b.ntee_major_group,
+                CASE
+                    WHEN COALESCE(l.lihtc_affiliate_count, 0) >= 10 THEN 'L_LIHTC_SYNDICATOR'
+                    ELSE 'L_DIRECT_SHELTER'
+                END AS ntee_major_group,
                 core.tax_year,
                 core.tax_period_end,
                 CASE WHEN TRY_CAST(core.tax_period_end AS DATE) >= DATE '2018-12-15' THEN 1 ELSE 0 END AS asu_2016_14_active,
@@ -408,6 +424,7 @@ def run_domestic_zero_token_screens(
             FROM core
             JOIN fac_dom f ON core.ein = f.ein
             JOIN bmf b ON core.ein = b.ein
+            LEFT JOIN lihtc l ON core.ein = l.ein
             LEFT JOIN si ON core.ein = si.ein AND core.tax_year = si.tax_year
             ORDER BY core.ein, core.tax_year
             """

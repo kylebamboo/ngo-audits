@@ -1078,22 +1078,54 @@ def get_poi_family_network(
                 }
             )
 
+    # Lookup govt_grants_part_viii_1e from irs990_core for any EIN org nodes so taxpayer-funded overlap loops rank FIRST!
+    ein_govt_grants_1e: dict[str, float] = {}
+    ein_keys = sorted({oid.split(":", 1)[1] for oid in org_to_family_roles if oid.startswith("EIN:")})
+    core_files = list((parquet_root / "irs990").glob("year=*/irs990_core.parquet"))
+    if ein_keys and core_files:
+        core_glob = _esc(parquet_root / "irs990" / "year=*" / "irs990_core.parquet")
+        with memory_duckdb() as conn_g:
+            ph_e = ",".join(["?"] * len(ein_keys))
+            for e_val, g_tot in conn_g.execute(
+                f"""
+                SELECT ein, SUM(yr_1e) AS tot_1e
+                FROM (
+                    SELECT ein, tax_year, MAX(COALESCE(govt_grants_part_viii_1e, 0.0)) AS yr_1e
+                    FROM read_parquet('{core_glob}', union_by_name=true)
+                    WHERE ein IN ({ph_e}) AND tax_year >= 2015
+                    GROUP BY ein, tax_year
+                )
+                GROUP BY ein
+                """,
+                ein_keys,
+            ).fetchall():
+                ein_govt_grants_1e[str(e_val)] = float(g_tot or 0.0)
+
     kinship_ngo_overlap_loops: list[dict[str, Any]] = []
     for oid, roles in org_to_family_roles.items():
         uniq_people = {r["person_id"]: r for r in roles}
         if len(uniq_people) >= 2:
             members = sorted(uniq_people.values(), key=lambda x: (x["family_level"], -x["compensation_usd"]))
+            usasp_exp = float((node_map.get(oid) or {}).get("usaid_exposure_const_2026") or 0.0)
+            g1e = ein_govt_grants_1e.get(oid.split(":", 1)[1], 0.0) if oid.startswith("EIN:") else 0.0
+            ext_pub_usd = round(max(usasp_exp, g1e) if (usasp_exp > 0 and g1e > 0) else (usasp_exp + g1e), 2)
             kinship_ngo_overlap_loops.append(
                 {
                     "org_id": oid,
                     "org_name": members[0]["org_name"],
                     "org_kind": members[0]["org_kind"],
                     "overlapping_family_count": len(members),
+                    "external_public_funding_usd": ext_pub_usd,
+                    "usaspending_exposure_usd": round(usasp_exp, 2),
+                    "govt_grants_1e_2015_plus_usd": round(g1e, 2),
+                    "funding_tier": "TAXPAYER_FUNDED" if ext_pub_usd > 0 else "PRIVATE_OR_HONORARY",
                     "total_family_comp_usd": round(sum(m["compensation_usd"] for m in members), 2),
                     "members": members,
                 }
             )
-    kinship_ngo_overlap_loops.sort(key=lambda x: (-x["overlapping_family_count"], -x["total_family_comp_usd"]))
+    kinship_ngo_overlap_loops.sort(
+        key=lambda x: (-x["external_public_funding_usd"], -x["total_family_comp_usd"], -x["overlapping_family_count"])
+    )
 
     # Build deduplicated Cytoscape elements (color-coding people by party & highlighting multi-member bridge nodes!)
     used_node_ids = set(cluster_people) | {e["data"]["source"] for e in dedup_edges.values()} | {e["data"]["target"] for e in dedup_edges.values()}

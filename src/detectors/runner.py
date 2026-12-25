@@ -13,6 +13,7 @@ from common.parquet_io import memory_duckdb, write_arrow_sorted_zstd_parquet
 from detectors import (
     AwardReincarnationDetector,
     CapacityAndNotchBunchingDetector,
+    RedactionShareDriftDetector,
     TableCloneAndEntropyDetector,
     TerminationLedgerMismatchDetector,
     VanishingFieldDollarDetector,
@@ -171,10 +172,17 @@ def run_live_m3_tournament(
             if has_si
             else "SELECT CAST(NULL AS VARCHAR) AS ein, CAST(NULL AS INTEGER) AS tax_year, 0.0::DOUBLE AS sched_i_cash WHERE FALSE"
         )
+        asu_ov_path = norm_dir / "asu_2016_14_adoption_overrides.parquet"
+        asu_ov_cte = (
+            f"SELECT ein, first_two_class_tax_year FROM read_parquet('{str(asu_ov_path).replace(chr(39), chr(39)*2)}')"
+            if asu_ov_path.exists()
+            else "SELECT CAST(NULL AS VARCHAR) AS ein, CAST(NULL AS INTEGER) AS first_two_class_tax_year WHERE FALSE"
+        )
         conn.execute(
             f"""
             CREATE TEMP VIEW v_d01_longitudinal_panel AS
-            WITH fa AS (
+            WITH asu_ov AS ({asu_ov_cte}),
+            fa AS (
                 SELECT
                     cw.ein,
                     MAX(cw.canonical_entity_id) AS canonical_entity_id,
@@ -238,7 +246,12 @@ def run_live_m3_tournament(
                 COALESCE(b.ntee_major_group, 'UNKNOWN') AS ntee_major_group,
                 core.tax_year,
                 core.tax_period_end,
-                CASE WHEN TRY_CAST(core.tax_period_end AS DATE) >= DATE '2018-12-15' THEN 1 ELSE 0 END AS asu_2016_14_active,
+                CASE
+                    WHEN ao.first_two_class_tax_year IS NOT NULL THEN
+                        CASE WHEN core.tax_year >= ao.first_two_class_tax_year THEN 1 ELSE 0 END
+                    WHEN TRY_CAST(core.tax_period_end AS DATE) >= DATE '2018-12-15' THEN 1
+                    ELSE 0
+                END AS asu_2016_14_active,
                 fa.career_fa_const_2026,
                 fa.overseas_award_share AS overseas_award_share,
                 COALESCE(fa.tier1_domestic_cfda_share, 0.0) AS tier1_domestic_cfda_share,
@@ -250,6 +263,7 @@ def run_live_m3_tournament(
             JOIN fa ON core.ein = fa.ein
             LEFT JOIN bmf b ON core.ein = b.ein
             LEFT JOIN sched_i si ON core.ein = si.ein AND core.tax_year = si.tax_year
+            LEFT JOIN asu_ov ao ON core.ein = ao.ein
             ORDER BY core.ein, core.tax_year
             """
         )
@@ -498,12 +512,44 @@ def run_live_m3_tournament(
             """
         )
 
+        # ---- d08 view: Within-cell (awarding_office, pop_country_code) REDACTED_AGGREGATE_BUCKET obligation drift ----
+        conn.execute(
+            f"""
+            CREATE TEMP VIEW v_d08_redaction_panel AS
+            SELECT
+                COALESCE(NULLIF(trim(p.awarding_office_code), ''), p.awarding_agency_code) AS awarding_office_code,
+                MAX(COALESCE(p.awarding_office_name, p.awarding_agency_code)) AS awarding_office_name,
+                COALESCE(NULLIF(upper(trim(p.pop_country_code)), ''), 'UNK') AS pop_country_code,
+                p.fiscal_year,
+                SUM(GREATEST(COALESCE(p.federal_action_obligation, 0.0), 0.0) * COALESCE(d.deflator_to_const_2026, 1.0))
+                    AS total_obligated_const_2026,
+                SUM(CASE
+                    WHEN p.recipient_uei IN ('LN9PU5M2YZN5', 'KA5HQCLKUVW1')
+                      OR cw.entity_class = 'REDACTED_AGGREGATE_BUCKET'
+                      OR regexp_matches(
+                            upper(COALESCE(p.recipient_name_norm, '')),
+                            '^(MISCELLANEOUS FOREIGN|DOMESTIC AWARDEES UNDISCLOSED|MULTIPLE RECIPIENTS|REDACTED|PII\\b|FOREIGN AWARDEES \\(UNDISCLOSED\\))'
+                         )
+                    THEN GREATEST(COALESCE(p.federal_action_obligation, 0.0), 0.0) * COALESCE(d.deflator_to_const_2026, 1.0)
+                    ELSE 0.0
+                END) AS redacted_obligated_const_2026
+            FROM read_parquet('{esc_prime}', union_by_name=true) p
+            LEFT JOIN v_def d ON p.fiscal_year = d.fiscal_year
+            LEFT JOIN v_cw cw ON p.recipient_uei = cw.uei
+            WHERE p.awarding_agency_code IN ('072', '019', '077')
+              AND p.fiscal_year BETWEEN 2005 AND 2026
+            GROUP BY 1, 3, 4
+            HAVING SUM(GREATEST(COALESCE(p.federal_action_obligation, 0.0), 0.0)) > 0
+            """
+        )
+
         detectors = [
             VanishingFieldDollarDetector(n_permutations=200),
             TerminationLedgerMismatchDetector(),
             AwardReincarnationDetector(n_permutations=200),
             CapacityAndNotchBunchingDetector(),
             TableCloneAndEntropyDetector(n_permutations=50),
+            RedactionShareDriftDetector(n_permutations=200),
         ]
         for det in detectors:
             leads = det.run(conn)

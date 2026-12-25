@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS entity_crosswalk (
                                 'FOR_PROFIT',
                                 'UNIVERSITY_OR_GOV',
                                 'FOREIGN_OR_MULTILATERAL',
+                                'REDACTED_AGGREGATE_BUCKET',
                                 'UNCLASSIFIED'
                             )
                         ),

@@ -238,6 +238,7 @@ def export_hf_usaid_dataset(
             "d03_award_reincarnation_leads",
             "d04_capacity_and_notch_bunching_leads",
             "d05_table_clone_and_entropy_leads",
+            "d08_redaction_share_drift_leads",
         }
         leads_dir = src_root / "detector_leads"
         if leads_dir.exists():

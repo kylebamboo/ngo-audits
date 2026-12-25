@@ -22,7 +22,7 @@ _ENTITY_NS = uuid.UUID("c4b1e7c0-6b4d-4d62-9f4e-77a9e6a8d072")
 REDACTED_PLACEHOLDER_UEIS: frozenset[str] = frozenset({"LN9PU5M2YZN5", "KA5HQCLKUVW1"})
 IGNORED_SYNTHETIC_UEIS: frozenset[str] = frozenset({"GSAMIGRATION"})
 _REDACTED_NAME_RE = re.compile(
-    r"^(MISCELLANEOUS FOREIGN|DOMESTIC AWARDEES UNDISCLOSED|MULTIPLE RECIPIENTS|REDACTED)",
+    r"^(MISCELLANEOUS FOREIGN|DOMESTIC AWARDEES UNDISCLOSED|MULTIPLE RECIPIENTS|REDACTED|PII\b|FOREIGN AWARDEES \(UNDISCLOSED\))",
     re.IGNORECASE,
 )
 _UNIV_GOV_RE = re.compile(
@@ -86,7 +86,7 @@ FUZZY_LINKS_SCHEMA = pa.schema(
 
 @dataclass(frozen=True)
 class CrosswalkSummary:
-    """Summary & M2 continuity gate metrics for entity resolution."""
+    """Summary & M2/v1.3a continuity gate metrics for entity resolution."""
 
     entity_count: int
     conflict_count: int
@@ -96,6 +96,11 @@ class CrosswalkSummary:
     us_501c3_bridging_2022_linked: int
     us_501c3_duns_to_uei_continuity: float
     entity_class_counts: dict[str, int]
+    for_profit_bridging_2022_duns_total: int = 0
+    for_profit_bridging_2022_linked: int = 0
+    for_profit_duns_to_uei_continuity: float = 1.0
+    award_2022_span_edges: int = 0
+    redacted_bucket_count: int = 0
 
 
 class _UnionFind:
@@ -186,6 +191,21 @@ def build_entity_crosswalk(
     irs_name_zip_to_eins: dict[tuple[str, str], set[str]] = defaultdict(set)
     irs_name_state_to_eins: dict[tuple[str, str], set[str]] = defaultdict(set)
 
+    duns_to_ueis: dict[str, set[str]] = defaultdict(set)
+    redacted_buckets: dict[str, dict[str, Any]] = {}
+    prime_duns_pre2022: set[str] = set()
+    prime_duns_post2022: set[str] = set()
+    prime_uei_post2022: set[str] = set()
+    award_2022_span_edges = 0
+
+    def _record_redacted(uei: str | None, duns: str | None, name_s: str, src_tag: str) -> None:
+        key = f"redacted:{uei or duns or name_s[:40]}"
+        entry = redacted_buckets.setdefault(
+            key,
+            {"uei": uei, "duns": duns, "name_norm": name_s or (uei or "REDACTED_AGGREGATE_BUCKET"), "sources": set()},
+        )
+        entry["sources"].add(src_tag)
+
     with memory_duckdb() as conn:
         # 1. Load FAC foreign-assistance EINs (only scope crosswalk to foreign-assistance cohort + USAspending recipients)
         foreign_fac_eins: set[str] = set()
@@ -254,25 +274,37 @@ def build_entity_crosswalk(
                 if uei and duns:
                     uei_to_duns[uei].add(duns)
 
-        # 3. Load USAspending Prime & Sub-Award recipients (UEI / DUNS / name / country / zip / state)
+        # 3. Load USAspending Prime & Sub-Award recipients (UEI / DUNS / name / country / zip / state + 2022 cutover spans)
         if prime_files:
             esc = str(p_root / "usaspending_prime" / "**" / "*.parquet").replace("'", "''")
+            prime_cols = {
+                r[0] for r in conn.execute(f"DESCRIBE SELECT * FROM read_parquet('{esc}', union_by_name=true)").fetchall()
+            }
+            fy_expr = (
+                "CAST(fiscal_year AS INTEGER)"
+                if "fiscal_year" in prime_cols
+                else ("TRY_CAST(fy AS INTEGER)" if "fy" in prime_cols else "CAST(NULL AS INTEGER)")
+            )
             rows = conn.execute(
                 f"""
-                SELECT DISTINCT
+                SELECT
                     recipient_uei,
                     recipient_duns,
-                    recipient_name_norm,
-                    recipient_country_code,
-                    recipient_state_code,
-                    recipient_zip5
+                    MAX(recipient_name_norm) AS recipient_name_norm,
+                    MAX(recipient_country_code) AS recipient_country_code,
+                    MAX(recipient_state_code) AS recipient_state_code,
+                    MAX(recipient_zip5) AS recipient_zip5,
+                    MIN({fy_expr}) AS min_fy,
+                    MAX({fy_expr}) AS max_fy
                 FROM read_parquet('{esc}', union_by_name=true)
                 WHERE recipient_uei IS NOT NULL OR recipient_duns IS NOT NULL
+                GROUP BY recipient_uei, recipient_duns
                 """
             ).fetchall()
-            for uei, duns, name_norm, country, state, zip5 in rows:
+            for uei, duns, name_norm, country, state, zip5, min_fy, max_fy in rows:
                 name_s = str(name_norm or "").strip()
                 if _is_redacted(uei, name_s):
+                    _record_redacted(uei, duns, name_s, "USASPENDING_PRIME")
                     continue
                 if uei:
                     k = f"uei:{uei}"
@@ -285,6 +317,8 @@ def build_entity_crosswalk(
                     if zip5 and len(zip5) == 5:
                         id_zips.setdefault(k, zip5)
                     id_sources[k].add("USASPENDING_PRIME")
+                    if max_fy is not None and int(max_fy) >= 2022:
+                        prime_uei_post2022.add(uei)
                 if duns:
                     k = f"duns:{duns}"
                     if name_s:
@@ -296,8 +330,70 @@ def build_entity_crosswalk(
                     if zip5 and len(zip5) == 5:
                         id_zips.setdefault(k, zip5)
                     id_sources[k].add("USASPENDING_PRIME")
+                    if min_fy is not None and int(min_fy) <= 2021:
+                        prime_duns_pre2022.add(duns)
+                    if max_fy is not None and int(max_fy) >= 2022:
+                        prime_duns_post2022.add(duns)
                 if uei and duns:
                     uei_to_duns[uei].add(duns)
+                    duns_to_ueis[duns].add(uei)
+
+            # 3b. Mine dual-populated parent (recipient_parent_uei, recipient_parent_duns) pairs
+            if "recipient_parent_uei" in prime_cols and "recipient_parent_duns" in prime_cols:
+                p_pairs = conn.execute(
+                    f"""
+                    SELECT DISTINCT recipient_parent_uei, recipient_parent_duns, recipient_parent_name_norm
+                    FROM read_parquet('{esc}', union_by_name=true)
+                    WHERE recipient_parent_uei IS NOT NULL AND recipient_parent_duns IS NOT NULL
+                    """
+                ).fetchall()
+                for puei, pduns, pname in p_pairs:
+                    pn = str(pname or "").strip()
+                    if _is_redacted(puei, pn) or puei in IGNORED_SYNTHETIC_UEIS:
+                        continue
+                    id_sources[f"uei:{puei}"].add("USASPENDING_PARENT_PAIR")
+                    id_sources[f"duns:{pduns}"].add("USASPENDING_PARENT_PAIR")
+                    if pn:
+                        id_names.setdefault(f"uei:{puei}", pn)
+                        id_names.setdefault(f"duns:{pduns}", pn)
+                    uei_to_duns[puei].add(pduns)
+                    duns_to_ueis[pduns].add(puei)
+
+            # 3c. Mine non-novated multi-year generated_unique_award_id lifecycles crossing the 2022-04-04 DUNS->UEI cutover
+            if "generated_unique_award_id" in prime_cols and "action_date" in prime_cols:
+                act_guard = (
+                    "AND SUM(CASE WHEN upper(COALESCE(action_type_code, '')) IN ('P', 'N') THEN 1 ELSE 0 END) = 0"
+                    if "action_type_code" in prime_cols
+                    else ""
+                )
+                span_rows = conn.execute(
+                    f"""
+                    SELECT
+                        generated_unique_award_id,
+                        MIN(CASE WHEN action_date < '2022-04-04' THEN recipient_duns END) AS pre_duns,
+                        MIN(CASE WHEN action_date >= '2022-04-04' THEN recipient_uei END) AS post_uei,
+                        MAX(recipient_name_norm) AS nm
+                    FROM read_parquet('{esc}', union_by_name=true)
+                    WHERE generated_unique_award_id IS NOT NULL
+                      AND action_date IS NOT NULL
+                    GROUP BY generated_unique_award_id
+                    HAVING COUNT(DISTINCT CASE WHEN action_date < '2022-04-04' THEN recipient_duns END) = 1
+                       AND COUNT(DISTINCT CASE WHEN action_date >= '2022-04-04' THEN recipient_uei END) = 1
+                       {act_guard}
+                    """
+                ).fetchall()
+            else:
+                span_rows = []
+            for _awd, pre_duns, post_uei, nm in span_rows:
+                nm_s = str(nm or "").strip()
+                if not (pre_duns and post_uei) or post_uei in IGNORED_SYNTHETIC_UEIS or _is_redacted(post_uei, nm_s):
+                    continue
+                if pre_duns not in uei_to_duns.get(post_uei, set()):
+                    award_2022_span_edges += 1
+                uei_to_duns[post_uei].add(pre_duns)
+                duns_to_ueis[pre_duns].add(post_uei)
+                id_sources[f"uei:{post_uei}"].add("USASPENDING_AWARD_2022_SPAN")
+                id_sources[f"duns:{pre_duns}"].add("USASPENDING_AWARD_2022_SPAN")
 
         if sub_files:
             esc = str(p_root / "usaspending_subawards" / "**" / "*.parquet").replace("'", "''")
@@ -317,6 +413,7 @@ def build_entity_crosswalk(
             for uei, duns, name_norm, country, state, zip5 in rows:
                 name_s = str(name_norm or "").strip()
                 if _is_redacted(uei, name_s):
+                    _record_redacted(uei, duns, name_s, "USASPENDING_SUBAWARD")
                     continue
                 if uei:
                     k = f"uei:{uei}"
@@ -336,6 +433,7 @@ def build_entity_crosswalk(
                     id_sources[k].add("USASPENDING_SUBAWARD")
                 if uei and duns:
                     uei_to_duns[uei].add(duns)
+                    duns_to_ueis[duns].add(uei)
 
         # 4. Load IRS 990 core for form_type classification & non-transitive Tier-2 fuzzy links
         if irs_core_files:
@@ -407,6 +505,21 @@ def build_entity_crosswalk(
                     "conflicting_ids_json": json.dumps(sorted(eins)),
                     "source_tables": ["fac_entity_identifiers"],
                     "notes": f"DUNS linked to {len(eins)} EINs (> {MAX_EINS_PER_DUNS}); quarantined.",
+                }
+            )
+
+    # Guard against noisy non-FAC DUNS -> >2 distinct UEIs bridging distinct contractors
+    for duns, ueis in sorted(duns_to_ueis.items()):
+        if len(ueis) > 2 and duns not in quarantined_duns:
+            quarantined_duns.add(duns)
+            conflicts.append(
+                {
+                    "conflict_type": "EIN_MULTI_UEI",
+                    "anchor_id_type": "DUNS",
+                    "anchor_id_value": duns,
+                    "conflicting_ids_json": json.dumps(sorted(ueis)),
+                    "source_tables": ["usaspending_prime"],
+                    "notes": f"DUNS linked to {len(ueis)} distinct UEIs (> 2); quarantined from non-FAC DUNS<->UEI merge.",
                 }
             )
 
@@ -537,6 +650,25 @@ def build_entity_crosswalk(
             }
         )
 
+    # --- Step B2: Emit quarantined non-merged REDACTED_AGGREGATE_BUCKET singletons ---
+    for rkey, rmeta in sorted(redacted_buckets.items()):
+        entity_id = str(uuid.uuid5(_ENTITY_NS, rkey))
+        class_counts["REDACTED_AGGREGATE_BUCKET"] += 1
+        crosswalk_rows.append(
+            {
+                "canonical_entity_id": entity_id,
+                "ein": None,
+                "duns": rmeta["duns"],
+                "uei": rmeta["uei"],
+                "canonical_name_norm": rmeta["name_norm"],
+                "entity_class": "REDACTED_AGGREGATE_BUCKET",
+                "source_evidence_json": json.dumps(
+                    {"sources": sorted(rmeta["sources"]), "quarantined_redacted_bucket": True},
+                    separators=(",", ":"),
+                ),
+            }
+        )
+
     # --- Step C: Non-Transitive Tier-2 Fuzzy Links (UEI/DUNS without hard EIN -> IRS 990 EIN) ---
     fuzzy_rows: list[dict[str, Any]] = []
     seen_fuzzy: set[tuple[str, str, str]] = set()
@@ -601,13 +733,18 @@ def build_entity_crosswalk(
         order_by="left_id_type, left_id_value, right_ein",
     )
 
-    # Upsert cleanly into PostgreSQL mutable state tables.
+    # Upsert cleanly into PostgreSQL mutable state tables (preserving FKs from suspect_packets / dark_edge_queue).
     if write_postgres and database_url:
         with psycopg.connect(database_url) as pg:
             with pg.cursor() as cur:
                 cur.execute("TRUNCATE TABLE entity_fuzzy_links, entity_id_conflicts CASCADE")
-                # Keep downstream FKs safe if empty; clear and reload entity_crosswalk deterministically.
-                cur.execute("DELETE FROM entity_crosswalk")
+                cur.execute("CREATE TEMP TABLE _active_cw_ids (canonical_entity_id UUID PRIMARY KEY) ON COMMIT DROP")
+                cur.executemany(
+                    "INSERT INTO _active_cw_ids (canonical_entity_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                    [(r["canonical_entity_id"],) for r in crosswalk_rows],
+                )
+                # Clear nullable natural-key columns first so swapped/merged DUNS<->UEI IDs never trip unique indexes.
+                cur.execute("UPDATE entity_crosswalk SET ein = NULL, uei = NULL, duns = NULL")
                 cur.executemany(
                     """
                     INSERT INTO entity_crosswalk (
@@ -635,6 +772,14 @@ def build_entity_crosswalk(
                         )
                         for r in crosswalk_rows
                     ],
+                )
+                cur.execute(
+                    """
+                    DELETE FROM entity_crosswalk cw
+                    WHERE NOT EXISTS (SELECT 1 FROM _active_cw_ids a WHERE a.canonical_entity_id = cw.canonical_entity_id)
+                      AND NOT EXISTS (SELECT 1 FROM suspect_packets sp WHERE sp.canonical_entity_id = cw.canonical_entity_id)
+                      AND NOT EXISTS (SELECT 1 FROM dark_edge_queue dq WHERE dq.canonical_entity_id = cw.canonical_entity_id)
+                    """
                 )
                 cur.executemany(
                     """
@@ -705,6 +850,23 @@ def build_entity_crosswalk(
     bridged_ok = clean_bridging_duns & ein_bridged_duns_to_uei
     continuity = (len(bridged_ok) / len(clean_bridging_duns)) if clean_bridging_duns else 1.0
 
+    # Track FOR_PROFIT Beltway prime DUNS -> UEI continuity across the April 2022 cutover
+    fp_duns_bridging = 0
+    fp_duns_linked = 0
+    for r in crosswalk_rows:
+        if r["entity_class"] != "FOR_PROFIT":
+            continue
+        ev = json.loads(r["source_evidence_json"])
+        comp_duns = set(ev.get("all_duns") or [])
+        comp_ueis = set(ev.get("all_ueis") or [])
+        has_pre_duns = bool(comp_duns & prime_duns_pre2022)
+        has_post_activity = bool((comp_duns & prime_duns_post2022) or (comp_ueis & prime_uei_post2022))
+        if has_pre_duns and has_post_activity:
+            fp_duns_bridging += 1
+            if comp_ueis:
+                fp_duns_linked += 1
+    fp_continuity = (fp_duns_linked / fp_duns_bridging) if fp_duns_bridging else 1.0
+
     return CrosswalkSummary(
         entity_count=len(crosswalk_rows),
         conflict_count=len(conflicts),
@@ -714,4 +876,9 @@ def build_entity_crosswalk(
         us_501c3_bridging_2022_linked=len(bridged_ok),
         us_501c3_duns_to_uei_continuity=round(continuity, 6),
         entity_class_counts=dict(sorted(class_counts.items())),
+        for_profit_bridging_2022_duns_total=fp_duns_bridging,
+        for_profit_bridging_2022_linked=fp_duns_linked,
+        for_profit_duns_to_uei_continuity=round(fp_continuity, 6),
+        award_2022_span_edges=award_2022_span_edges,
+        redacted_bucket_count=len(redacted_buckets),
     )

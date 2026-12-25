@@ -90,11 +90,13 @@ def test_crosswalk_quarantines_multi_ein_and_multi_uei_conflicts(tmp_path: Path)
         cw = conn.execute(
             f"SELECT ein, duns, uei, entity_class FROM read_parquet('{tmp_path}/normalized/entity_crosswalk.parquet')"
         ).fetchall()
-        # Clean NGO bridged DUNS -> UEI cleanly; homonym 555555555 stayed separate; placeholder excluded.
+        # Clean NGO bridged DUNS -> UEI cleanly; homonym 555555555 stayed separate; placeholder quarantined as singleton.
         by_ein = {r[0]: r for r in cw if r[0]}
         assert by_ein["111111111"] == ("111111111", "012345678", "CLEANUEI0001", "US_501C3")
         assert by_ein["555555555"][2] == "HOMONYMUEI01"
-        assert all(r[2] != "LN9PU5M2YZN5" for r in cw)
+        redacted_rows = [r for r in cw if r[2] == "LN9PU5M2YZN5"]
+        assert len(redacted_rows) == 1
+        assert redacted_rows[0][0] is None and redacted_rows[0][3] == "REDACTED_AGGREGATE_BUCKET"
 
         conf_types = {
             r[0]
