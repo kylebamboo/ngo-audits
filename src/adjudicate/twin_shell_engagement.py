@@ -198,19 +198,53 @@ def build_twin_shell_workpaper_binder(
         fac_summary: list[dict[str, Any]] = []
 
         if c3_eins:
-            for r in conn.execute(
+            # Dynamically match co-located member name stems across Part VII-B contractors (never hardcode one HQ!)
+            member_stems: list[str] = []
+            for m in members:
+                for raw_nm in (m[6], m[2]):
+                    if not raw_nm:
+                        continue
+                    cleaned = str(raw_nm).upper()
+                    for stop in (" INC.", " INC", " LLC", " L.L.C.", " CORP", " FOUNDATION", " (THE)", ",", "."):
+                        cleaned = cleaned.replace(stop, " ")
+                    cleaned = " ".join(cleaned.split())
+                    if len(cleaned) >= 5:
+                        member_stems.append(cleaned)
+                        # First 2 significant words as prefix stem (e.g. "JOHN SNOW", "WORLD EDUCATION", "DALBERG CONSULTING")
+                        words = [w for w in cleaned.split() if len(w) >= 3 and w not in ("THE", "FOR", "AND", "OF", "USA", "INC", "LLC")]
+                        if len(words) >= 2:
+                            member_stems.append(" ".join(words[:2]))
+            member_stems = list(dict.fromkeys(member_stems))
+
+            p7b_all_rows = conn.execute(
                 f"""
                 SELECT ein, tax_year, contractor_name, services_desc, ROUND(SUM(compensation_amt), 2) AS amt
                 FROM read_parquet('{_esc(p7b_glob)}', union_by_name=true)
-                WHERE ein IN ({ein_ph})
-                  AND (UPPER(contractor_name) LIKE '%JOHN SNOW%' OR UPPER(contractor_name) LIKE '%JSI%' OR UPPER(contractor_name) LIKE '%WORLD EDUCATION%')
+                WHERE ein IN ({ein_ph}) AND tax_year >= 2019
                 GROUP BY 1, 2, 3, 4
                 ORDER BY 2 DESC, 5 DESC
-                LIMIT 25
+                LIMIT 200
                 """,
                 c3_eins,
-            ).fetchall():
-                cross_p7b.append({"paying_ein": r[0], "tax_year": int(r[1]), "contractor_name": r[2], "services": r[3], "amount_usd": float(r[4])})
+            ).fetchall()
+            matched_p7b = []
+            other_p7b = []
+            for r in p7b_all_rows:
+                cn_up = str(r[2] or "").upper()
+                is_coloc = any(st in cn_up for st in member_stems) or ("JSI" in cn_up and any("JOHN SNOW" in s for s in member_stems))
+                entry = {
+                    "paying_ein": r[0],
+                    "tax_year": int(r[1]),
+                    "contractor_name": r[2],
+                    "services": r[3],
+                    "amount_usd": float(r[4]),
+                    "matches_colocated_member": bool(is_coloc),
+                }
+                if is_coloc:
+                    matched_p7b.append(entry)
+                elif len(other_p7b) < 8:
+                    other_p7b.append(entry)
+            cross_p7b = matched_p7b[:20] + other_p7b[:8]
 
             for r in conn.execute(
                 f"""
@@ -312,22 +346,25 @@ def build_twin_shell_workpaper_binder(
                     }
                 )
 
-            # Tab 5: Multi-year 990 overhead & Line 11g curve for co-located 501(c)(3)s
+            # Tab 5: Multi-year 990 overhead & Line 11g curve for co-located 501(c)(3)s (single-filing consistent!)
             for r in conn.execute(
                 f"""
                 SELECT
                     ein,
                     tax_year,
-                    ROUND(MAX(total_revenue), 2) AS rev,
-                    ROUND(MAX(govt_grants_part_viii_1e), 2) AS govt_1e,
-                    ROUND(MAX(total_expenses_part_ix), 2) AS exp,
-                    ROUND(MAX(mgmt_general_expenses), 2) AS mgmt,
-                    ROUND(MAX(other_fees_part_ix_11g), 2) AS f11g,
-                    ROUND(MAX(GREATEST(COALESCE(sched_f_part1_exp, 0.0), COALESCE(sched_f_part2_grants, 0.0))), 2) AS sched_f
+                    ROUND(COALESCE(total_revenue, 0.0), 2) AS rev,
+                    ROUND(COALESCE(govt_grants_part_viii_1e, 0.0), 2) AS govt_1e,
+                    ROUND(COALESCE(total_expenses_part_ix, 0.0), 2) AS exp,
+                    ROUND(COALESCE(mgmt_general_expenses, 0.0), 2) AS mgmt,
+                    ROUND(COALESCE(other_fees_part_ix_11g, 0.0), 2) AS f11g,
+                    ROUND(GREATEST(COALESCE(sched_f_part1_exp, 0.0), COALESCE(sched_f_part2_grants, 0.0)), 2) AS sched_f
                 FROM read_parquet('{_esc(core_glob)}', union_by_name=true)
                 WHERE ein IN ({ein_ph}) AND tax_year >= 2016
-                GROUP BY 1, 2
-                ORDER BY 1, 2 DESC
+                QUALIFY ROW_NUMBER() OVER (
+                    PARTITION BY ein, tax_year, COALESCE(CAST(tax_period_end AS VARCHAR), '')
+                    ORDER BY COALESCE(total_expenses_part_ix, 0.0) DESC, COALESCE(object_id, '') DESC
+                ) = 1
+                ORDER BY ein, tax_year DESC, tax_period_end DESC NULLS LAST
                 """,
                 c3_eins,
             ).fetchall():

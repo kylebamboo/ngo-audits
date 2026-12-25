@@ -39,7 +39,11 @@ BLIND_STAGE_DIR = ARTIFACTS_DIR / "blind_stage"
 PRIVATE_MAPS_DIR = ARTIFACTS_DIR / "private_maps"
 
 _MONETARY_KEY_RE = re.compile(
-    r"(usd|amt|amount|oblig|outlay|revenue|expense|grant|comp|fee|asset|liab|ceiling|savings|claimed_value|delta|inflow|outflow|sched_f|line_11g|mgmt_general|paid|balance|unliquidated)",
+    r"(usd|amt|amount|oblig|outlay|revenue|expense|grant|comp|fee|asset|liab|ceiling|savings|claimed_value|delta|inflow|outflow|sched_f|line_11g|mgmt_general|paid|balance|unliquidated|contrib|transfer|deob|overstated)",
+    re.IGNORECASE,
+)
+_CORP_SUFFIX_RE = re.compile(
+    r",?\s*\b(?:INC\.?|INCORPORATED|LLC|L\.L\.C\.?|CORP\.?|CORPORATION|LTD\.?|LIMITED|LP|L\.P\.?|LLP|PBC|CO\.?|THE)\b\.?",
     re.IGNORECASE,
 )
 _EXACT_EIN_RE = re.compile(r"\b\d{2}-\d{7}\b")
@@ -92,6 +96,47 @@ def scale_decimal_to_index100(val: float | int | Decimal, anchor: Decimal) -> fl
     return float((d * Decimal("100") / anchor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+def hamilton_scale_rows_to_index100(
+    rows: list[dict[str, Any]],
+    value_key: str,
+    anchor: Decimal,
+    *,
+    output_key: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, float]]:
+    """Hamilton-scale one additive monetary column across rows to Index=100.00 (footing <= 0.01)."""
+    if not rows:
+        return [], {"expected_total_index_100": 0.0, "sum_rows_index_100": 0.0, "footing_diff": 0.0}
+    raw_vals = [Decimal(str(r.get(value_key) or 0.0)) for r in rows]
+    scaled = hamilton_common_size_100(raw_vals, anchor)
+    out_k = output_key or value_key
+    out_rows = []
+    for r, sc in zip(rows, scaled, strict=True):
+        nr = dict(r)
+        nr[out_k] = float(sc)
+        out_rows.append(nr)
+    expected = (sum(raw_vals, Decimal("0")) * Decimal("100") / anchor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    got = sum(scaled, Decimal("0"))
+    return out_rows, {
+        "expected_total_index_100": float(expected),
+        "sum_rows_index_100": float(got),
+        "footing_diff": float(abs(expected - got)),
+    }
+
+
+_CORP_ENTITY_HINT_RE = re.compile(
+    r"\b(?:LLC|L\.?L\.?C\.?|INC|INCORPORATED|CORP|CORPORATION|LP|LLP|PLLC|LTD|LIMITED|"
+    r"GROUP|PARTNERS|MANAGEMENT|PROPERTIES|LOGISTICS|HOLDINGS|FOUNDATION|TRUST|ASSOCIATES|CONSULTING)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_corp_suffixes(name: str) -> str:
+    cleaned = re.sub(r"\(THE\)", "", name, flags=re.IGNORECASE)
+    cleaned = _CORP_SUFFIX_RE.sub("", cleaned)
+    cleaned = re.sub(r"[\s,]+", " ", cleaned).strip(" ,.-")
+    return cleaned
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -104,6 +149,18 @@ class _TokenRegistry:
         self.reverse: dict[str, str] = {}
         self._counters: dict[str, int] = {}
 
+    def register_explicit(self, raw: str | None, token: str, *, primary: bool = True) -> str:
+        """Bind `raw` (and optionally aliases with `primary=False`) to an explicit opaque token."""
+        if not raw or not str(raw).strip():
+            return token
+        clean = str(raw).strip()
+        key = clean.upper()
+        if key not in self.forward:
+            self.forward[key] = token
+        if primary and token not in self.reverse:
+            self.reverse[token] = clean
+        return self.forward[key]
+
     def register(self, raw: str | None, prefix: str) -> str:
         if not raw or not str(raw).strip():
             return ""
@@ -111,10 +168,17 @@ class _TokenRegistry:
         key = clean.upper()
         if key in self.forward:
             return self.forward[key]
+        alias_key = _strip_corp_suffixes(clean).upper() if prefix.startswith("ORG") else ""
+        if len(alias_key) >= 4 and alias_key in self.forward:
+            tok = self.forward[alias_key]
+            self.forward[key] = tok
+            return tok
         cnt = self._counters.get(prefix, 0) + 1
         self._counters[prefix] = cnt
         tok = f"{prefix}_{cnt:02d}"
         self.forward[key] = tok
+        if len(alias_key) >= 4 and alias_key not in self.forward:
+            self.forward[alias_key] = tok
         self.reverse[tok] = clean
         return tok
 
@@ -151,6 +215,17 @@ class _TokenRegistry:
         return out
 
 
+def _scrub_strings_pass2(obj: Any, reg: _TokenRegistry, anchor: Decimal) -> Any:
+    """Second-pass string-only scrub using the finalized token registry (eliminates key/tab ordering leaks)."""
+    if isinstance(obj, dict):
+        return {reg.scrub_text(str(k), anchor): _scrub_strings_pass2(v, reg, anchor) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_strings_pass2(item, reg, anchor) for item in obj]
+    if isinstance(obj, str):
+        return reg.scrub_text(obj, anchor)
+    return obj
+
+
 def _transform_obj(
     obj: Any,
     reg: _TokenRegistry,
@@ -162,29 +237,67 @@ def _transform_obj(
         out: dict[str, Any] = {}
         for k, v in obj.items():
             kl = k.lower()
+            k_out = reg.register(k, "EIN") if re.fullmatch(r"\d{9}", str(k)) else reg.scrub_text(str(k), anchor)
             if kl in ("ein", "auditee_ein", "paying_ein", "related_ein", "spons_dfe_ein", "crosswalk_ein"):
-                out[k] = reg.register(str(v), "EIN") if v else None
-            elif kl in ("uei", "prime_uei", "subawardee_uei", "recipient_uei"):
-                out[k] = reg.register(str(v), "UEI") if v else None
+                out[k_out] = reg.register(str(v), "EIN") if v else None
+            elif kl in ("c3_eins", "eins", "related_eins") and isinstance(v, list):
+                out[k_out] = [reg.register(str(item), "EIN") for item in v if item]
+            elif kl in ("uei", "prime_uei", "subawardee_uei", "sub_uei", "recipient_uei"):
+                out[k_out] = reg.register(str(v), "UEI") if v else None
             elif kl in ("cage", "duns", "canonical_entity_id", "object_id", "ack_id"):
-                out[k] = reg.register(str(v), "ID") if v else None
-            elif kl in ("org_name", "legal_name", "sam_legal_name", "crosswalk_name", "display_name", "filer_name", "related_org_name", "contractor_name", "sponsor_name", "sponsor_name_norm", "recipient"):
-                out[k] = reg.register(str(v), "ORG") if v else None
-            elif kl in ("person_name", "interested_person", "ngo_officer_name", "state_officer_name"):
-                out[k] = reg.register(str(v), "PERSON") if v else None
-            elif kl in ("phy_addr_norm", "phy_line1", "phy_city", "phy_zip5", "zip5"):
-                out[k] = reg.register(str(v), "LOC") if v else None
-            elif kl in ("award_identifier", "root_idv", "generated_unique_award_id", "piid", "fain"):
-                out[k] = reg.register(str(v), "AWARD") if v else None
+                out[k_out] = reg.register(str(v), "ID") if v else None
+            elif kl in (
+                "org_name",
+                "legal_name",
+                "sam_legal_name",
+                "crosswalk_name",
+                "display_name",
+                "filer_name",
+                "related_org_name",
+                "contractor_name",
+                "sponsor_name",
+                "sponsor_name_norm",
+                "recipient",
+                "recipient_name",
+                "prime_name",
+                "subawardee_name",
+            ):
+                out[k_out] = reg.register(str(v), "ORG") if v else None
+            elif kl in ("plan_name",):
+                out[k_out] = reg.register(str(v), "PLAN_5500") if v else None
+            elif kl == "interested_person":
+                if not v:
+                    out[k_out] = None
+                else:
+                    s_v = str(v)
+                    pref = "ORG" if _CORP_ENTITY_HINT_RE.search(s_v) else "OFFICER"
+                    out[k_out] = reg.register(s_v, pref)
+            elif kl in ("person_name", "ngo_officer_name", "state_officer_name"):
+                out[k_out] = reg.register(str(v), "OFFICER") if v else None
+            elif kl in ("phy_addr_norm", "phy_line1", "phy_city", "phy_zip5", "zip5", "cluster_slug"):
+                out[k_out] = reg.register(str(v), "LOC") if v else None
+            elif kl in (
+                "award_identifier",
+                "raw_award_identifier",
+                "root_idv",
+                "generated_unique_award_id",
+                "parent_award_key",
+                "piid",
+                "fain",
+            ):
+                out[k_out] = reg.register(str(v), "AWARD") if v else None
             elif kl in ("xml_local_path", "local_path", "relative_path", "url", "entity_url"):
-                out[k] = "[REDACTED_PATH]"
+                out[k_out] = "[REDACTED_PATH]"
             else:
-                out[k] = _transform_obj(v, reg, anchor, key_hint=k)
+                out[k_out] = _transform_obj(v, reg, anchor, key_hint=k)
         return out
     if isinstance(obj, list):
         return [_transform_obj(item, reg, anchor, key_hint=key_hint) for item in obj]
     if isinstance(obj, (int, float)) and not isinstance(obj, bool):
-        if _MONETARY_KEY_RE.search(key_hint) and not key_hint.lower().endswith(("_pct", "_ratio", "_count", "_cnt", "_years", "_year")):
+        kl_h = key_hint.lower()
+        if kl_h.endswith(("_index_100", "_idx100", "_pct", "_ratio", "_count", "_cnt", "_years", "_year", "_power10", "_diff")):
+            return obj
+        if _MONETARY_KEY_RE.search(key_hint):
             return scale_decimal_to_index100(obj, anchor)
         return obj
     if isinstance(obj, str):
@@ -267,7 +380,7 @@ def blind_suspect_packet(
         raw_text = src_p.read_text(encoding="utf-8", errors="ignore")
         if src_p.suffix.lower() == ".json":
             parsed = json.loads(raw_text)
-            blinded_obj = _transform_obj(parsed, reg, anchor_usd)
+            blinded_obj = _scrub_strings_pass2(_transform_obj(parsed, reg, anchor_usd), reg, anchor_usd)
             blind_bytes = (json.dumps(blinded_obj, indent=2) + "\n").encode("utf-8")
             ext = ".json"
             mtype = "application/json"
@@ -343,6 +456,232 @@ def blind_suspect_packet(
         "blind_packet_id": blind_packet_id,
         "anchor_usd_D0": str(anchor_usd),
         "index_anchor_label": anchor_label,
+        "reverse_tokens": reg.reverse,
+        "artifact_hash_map": artifact_hash_map,
+    }
+    token_map_path = private_maps_root / f"{canonical_packet_id}.token_map.json"
+    token_map_path.write_text(json.dumps(token_map, indent=2) + "\n", encoding="utf-8")
+    return blind_manifest_path, token_map_path
+
+
+def blind_cluster_packet(
+    canonical_manifest_path: Path,
+    *,
+    cluster_anchor_usd: Decimal,
+    cluster_members: list[dict[str, Any]],
+    anchor_label: str = "COMBINED_CLUSTER_MEAN_ANNUAL_EXPENSE_OR_OUTLAY = 100.00",
+    statistical_prior: StatisticalPrior,
+    plan_5500_names: list[str] | None = None,
+    officer_names: list[str] | None = None,
+    sensitive_literals: list[str] | None = None,
+    blind_stage_root: Path = BLIND_STAGE_DIR,
+    private_maps_root: Path = PRIVATE_MAPS_DIR,
+) -> tuple[Path, Path]:
+    """Create a multi-entity `BLIND_CLUSTER_100` packet using ONE shared cluster-wide scalar `D_0`.
+
+    Assigns typed opaque tokens across all tabs (`ORG_C3_01..k`, `ORG_FP_01..m`, `ORG_OTHER_01..q`,
+    `PLAN_5500_01..p`, `OFFICER_01..n`) so cross-entity Part VII-B, Schedule L, Schedule R, FSRS `d10b`,
+    and DOL Form 5500 flows reconcile across tabs at `<= 0.01` with zero raw USD or entity-name leakage.
+    """
+    if cluster_anchor_usd <= 0:
+        raise ValueError(f"Cluster anchor must be positive, got {cluster_anchor_usd}")
+
+    raw_manifest = json.loads(canonical_manifest_path.read_text(encoding="utf-8"))
+    canonical_packet_id = str(raw_manifest["packet_id"])
+    blind_packet_id = str(uuid.uuid4())
+
+    reg = _TokenRegistry()
+    extra_forbidden: list[str] = []
+
+    c3_idx = 0
+    fp_idx = 0
+    other_idx = 0
+    cluster_role_legend: list[dict[str, str]] = []
+
+    for m in cluster_members:
+        eclass = str(m.get("entity_class") or "UNCLASSIFIED").upper()
+        if eclass == "US_501C3":
+            c3_idx += 1
+            org_tok = f"ORG_C3_{c3_idx:02d}"
+            ein_tok = f"EIN_C3_{c3_idx:02d}"
+            uei_tok = f"UEI_C3_{c3_idx:02d}"
+        elif eclass == "FOR_PROFIT":
+            fp_idx += 1
+            org_tok = f"ORG_FP_{fp_idx:02d}"
+            ein_tok = f"EIN_FP_{fp_idx:02d}"
+            uei_tok = f"UEI_FP_{fp_idx:02d}"
+        else:
+            other_idx += 1
+            org_tok = f"ORG_OTHER_{other_idx:02d}"
+            ein_tok = f"EIN_OTHER_{other_idx:02d}"
+            uei_tok = f"UEI_OTHER_{other_idx:02d}"
+
+        primary_name = str(m.get("sam_legal_name") or m.get("legal_name") or m.get("crosswalk_name") or "").strip()
+        if primary_name:
+            reg.register_explicit(primary_name, org_tok, primary=True)
+            extra_forbidden.append(primary_name)
+            base_nm = _strip_corp_suffixes(primary_name)
+            if len(base_nm) >= 5 and base_nm.upper() != primary_name.upper():
+                reg.register_explicit(base_nm, org_tok, primary=False)
+                extra_forbidden.append(base_nm)
+        for alias_k in ("crosswalk_name", "legal_name", "sam_legal_name"):
+            al = str(m.get(alias_k) or "").strip()
+            if al:
+                reg.register_explicit(al, org_tok, primary=False)
+                extra_forbidden.append(al)
+                al_base = _strip_corp_suffixes(al)
+                if len(al_base) >= 5:
+                    reg.register_explicit(al_base, org_tok, primary=False)
+                    extra_forbidden.append(al_base)
+        for extra_al in m.get("aliases") or []:
+            al = str(extra_al or "").strip()
+            if len(al) >= 4:
+                reg.register_explicit(al, org_tok, primary=False)
+                if len(al) >= 5:
+                    extra_forbidden.append(al)
+
+        ein_raw = re.sub(r"[^0-9]", "", str(m.get("ein") or m.get("crosswalk_ein") or ""))
+        if len(ein_raw) == 9:
+            dashed = f"{ein_raw[:2]}-{ein_raw[2:]}"
+            reg.register_explicit(ein_raw, ein_tok, primary=True)
+            reg.register_explicit(dashed, ein_tok, primary=False)
+            extra_forbidden.extend([ein_raw, dashed])
+
+        uei_raw = str(m.get("uei") or "").strip().upper()
+        if uei_raw:
+            reg.register_explicit(uei_raw, uei_tok, primary=True)
+            extra_forbidden.append(uei_raw)
+
+        cluster_role_legend.append(
+            {
+                "org_token": org_tok,
+                "entity_class": eclass,
+                "uei_token": uei_tok if uei_raw else "",
+                "ein_token": ein_tok if len(ein_raw) == 9 else "",
+            }
+        )
+
+    for p_idx, pname in enumerate(dict.fromkeys(p.strip() for p in (plan_5500_names or []) if p and p.strip()), start=1):
+        ptok = f"PLAN_5500_{p_idx:02d}"
+        reg.register_explicit(pname, ptok, primary=True)
+        extra_forbidden.append(pname)
+
+    for o_idx, oname in enumerate(dict.fromkeys(o.strip() for o in (officer_names or []) if o and o.strip()), start=1):
+        otok = f"OFFICER_{o_idx:02d}"
+        reg.register_explicit(oname, otok, primary=True)
+        extra_forbidden.append(oname)
+
+    for lit in sensitive_literals or []:
+        if lit and len(lit.strip()) >= 4:
+            reg.register(lit, "LOC" if "|" in lit else "ENTITY")
+            extra_forbidden.append(lit.strip())
+
+    blind_dir = blind_stage_root / blind_packet_id
+    blind_dir.mkdir(parents=True, exist_ok=True)
+    private_maps_root.mkdir(parents=True, exist_ok=True)
+
+    blind_artifacts: list[PacketArtifactRef] = []
+    artifact_hash_map: dict[str, dict[str, str]] = {}
+
+    art_idx = 0
+    for art in raw_manifest.get("artifacts", []):
+        role = str(art.get("role") or "artifact")
+        if role in ("reproducible_duckdb_query", "propublica_nonprofit_api_json"):
+            continue
+        rel = art["relative_path"]
+        src_p = REPO_ROOT / rel if not Path(rel).is_absolute() else Path(rel)
+        if not src_p.exists():
+            src_p = canonical_manifest_path.parent / rel
+        if not src_p.exists():
+            continue
+
+        art_idx += 1
+        raw_text = src_p.read_text(encoding="utf-8", errors="ignore")
+        if src_p.suffix.lower() == ".json":
+            parsed = json.loads(raw_text)
+            blinded_obj = _scrub_strings_pass2(_transform_obj(parsed, reg, cluster_anchor_usd), reg, cluster_anchor_usd)
+            blind_bytes = (json.dumps(blinded_obj, indent=2) + "\n").encode("utf-8")
+            ext = ".json"
+            mtype = "application/json"
+        else:
+            blind_bytes = reg.scrub_text(raw_text, cluster_anchor_usd).encode("utf-8")
+            ext = ".txt"
+            mtype = "text/plain"
+
+        blind_name = f"artifact_{art_idx:02d}{ext}"
+        (blind_dir / blind_name).write_bytes(blind_bytes)
+        b_sha = _sha256_bytes(blind_bytes)
+        artifact_hash_map[b_sha] = {
+            "canonical_sha256": str(art["sha256"]),
+            "canonical_relative_path": rel,
+            "role": role,
+        }
+        blind_artifacts.append(
+            PacketArtifactRef(
+                relative_path=blind_name,
+                sha256=b_sha,
+                media_type=mtype,
+                role=role,
+            )
+        )
+
+    # Always emit a structured cluster blinding protocol card (ensures >= 2 artifacts & explicit shared-scalar legend)
+    card = {
+        "protocol": "BLIND_CLUSTER_100",
+        "shared_cluster_scalar_rule": (
+            "EVERY entity, schedule, federal award, Part VII-B payment, Schedule L/R transaction, "
+            "FSRS same-roof sub-award, and DOL Form 5500 metric in this cluster is divided by ONE "
+            "identical cluster-wide anchor (Index = 100.00) so cross-entity flows reconcile across tabs <= 0.01."
+        ),
+        "index_anchor_label": anchor_label,
+        "cluster_entity_tokens": cluster_role_legend,
+        "statistical_prior": statistical_prior.model_dump(),
+    }
+    c_bytes = (json.dumps(card, indent=2) + "\n").encode("utf-8")
+    c_name = "blinding_protocol_card.json"
+    (blind_dir / c_name).write_bytes(c_bytes)
+    c_sha = _sha256_bytes(c_bytes)
+    artifact_hash_map[c_sha] = {
+        "canonical_sha256": c_sha,
+        "canonical_relative_path": c_name,
+        "role": "blinding_protocol_card",
+    }
+    blind_artifacts.append(
+        PacketArtifactRef(
+            relative_path=c_name,
+            sha256=c_sha,
+            media_type="application/json",
+            role="blinding_protocol_card",
+        )
+    )
+
+    blinded_slice = _transform_obj(raw_manifest.get("ledger_slice") or {}, reg, cluster_anchor_usd)
+    blind_manifest = SuspectPacketManifest(
+        packet_id=blind_packet_id,
+        detector_id=str(raw_manifest["detector_id"]),
+        canonical_entity_id=None,
+        award_identifier=f"BLIND_CLUSTER_{blind_packet_id[:8].upper()}",
+        constant_dollars=Decimal("100.00"),
+        ledger_slice=blinded_slice,
+        artifacts=blind_artifacts[:8],
+        packet_mode="BLIND_CLUSTER_100",
+        index_anchor_label=anchor_label,
+        statistical_prior=statistical_prior,
+    )
+    blind_manifest_path = blind_dir / "blind_manifest.json"
+    blind_manifest_path.write_text(blind_manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+    # Hard zero-leakage gate BEFORE returning!
+    all_forbidden = list(dict.fromkeys(extra_forbidden + list(reg.reverse.values())))
+    assert_zero_leakage(blind_dir, all_forbidden)
+
+    token_map = {
+        "canonical_packet_id": canonical_packet_id,
+        "blind_packet_id": blind_packet_id,
+        "packet_mode": "BLIND_CLUSTER_100",
+        "anchor_usd_D0": str(cluster_anchor_usd),
+        "index_anchor_label": anchor_label,
+        "cluster_entity_tokens": cluster_role_legend,
         "reverse_tokens": reg.reverse,
         "artifact_hash_map": artifact_hash_map,
     }

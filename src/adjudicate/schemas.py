@@ -115,7 +115,7 @@ class SuspectPacketManifest(BaseModel):
     constant_dollars: Decimal
     ledger_slice: dict[str, Any]
     artifacts: list[PacketArtifactRef] = Field(min_length=2, max_length=8)
-    packet_mode: Literal["RAW_USD", "BLIND_COMMON_SIZE_100"] = "RAW_USD"
+    packet_mode: Literal["RAW_USD", "BLIND_COMMON_SIZE_100", "BLIND_CLUSTER_100"] = "RAW_USD"
     index_anchor_label: str | None = None
     statistical_prior: StatisticalPrior | None = None
 

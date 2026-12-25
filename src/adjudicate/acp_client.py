@@ -403,7 +403,9 @@ class ACPSessionClient:
 def build_blind_review_prompt(packet_path: Path, lab_channel: LabChannel) -> str:
     """Build a self-contained blind-review prompt embedding the packet manifest and primary ledger slice."""
     manifest = json.loads(packet_path.read_text(encoding="utf-8"))
-    is_common_size = manifest.get("packet_mode") == "BLIND_COMMON_SIZE_100"
+    pmode = str(manifest.get("packet_mode") or "RAW_USD")
+    is_common_size = pmode in ("BLIND_COMMON_SIZE_100", "BLIND_CLUSTER_100")
+    is_cluster_blind = pmode == "BLIND_CLUSTER_100"
     artifact_base = packet_path.parent if is_common_size else REPO_ROOT
 
     embedded_docs: list[str] = []
@@ -423,15 +425,28 @@ def build_blind_review_prompt(packet_path: Path, lab_channel: LabChannel) -> str
     blinding_block = ""
     if is_common_size:
         anchor_lbl = manifest.get("index_anchor_label") or "BASELINE_ANCHOR = 100.00"
+        cluster_extra = (
+            "- MULTI-ENTITY CLUSTER SCALAR (`BLIND_CLUSTER_100`): ALL co-located entities (`ORG_C3_01..k`, "
+            "`ORG_FP_01..m`, `ORG_OTHER_01..q`), ERISA plans (`PLAN_5500_01..p`), and shared officers (`OFFICER_01..n`) "
+            "share ONE single cluster-wide `Index = 100.00` anchor so cross-boundary Part VII-B, Schedule L, Schedule R, "
+            "FSRS same-roof sub-awards, and DOL Form 5500 totals reconcile directly across tabs to `<= 0.01`.\n"
+            "- Distinguish strictly between (a) verifiable undisclosed/inconsistent related-party reporting, shared-control "
+            "omissions, or cross-boundary fee/subaward discrepancies (`DISCREPANCY_CONFIRMED`), (b) benign shared commercial "
+            "office/co-working co-tenancy or fully disclosed at-cost parent/affiliate structures (`BENIGN_ACCOUNTING`), "
+            "and (c) cases requiring non-public PBC workpapers (`INSUFFICIENT_EVIDENCE`).\n"
+            if is_cluster_blind
+            else ""
+        )
         blinding_block = (
             "=== COMMON-SIZE BLINDING PROTOCOL (STRICT) ===\n"
             f"- ALL monetary amounts in this packet are scaled to common-size Index = 100.00 ({anchor_lbl}).\n"
-            "- ALL entity, vendor, person, award, and address identifiers are opaque tokens (ORG_TARGET, VENDOR_01, etc.).\n"
+            "- ALL entity, vendor, person, award, and address identifiers are opaque tokens (ORG_TARGET, ORG_C3_01, ORG_FP_01, PLAN_5500_01, OFFICER_01, VENDOR_01, etc.).\n"
             "- Do NOT attempt to guess real-world entity names; evaluate purely on accounting structure and ratios.\n"
             "- Set value_unit = \"INDEX_100\" and compute recomputed_inflow_usd - recomputed_outflow_usd == recomputed_delta_usd "
             "in Index = 100.00 units exact to 0.01.\n"
             "- ATOMIC CITATION RULE: Only emit DISCREPANCY_CONFIRMED if you can cite at least one atomic row-level token "
-            "(e.g., AWARD_01..AWARD_20, specific tax_year row, or TRIANGLE row) inside the embedded artifact; never confirm solely from portfolio rollup headers.\n\n"
+            "(e.g., AWARD_01..AWARD_20, ORG_C3_01/ORG_FP_01, PLAN_5500_01, specific tax_year row, or TRIANGLE row) inside the embedded artifact; never confirm solely from portfolio rollup headers.\n"
+            f"{cluster_extra}\n"
         )
 
     prior_block = ""
@@ -528,7 +543,7 @@ def run_blind_packet_review(
     """Run one fresh isolated ACP session for one packet and return validated VerdictJSON + telemetry."""
     t0 = time.monotonic()
     manifest = json.loads(packet_path.read_text(encoding="utf-8"))
-    is_common_size = manifest.get("packet_mode") == "BLIND_COMMON_SIZE_100"
+    is_common_size = manifest.get("packet_mode") in ("BLIND_COMMON_SIZE_100", "BLIND_CLUSTER_100")
     run_cwd = packet_path.parent if is_common_size else REPO_ROOT
     eff_spec = _isolate_spec_for_sandbox(spec, run_cwd) if is_common_size else spec
 
@@ -584,7 +599,7 @@ def run_eqcr_cross_exam_round2(
     """Run Round 2 adversarial EQCR Cold-Partner cross-examination on a dissenting lab using ONLY flagged spans."""
     t0 = time.monotonic()
     manifest = json.loads(packet_path.read_text(encoding="utf-8"))
-    is_common_size = manifest.get("packet_mode") == "BLIND_COMMON_SIZE_100"
+    is_common_size = manifest.get("packet_mode") in ("BLIND_COMMON_SIZE_100", "BLIND_CLUSTER_100")
     artifact_base = packet_path.parent if is_common_size else REPO_ROOT
     run_cwd = packet_path.parent if is_common_size else REPO_ROOT
     eff_spec = _isolate_spec_for_sandbox(spec, run_cwd) if is_common_size else spec

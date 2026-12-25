@@ -401,36 +401,56 @@ def _build_m3_triangle_blind_evidence(
         def _core_panel(ein: str) -> tuple[str, list[dict[str, Any]]]:
             rows = conn.execute(
                 f"""
-                SELECT tax_year, ANY_VALUE(name_norm),
-                       ROUND(MAX(COALESCE(total_revenue, 0.0)), 2),
-                       ROUND(MAX(COALESCE(total_expenses_part_ix, 0.0)), 2),
-                       ROUND(MAX(COALESCE(program_expenses, 0.0)), 2),
-                       ROUND(MAX(COALESCE(mgmt_general_expenses, 0.0)), 2),
-                       ROUND(MAX(COALESCE(fundraising_expenses, 0.0)), 2),
-                       ROUND(MAX(COALESCE(other_fees_part_ix_11g, 0.0)), 2),
-                       MAX(CASE WHEN has_schedule_r_xml THEN 1 ELSE 0 END)
+                SELECT tax_year, tax_period_begin, tax_period_end, name_norm,
+                       ROUND(COALESCE(total_revenue, 0.0), 2),
+                       ROUND(COALESCE(total_expenses_part_ix, 0.0), 2),
+                       ROUND(COALESCE(program_expenses, 0.0), 2),
+                       ROUND(COALESCE(mgmt_general_expenses, 0.0), 2),
+                       ROUND(COALESCE(fundraising_expenses, 0.0), 2),
+                       ROUND(COALESCE(other_fees_part_ix_11g, 0.0), 2),
+                       CASE WHEN has_schedule_r_xml THEN 1 ELSE 0 END,
+                       CASE WHEN TRY_CAST(tax_period_begin AS DATE) IS NOT NULL AND TRY_CAST(tax_period_end AS DATE) IS NOT NULL
+                            THEN GREATEST(1, CAST(ROUND(DATEDIFF('day', TRY_CAST(tax_period_begin AS DATE), TRY_CAST(tax_period_end AS DATE)) / 30.4375) AS INTEGER))
+                            ELSE NULL END AS period_months
                 FROM read_parquet('{str(core_glob).replace("'", "''")}', union_by_name=true)
                 WHERE ein = ? AND tax_year >= 2018
-                GROUP BY 1 ORDER BY 1 DESC LIMIT 8
+                QUALIFY ROW_NUMBER() OVER (
+                    PARTITION BY tax_year, COALESCE(CAST(tax_period_end AS VARCHAR), '')
+                    ORDER BY COALESCE(total_expenses_part_ix, 0.0) DESC, COALESCE(object_id, '') DESC
+                ) = 1
+                ORDER BY tax_year DESC, tax_period_end DESC NULLS LAST
+                LIMIT 10
                 """,
                 [ein],
             ).fetchall()
-            nm = str(rows[0][1]) if rows and rows[0][1] else ein
-            panel = [
-                {
-                    "row_id": f"TY_{int(r[0])}",
-                    "tax_year": int(r[0]),
-                    "revenue_usd": float(r[2]),
-                    "expenses_usd": float(r[3]),
-                    "program_expenses_usd": float(r[4]),
-                    "mgmt_general_usd": float(r[5]),
-                    "fundraising_usd": float(r[6]),
-                    "line_11g_usd": float(r[7]),
-                    "mg_ratio_pct": round((float(r[5]) / float(r[3]) * 100.0) if float(r[3]) > 0 else 0.0, 2),
-                    "has_schedule_r_xml": bool(r[8]),
-                }
-                for r in rows
-            ]
+            nm = str(rows[0][3]) if rows and rows[0][3] else ein
+            yr_counts: dict[int, int] = {}
+            for r in rows:
+                yr_counts[int(r[0])] = yr_counts.get(int(r[0]), 0) + 1
+            panel = []
+            for idx_r, r in enumerate(rows, start=1):
+                ty = int(r[0])
+                tpe = str(r[2] or "")
+                rid = f"TY_{ty}_{tpe.replace('-', '')}" if (yr_counts.get(ty, 0) > 1 and tpe) else (f"TY_{ty}_{idx_r}" if yr_counts.get(ty, 0) > 1 else f"TY_{ty}")
+                exp_v = float(r[5])
+                pm = int(r[11]) if r[11] is not None else None
+                panel.append(
+                    {
+                        "row_id": rid,
+                        "tax_year": ty,
+                        "tax_period_end": tpe,
+                        "period_months": pm,
+                        "is_short_period_return": bool(pm is not None and pm < 10),
+                        "revenue_usd": float(r[4]),
+                        "expenses_usd": exp_v,
+                        "program_expenses_usd": float(r[6]),
+                        "mgmt_general_usd": float(r[7]),
+                        "fundraising_usd": float(r[8]),
+                        "line_11g_usd": float(r[9]),
+                        "mg_ratio_pct": round((float(r[7]) / exp_v * 100.0) if exp_v > 0 else 0.0, 2),
+                        "has_schedule_r_xml": bool(r[10]),
+                    }
+                )
             return nm, panel
 
         grantor_name, grantor_panel = _core_panel(grantor_ein)
@@ -504,7 +524,12 @@ def _build_m3_triangle_blind_evidence(
         ).fetchone()
 
     total_grants = sum(float(r[1] or 0.0) + float(r[2] or 0.0) for r in sched_i_rows)
-    grantee_exp_vals = [float(p["expenses_usd"]) for p in grantee_panel if float(p["expenses_usd"]) > 0]
+    full_yr_exp_vals = [
+        float(p["expenses_usd"])
+        for p in grantee_panel
+        if float(p["expenses_usd"]) > 0 and not p.get("is_short_period_return")
+    ]
+    grantee_exp_vals = full_yr_exp_vals or [float(p["expenses_usd"]) for p in grantee_panel if float(p["expenses_usd"]) > 0]
     anchor_val = (sum(grantee_exp_vals) / len(grantee_exp_vals)) if grantee_exp_vals else max(total_grants, 1.0)
     anchor = Decimal(str(round(max(anchor_val, 1.0), 2)))
 

@@ -260,6 +260,16 @@ def ingest_sam_public_v2_and_ein_bridge(
                                 UPPER(phy_addr_norm || ' ' || COALESCE(member_ueis_and_names, '')),
                                 '(CORPORATION SERVICE|C ?T CORPORATION|COGENCY GLOBAL|REGISTERED AGENTS INC|REGUS|WEWORK|251 LITTLE FALLS DR|1209 ORANGE ST|1800 F ST NW)'
                              )
+                          OR (
+                                REGEXP_MATCHES(
+                                    UPPER(phy_addr_norm || ' ' || COALESCE(member_ueis_and_names, '')),
+                                    '(INDUSTRIOUS|CARR WORKPLACES|CONVENE|3100 CLARENDON BLVD STE 200)'
+                                )
+                                AND NOT REGEXP_MATCHES(
+                                    UPPER(phy_addr_norm),
+                                    '\\b(OFC|OFFICE|RM|ROOM|UNIT)\\s+[A-Z0-9]+'
+                                )
+                             )
                         THEN 'COMMERCIAL_RA_OR_COWORKING'
                         ELSE 'PHYSICAL_HQ_CLUSTER'
                     END AS cluster_address_type

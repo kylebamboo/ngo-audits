@@ -61,7 +61,8 @@ def run_live_m3_tournament(
         conn.execute(
             f"""
             CREATE TEMP VIEW v_prime_txns AS
-            SELECT generated_unique_award_id, action_date, federal_action_obligation, base_and_all_options_value, modification_number, action_type_code
+            SELECT generated_unique_award_id, action_date, federal_action_obligation, base_and_all_options_value,
+                   modification_number, action_type_code, parent_award_piid, parent_generated_unique_award_id
             FROM read_parquet('{esc_prime}', union_by_name=true)
             """
         )

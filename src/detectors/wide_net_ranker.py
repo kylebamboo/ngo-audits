@@ -392,8 +392,14 @@ def mine_closed_flow_triangles(
                     GROUP BY 1, 2
                     HAVING SUM(COALESCE(cash_grant_amt, 0.0) + COALESCE(noncash_assist_amt, 0.0)) >= 100000.0
                 ),
-                grantor_tot AS (SELECT grantor_ein, SUM(grant_usd) AS tot_out FROM sched_i_agg GROUP BY 1),
+                grantor_tot AS (
+                    SELECT grantor_ein, SUM(grant_usd) AS tot_out, COUNT(DISTINCT grantee_ein) AS distinct_grantees
+                    FROM sched_i_agg GROUP BY 1
+                ),
                 grantee_tot AS (SELECT grantee_ein, SUM(grant_usd) AS tot_in FROM sched_i_agg GROUP BY 1),
+                bmf_ruling AS (
+                    {f"SELECT LPAD(REGEXP_REPLACE(COALESCE(ein, ''), '[^0-9]', '', 'g'), 9, '0') AS ein, MIN(TRY_CAST(LEFT(CAST(ruling_yyyymm AS VARCHAR), 4) AS INTEGER)) AS ruling_year FROM read_parquet('{_esc(bmf_p)}') WHERE ein IS NOT NULL AND ruling_yyyymm IS NOT NULL GROUP BY 1" if bmf_p.exists() else "SELECT CAST(NULL AS VARCHAR) AS ein, CAST(NULL AS INTEGER) AS ruling_year WHERE 1 = 0"}
+                ),
                 dual_overlap AS (
                     SELECT
                         si.grantor_ein,
@@ -446,7 +452,9 @@ def mine_closed_flow_triangles(
                     COALESCE(gn.post_overlap_grantor_comp, -1.0) AS post_overlap_grantor_comp,
                     COALESCE(gn.post_overlap_rows, 0) AS post_overlap_rows,
                     ROUND(COALESCE(gr.max_mg_share, 0.0), 4) AS grantee_mg_share,
-                    SUBSTR(COALESCE(si.purpose_concat, ''), 1, 300) AS purpose_txt
+                    SUBSTR(COALESCE(si.purpose_concat, ''), 1, 300) AS purpose_txt,
+                    COALESCE(go.distinct_grantees, 0) AS grantor_distinct_grantees,
+                    br.ruling_year AS grantee_ruling_year
                 FROM sched_i_agg si
                 INNER JOIN dual_overlap d ON si.grantor_ein = d.grantor_ein AND si.grantee_ein = d.grantee_ein
                 INNER JOIN p_deg pd ON d.person_name_norm = pd.person_name_norm AND pd.d_person BETWEEN 2 AND 5
@@ -457,6 +465,7 @@ def mine_closed_flow_triangles(
                 LEFT JOIN grantor_tot go ON si.grantor_ein = go.grantor_ein
                 LEFT JOIN grantee_tot gi ON si.grantee_ein = gi.grantee_ein
                 LEFT JOIN grantee_rev gr ON si.grantee_ein = gr.ein
+                LEFT JOIN bmf_ruling br ON si.grantee_ein = br.ein
                 LEFT JOIN grantor_next_yr gn ON d.grantor_ein = gn.grantor_ein AND d.grantee_ein = gn.grantee_ein AND d.person_name_norm = gn.person_name_norm
                 WHERE si.grantor_ein <> si.grantee_ein
                   AND sr.e1 IS NULL
@@ -479,6 +488,7 @@ def mine_closed_flow_triangles(
                     g_ein, r_ein, r_nm, person, d_p, d_u, d_w, n_e, min_yr, max_yr, flow, g_out, r_in,
                     comp_grantor, comp_grantee, comp_col_e, g_max_rev, grant_yrs,
                     overlap_yrs, post_g_comp, post_g_rows, g_mg_share, purpose_txt,
+                    g_distinct_grantees, r_ruling_year,
                 ) = r
                 mu, i_bits = compute_typed_chung_lu_surprise(
                     edge_count_1=int(n_e),
@@ -495,7 +505,23 @@ def mine_closed_flow_triangles(
                 dep_ratio = min(1.0, avg_annual_grant / float(g_max_rev)) if g_max_rev and float(g_max_rev) > 0 else 0.0
                 purpose_spinoff = bool(_spinoff_purpose_re.search(str(purpose_txt or "")))
                 one_yr_exit = bool(int(overlap_yrs or 0) == 1 and (int(post_g_rows or 0) == 0 or float(post_g_comp or 0.0) == 0.0))
-                spinoff_likely = bool(purpose_spinoff or (one_yr_exit and int(grant_yrs or 1) <= 2 and float(g_mg_share or 0.0) < 0.35))
+                ruling_age = (
+                    max(0, int(min_yr) - int(r_ruling_year))
+                    if (min_yr and r_ruling_year and 1900 < int(r_ruling_year) <= 2030)
+                    else None
+                )
+                umbrella_sponsor = bool(int(g_distinct_grantees or 0) >= 25 and float(g_out or 0.0) >= 50_000_000.0)
+                multi_yr_umbrella_grad = bool(
+                    ruling_age is not None
+                    and ruling_age <= 3
+                    and umbrella_sponsor
+                    and float(g_mg_share or 0.0) < 0.35
+                )
+                spinoff_likely = bool(
+                    purpose_spinoff
+                    or (one_yr_exit and int(grant_yrs or 1) <= 2 and float(g_mg_share or 0.0) < 0.35)
+                    or multi_yr_umbrella_grad
+                )
 
                 # High-precision discriminators: ongoing multi-year dual-pay / high M&G (>=35%) ranked ahead of 1-yr graduations!
                 dual_mult = 1.5 if unreported_dual_pay else 1.0
@@ -532,6 +558,9 @@ def mine_closed_flow_triangles(
                         "grantee_funding_dependency": round(dep_ratio, 4),
                         "overlap_years": int(overlap_yrs or 0),
                         "grantee_mg_share": round(float(g_mg_share or 0.0), 4),
+                        "grantee_years_since_bmf_ruling": ruling_age,
+                        "grantor_sched_i_distinct_grantees": int(g_distinct_grantees or 0),
+                        "grantor_is_umbrella_fiscal_sponsor": umbrella_sponsor,
                         "fiscal_sponsor_spinoff_likely": spinoff_likely,
                     }
                 )
@@ -701,6 +730,9 @@ def mine_closed_flow_triangles(
             ("grantee_funding_dependency", pa.float64()),
             ("overlap_years", pa.int32()),
             ("grantee_mg_share", pa.float64()),
+            ("grantee_years_since_bmf_ruling", pa.int32()),
+            ("grantor_sched_i_distinct_grantees", pa.int32()),
+            ("grantor_is_umbrella_fiscal_sponsor", pa.bool_()),
             ("fiscal_sponsor_spinoff_likely", pa.bool_()),
         ]
     )
@@ -712,6 +744,9 @@ def mine_closed_flow_triangles(
         t.setdefault("grantee_funding_dependency", 0.0)
         t.setdefault("overlap_years", 0)
         t.setdefault("grantee_mg_share", 0.0)
+        t.setdefault("grantee_years_since_bmf_ruling", None)
+        t.setdefault("grantor_sched_i_distinct_grantees", 0)
+        t.setdefault("grantor_is_umbrella_fiscal_sponsor", False)
         t.setdefault("fiscal_sponsor_spinoff_likely", False)
     tbl = pa.Table.from_pylist(triangles, schema=schema)
     dst = leads_dir / "closed_flow_triangles.parquet"

@@ -33,6 +33,7 @@ Fail-closed validation gate (`PERMUTATION_NULL`):
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -209,10 +210,24 @@ class CoLocatedHybridsAndVendorDetector(DetectorPlugin):
                 c3_recent_rev_usd = float(rev_val or 0.0)
 
             cross_total = cross_p7b_usd + cross_sl_usd
+            has_suite_or_unit = bool(
+                re.search(r"\b(?:STE|SUITE|FL|FLOOR|OFC|OFFICE|RM|ROOM|UNIT|APT)\b", str(addr or ""), re.IGNORECASE)
+            )
             is_dormant_legacy = bool(cross_total == 0.0 and c3_recent_rev_usd < 50_000.0 and len(c3_eins) > 0)
-            d10a_tier = "DORMANT_LEGACY_AFFILIATE" if is_dormant_legacy else "ACTIVE_HYBRID_BRIDGE"
+            is_multi_tenant_tower = bool(
+                not is_dormant_legacy
+                and cross_total == 0.0
+                and not sched_r_disclosed
+                and not has_suite_or_unit
+            )
+            if is_dormant_legacy:
+                d10a_tier = "DORMANT_LEGACY_AFFILIATE"
+            elif is_multi_tenant_tower:
+                d10a_tier = "MULTI_TENANT_OFFICE_TOWER"
+            else:
+                d10a_tier = "ACTIVE_HYBRID_BRIDGE"
             raw_score = float(oblig_usd or 0.0) / 1e6
-            adj_score = round(raw_score * (0.1 if is_dormant_legacy else 1.0), 3)
+            adj_score = round(raw_score * (0.1 if (is_dormant_legacy or is_multi_tenant_tower) else 1.0), 3)
 
             status_flag = (
                 "D10A_UNDISCLOSED_C3_FORPROFIT_TWIN_SHELL"
