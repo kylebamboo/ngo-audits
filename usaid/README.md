@@ -114,6 +114,18 @@ configs:
     data_files:
       - split: train
         path: data/dol_ebsa_all_us_esops_annual/*.parquet
+  - config_name: sam_crosswalk_entities
+    data_files:
+      - split: train
+        path: data/sam_crosswalk_entities/*.parquet
+  - config_name: sam_shared_address_clusters
+    data_files:
+      - split: train
+        path: data/sam_shared_address_clusters/*.parquet
+  - config_name: sam_authoritative_ein_matches
+    data_files:
+      - split: train
+        path: data/sam_authoritative_ein_matches/*.parquet
   - config_name: detector_leads_d01_vanishing_field_dollar_leads
     data_files:
       - split: train
@@ -212,13 +224,17 @@ ORDER BY 1;
 9. **`v1.4b` Nationwide U.S. ESOP Peer Baseline & `d09c` `IRC § 409(o)` Calibration:**
    - **Nationwide EBSA ESOP Universe (`dol_ebsa_all_us_esops_annual`, `2019–2025`):** Streamed `53,272` plan-year rows across **`9,940` unique U.S. ESOP sponsors** nationwide (`2.01 MB` ZSTD) with `Schedule H` employer securities, net income, distributions, `Line 2l` asset transfers, `Schedule C` fees, and `(asset_decile, participant_decile)` peer strata.
    - **Size-Matched Peer Permutation Gate (`d09c_esop_peer_stress`):** Across `3,081` eligible U.S. ESOPs (`>= $5M` peak stock, `>= 100` active), the nationwide `IRC § 409(o)` liquidity-cliff base rate is **`1.62%` (`50 / 3,081`)** vs. **`15.0%` (`3 / 20`, `9.25×` base rate)** among foreign-assistance ESOP primes (`FDR = 4.93% < 5%`, `enrichment = 3.00×` vs `5.0×` promotion bar, fail-closed), flagging `Chemonics Holdings`, `DAI ESOP`, and `Highlight Technologies` (`261329304`, `-78.5%` equity, `1.76%` payout).
+10. **`v1.5` CC0 `SAM.gov` Public V2 Street/CAGE Bridge & `AuthoritativeEin` Crosswalk:**
+   - **Physical Street & CAGE Enrichment (`sam_crosswalk_entities`, `sam_shared_address_clusters`):** Stream-filtered from `piercewetter3/irs-990-parsed` (`CC0-1.0`), attaching `CAGE` codes (`29,587`) and exact physical street addresses (`30,472 / 30,472`) across `entity_crosswalk` UEIs and isolating `781` deterministic multi-UEI shared-address clusters (e.g., `44 FARNSWORTH ST BOSTON MA` hybrid `FOR_PROFIT` + `US_501C3` JSI/World Education cluster; `4800 WESTFIELDS BLVD CHANTILLY VA` 8-UEI PAE/Amentum/DynCorp cluster).
+   - **Authoritative EIN Bridge (`sam_authoritative_ein_matches`):** Resolves `3,020` unique EINs for `entity_crosswalk` entities lacking EINs and `4,330` unique EINs for Form 990 `Part VII-B` (`>$100k`) contractors while strictly quarantining ambiguous multi-EIN name collisions (`AMBIGUOUS_MULTI_EIN`).
+   - **State Corporate Registry Fence:** Local state Secretary of State extracts (`PA`, `NY`, `CO`, `CT`, `OR`, `TX`, `FL`) under `data/parquet/state_registries/` are **strictly excluded** from this public Hugging Face dataset via hard fence in `export_hf.py`.
 
 ---
 
 ## Licensing, Attribution & Responsible Use
 
 ### Source Attribution
-- **U.S. Federal Public Domain (`CC0-1.0` compatible):** Direct federal bulk disclosures from [ForeignAssistance.gov](https://foreignassistance.gov/data), [USAspending.gov](https://www.usaspending.gov/download_center/award_data_archive), [Federal Audit Clearinghouse (`FAC.gov`)](https://www.fac.gov/data/download/) (Census Historic `1998–2015` & GSA `2016–2026`), [IRS Form 990 TEOS XML](https://www.irs.gov/charities-non-profits/form-990-series-downloads) (`2024–2026`), [IRS EO Business Master File (`EO BMF`)](https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf), and [api.doge.gov](https://api.doge.gov).
+- **U.S. Federal Public Domain (`CC0-1.0` compatible):** Direct federal bulk disclosures from [ForeignAssistance.gov](https://foreignassistance.gov/data), [USAspending.gov](https://www.usaspending.gov/download_center/award_data_archive), [Federal Audit Clearinghouse (`FAC.gov`)](https://www.fac.gov/data/download/) (Census Historic `1998–2015` & GSA `2016–2026`), [IRS Form 990 TEOS XML](https://www.irs.gov/charities-non-profits/form-990-series-downloads) (`2024–2026`), [IRS EO Business Master File (`EO BMF`)](https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf), [api.doge.gov](https://api.doge.gov), and CC0-1.0 `SAM.gov` Public V2 / `AuthoritativeEin` Parquet extracts from [`piercewetter3/irs-990-parsed`](https://huggingface.co/datasets/piercewetter3/irs-990-parsed).
 - **Third-Party Archival / Research Compilations (Explicit Attribution Required):**
   - **Urban Institute National Center for Charitable Statistics (`NCCS`) Merged Core Files (`1987–2008`):** Historical pre-e-file Form 990 core financial tables compiled by the Urban Institute NCCS (`ODC-By` / attribution norm).
   - **Nonprofit Open Data Collective (`NODC`) `efile_v3_1` (`2009–2023`):** Harmonized Form 990 e-file XML/Parquet extracts compiled by the Nonprofit Open Data Collective (`CC-BY` / attribution norm).

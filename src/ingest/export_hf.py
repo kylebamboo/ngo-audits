@@ -231,8 +231,8 @@ def export_hf_usaid_dataset(
                 row_cnt = int(conn.execute(f"SELECT COUNT(*) FROM read_parquet('{esc}')").fetchone()[0])
                 _record(cfg, dst, row_cnt, "verbatim_normalized")
 
-        # 6b. Public DOL EFAST2 Form 5500 & SEC EDGAR Beltway For-Profit Prime Pack tables (v1.3b)
-        for sub_folder, prefix in (("dol_form5500", "dol"), ("sec_edgar", "sec")):
+        # 6b. Public DOL EFAST2 Form 5500, SEC EDGAR, and CC0 SAM.gov Public V2 / AuthoritativeEin bridges (v1.3b–v1.5)
+        for sub_folder, prefix in (("dol_form5500", "dol"), ("sec_edgar", "sec"), ("sam_public_v2", "sam")):
             sdir = src_root / sub_folder
             if sdir.exists():
                 for pf in sorted(sdir.glob("*.parquet")):
@@ -267,12 +267,25 @@ def export_hf_usaid_dataset(
                 row_cnt = int(conn.execute(f"SELECT COUNT(*) FROM read_parquet('{esc}')").fetchone()[0])
                 _record(cfg, dst, row_cnt, "verbatim_detector_leads")
 
-    # Hard 5 U.S.C. § 13107(c) fence assertion: refuse export if any Stage 1C / POI / PTR token leaked.
-    forbidden_tokens = ("stage1c", "poi_", "d06_", "d07_", "house_ptr", "senate_efd", "fec_fa_family", "opm_plum")
+    # Hard statutory (5 U.S.C. § 13107(c)) & non-CC0 state-registry license fence assertion:
+    # refuse export if any Stage 1C / POI / PTR or local-only state_registries token leaked.
+    forbidden_tokens = (
+        "stage1c",
+        "poi_",
+        "d06_",
+        "d07_",
+        "house_ptr",
+        "senate_efd",
+        "fec_fa_family",
+        "opm_plum",
+        "state_registries",
+        "state_entities",
+        "state_entity_officers",
+    )
     for entry in exported:
         p_low = str(entry["path"]).lower()
         if any(tok in p_low for tok in forbidden_tokens):
-            raise RuntimeError(f"Statutory fence violation: forbidden Stage 1C file in public HF export: {entry['path']}")
+            raise RuntimeError(f"Statutory/license fence violation: forbidden local-only file in public HF export: {entry['path']}")
 
     manifest = {
         "dataset": "usaid-full-history",

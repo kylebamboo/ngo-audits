@@ -253,6 +253,14 @@ def profile_entity(
     dom_hydrated = (domestic_dir / "irs990_schedules_part7.parquet").exists()
     needs_hydration = (not core_stats["tier2_hydrated"]) and (not dom_hydrated) and (tax_archetype != "CHURCH_OR_GROUP_EXEMPT")
 
+    # v1.5: Attach CC0 SAM.gov Public V2 street/CAGE & fenced local state_registries context if available
+    registry_trace: dict[str, Any] = _lookup_sam_and_state_traceability(
+        parquet_root=parquet_root,
+        ein=clean_ein,
+        uei=None,
+        org_name=bmf_info.get("org_name"),
+    )
+
     return {
         "ein": clean_ein,
         "org_name": bmf_info.get("org_name") or clean_ein,
@@ -269,12 +277,130 @@ def profile_entity(
             "total_findings_2016_plus": fac_findings_total,
             "by_cfda_prefix": fac_by_prefix,
         },
+        "registry_traceability": registry_trace,
         "mounted_core_workpapers": mounted_core,
         "mounted_domain_packs": mounted_packs,
         "unmounted_domain_packs": unmounted_packs,
         "slot_bindings": slot_bindings,
         "needs_schedule_hydration": needs_hydration,
     }
+
+
+def _lookup_sam_and_state_traceability(
+    *,
+    parquet_root: Path,
+    ein: str | None,
+    uei: str | None,
+    org_name: str | None,
+) -> dict[str, Any]:
+    """Zero-token lookup into CC0 `sam_public_v2/` and fenced local `state_registries/`."""
+    sam_p = parquet_root / "sam_public_v2" / "sam_crosswalk_entities.parquet"
+    cl_p = parquet_root / "sam_public_v2" / "sam_shared_address_clusters.parquet"
+    st_ent_p = parquet_root / "state_registries" / "state_entities.parquet"
+    st_off_p = parquet_root / "state_registries" / "state_entity_officers.parquet"
+
+    out: dict[str, Any] = {
+        "sam_public_v2": None,
+        "sam_shared_address_cluster": None,
+        "state_registry_matches": [],
+    }
+    if not (sam_p.exists() or st_ent_p.exists()):
+        return out
+
+    with memory_duckdb() as conn:
+        if sam_p.exists() and (uei or ein):
+            srow = conn.execute(
+                f"""
+                SELECT uei, cage, legal_name, phy_line1, phy_city, phy_state, phy_zip5, phy_country, phy_addr_norm, business_types, primary_naics
+                FROM read_parquet('{_esc(sam_p)}')
+                WHERE (? IS NOT NULL AND uei = ?)
+                   OR (? IS NOT NULL AND crosswalk_ein = ?)
+                LIMIT 1
+                """,
+                [uei, uei, ein, ein],
+            ).fetchone()
+            if srow:
+                out["sam_public_v2"] = {
+                    "uei": srow[0],
+                    "cage": srow[1],
+                    "legal_name": srow[2],
+                    "phy_line1": srow[3],
+                    "phy_city": srow[4],
+                    "phy_state": srow[5],
+                    "phy_zip5": srow[6],
+                    "phy_country": srow[7],
+                    "phy_addr_norm": srow[8],
+                    "business_types": srow[9],
+                    "primary_naics": srow[10],
+                }
+                if srow[8] and cl_p.exists():
+                    crow = conn.execute(
+                        f"""
+                        SELECT distinct_uei_count, distinct_legal_name_count, cluster_total_oblig_usd, entity_classes, LEFT(member_ueis_and_names, 240)
+                        FROM read_parquet('{_esc(cl_p)}')
+                        WHERE phy_addr_norm = ?
+                        LIMIT 1
+                        """,
+                        [srow[8]],
+                    ).fetchone()
+                    if crow:
+                        out["sam_shared_address_cluster"] = {
+                            "phy_addr_norm": srow[8],
+                            "distinct_uei_count": int(crow[0]),
+                            "distinct_legal_name_count": int(crow[1]),
+                            "cluster_total_oblig_usd": float(crow[2] or 0.0),
+                            "entity_classes": crow[3],
+                            "members_preview": crow[4],
+                        }
+
+        if st_ent_p.exists() and (ein or org_name):
+            norm_nm = re.sub(
+                r"\s+",
+                " ",
+                re.sub(
+                    r"\b(INC|INCORPORATED|LLC|L L C|CORP|CORPORATION|LTD|LIMITED|CO|COMPANY|LP|LLP|PLLC|PC|PA|THE)\b",
+                    "",
+                    re.sub(r"[^A-Z0-9 ]", " ", (org_name or "").upper()),
+                ),
+            ).strip()
+            st_rows = conn.execute(
+                f"""
+                SELECT state, entity_id, entity_name, status, entity_type, formed_date, fei_ein, phy_addr_norm, registered_agent_name
+                FROM read_parquet('{_esc(st_ent_p)}')
+                WHERE (? IS NOT NULL AND fei_ein = ?)
+                   OR (? <> '' AND entity_name_norm = ?)
+                LIMIT 5
+                """,
+                [ein, ein, norm_nm, norm_nm],
+            ).fetchall()
+            for r in st_rows:
+                officers: list[dict[str, Any]] = []
+                if st_off_p.exists():
+                    orows = conn.execute(
+                        f"""
+                        SELECT role, person_or_agent_name, addr_norm
+                        FROM read_parquet('{_esc(st_off_p)}')
+                        WHERE state = ? AND entity_id = ?
+                        LIMIT 10
+                        """,
+                        [r[0], r[1]],
+                    ).fetchall()
+                    officers = [{"role": o[0], "name": o[1], "addr_norm": o[2]} for o in orows]
+                out["state_registry_matches"].append(
+                    {
+                        "state": r[0],
+                        "entity_id": r[1],
+                        "entity_name": r[2],
+                        "status": r[3],
+                        "entity_type": r[4],
+                        "formed_date": r[5],
+                        "fei_ein": r[6],
+                        "phy_addr_norm": r[7],
+                        "registered_agent_name": r[8],
+                        "officers": officers,
+                    }
+                )
+    return out
 
 
 def profile_forprofit_prime(
@@ -409,6 +535,12 @@ def profile_forprofit_prime(
         if is_public
         else ("PRIVATE_ERISA_ESOP_FILER" if dol_info.get("has_esop_plan") else "PRIVATE_COMMERCIAL_PRIME")
     )
+    registry_trace = _lookup_sam_and_state_traceability(
+        parquet_root=parquet_root,
+        ein=sec_info.get("ein") or cw_info.get("ein") or dol_info.get("spons_dfe_ein"),
+        uei=cw_info.get("uei"),
+        org_name=sec_info.get("entity_name") or cw_info.get("canonical_name_norm") or dol_info.get("sponsor_name_norm"),
+    )
     return {
         "identifier": raw_id,
         "entity_class": "FOR_PROFIT",
@@ -420,6 +552,7 @@ def profile_forprofit_prime(
         "crosswalk": cw_info,
         "sec_edgar_summary": sec_info,
         "dol_erisa_summary": dol_info,
+        "registry_traceability": registry_trace,
         "mounted_core_workpapers": [
             "core/wp_01_entity_cluster_scope.yaml",
             "core/wp_02_governance_and_loe.yaml",

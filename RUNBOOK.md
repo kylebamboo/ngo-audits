@@ -215,6 +215,22 @@ To map multi-hop revolving-door, board-interlock, and kinship bridges (`Legislat
    - `poi_edges.parquet` — Directed kinship, career, board, committee, PLUM appointee, and Form 990 Part VII edges with provenance URLs and compensation amounts.
    - `poi_revolving_door_paths.parquet` — Precomputed 1-hop (`CONGRESS_TO_USAID_NGO`, `PLUM_AGENCY_TO_USAID_NGO`) and 2-hop (`KINSHIP_TO_USAID_NGO`, `KINSHIP_TO_FA_AGENCY`) multi-ledger paths.
 
+### E. State EIN, Corporate Registry & SAM.gov Public V2 Traceability (`v1.5`)
+
+To trace private contractors (`Part VII-B`), `Schedule L` counterparties, and `FOR_PROFIT` primes to physical street addresses, `CAGE` codes, federal `EIN`s, and Secretary of State corporate officers **without ever touching Cloudflare-403 (`sunbiz.org`) or HTTP-999 (`file.dos.pa.gov`) interactive search portals**, run the two-pronged zero-CAPTCHA traceability layer:
+
+```bash
+# 1. CC0 SAM.gov Public V2 + AuthoritativeEin bridge (streamed via DuckDB httpfs; CC0-safe)
+.venv/bin/python -m ingest.sam_public_v2
+
+# 2. Fenced local 7-state corporate registry traceability (PA, NY, CO, CT, OR, TX Socrata + FL SFTP 1,440-byte parser)
+.venv/bin/python -m ingest.state_registries
+```
+
+**Licensing & Anti-Bot Boundaries (`v1.5`):**
+- **CC0 Federal/Address Bridge (`data/parquet/sam_public_v2/`):** Stream-filters `piercewetter3/irs-990-parsed` (`CC0-1.0`) `sam_entities.parquet` and `AuthoritativeEin.parquet` to attach exact physical street addresses + `CAGE` codes across federal `UEI`s, detect co-located vendor webs (`sam_shared_address_clusters.parquet`), and resolve unambiguous `EIN`s for `Part VII-B` contractors and `UNCLASSIFIED` crosswalk rows (quarantining multi-EIN collisions as `AMBIGUOUS_MULTI_EIN`). Explicitly skips the non-U.S. `Sophymarine/openregistry-snapshots` decoy.
+- **Fenced Local State Registries (`data/parquet/state_registries/`):** Strictly excluded from public Hugging Face exports (`export_hf.py` hard fence) because several state portals omit explicit redistribution licenses (`NY`, `CT`, `OR`, `TX`, `FL`). Uses only keyless Socrata (`SODA`) endpoints (`$limit=50000&$offset=N&$order=:id` or targeted SoQL `$where`) and Florida's official public SFTP (`sftp.floridados.gov`, 1,440-byte fixed-width `FEI/EIN` + 6 officers via `bsdtar` Deflate64; logs `UNSCREENED_ARTIFACT_GAP` when FL DOS VShell reports `No Virtual Roots`).
+
 ---
 
 ## 5. Three-Tier Namespaced "Code-as-Memory" Governance
