@@ -9,6 +9,8 @@ from typing import Any
 
 from common.config import ARTIFACTS_DIR, PARQUET_DIR
 from common.parquet_io import memory_duckdb
+from detectors.d06_kinship_appropriations_cycle import _name_tokens
+from ingest.poi_enrichment import classify_political_ties, fetch_sec_edgar_corporate_ties
 
 
 def _esc(p: Path) -> str:
@@ -659,4 +661,444 @@ def get_poi_ego_graph(
         "center_id": center_id,
         "label": center_label,
         "wikipedia_url": center_wiki,
+    }
+
+
+def get_poi_family_network(
+    node_id: str,
+    *,
+    max_family: int = 7,
+    enrich_sec: bool = False,
+    parquet_root: Path = PARQUET_DIR,
+) -> dict[str, Any]:
+    """Expand a person + up to `max_family` (default 7) relatives' OWN graphs, deduplicated, with political, NGO & corp ties."""
+    nodes_p = parquet_root / "stage1c" / "poi_nodes.parquet"
+    edges_p = parquet_root / "stage1c" / "poi_edges.parquet"
+    if not (nodes_p.exists() and edges_p.exists()):
+        return {
+            "elements": [],
+            "center_id": node_id,
+            "label": node_id,
+            "unique_people_count": 0,
+            "family_members_expanded": 0,
+            "people_profiles": [],
+            "shared_bridge_nodes": [],
+        }
+
+    kin_rels = ("SPOUSE", "CHILD", "FATHER", "MOTHER", "SIBLING", "RELATIVE")
+    kin_sql = ",".join(f"'{r}'" for r in kin_rels)
+    max_fam = max(1, min(int(max_family), 7))
+
+    with memory_duckdb() as conn:
+        target_row = conn.execute(
+            f"""
+            SELECT node_id, name_raw, wikipedia_url, node_type
+            FROM read_parquet('{_esc(nodes_p)}')
+            WHERE node_id = ?
+               OR upper(COALESCE(wikidata_qid, '')) = upper(?)
+               OR upper(name_norm) LIKE ?
+            ORDER BY CASE WHEN node_id = ? THEN 0 WHEN upper(COALESCE(wikidata_qid,'')) = upper(?) THEN 1 ELSE 2 END,
+                     CASE WHEN node_type = 'PERSON' THEN 0 ELSE 1 END
+            LIMIT 1
+            """,
+            [node_id, node_id, f"%{node_id.upper()}%", node_id, node_id],
+        ).fetchone()
+        if not target_row:
+            return {
+                "elements": [],
+                "center_id": node_id,
+                "label": node_id,
+                "unique_people_count": 0,
+                "family_members_expanded": 0,
+                "people_profiles": [],
+                "shared_bridge_nodes": [],
+            }
+        root_id, root_label, root_wiki, _root_type = target_row
+
+        # 1. Discover up to `max_family` (<= 7) distinct family members (Hop-1 direct, then Hop-2 extended if < max_family)
+        rel_to_root: dict[str, str] = {root_id: "ROOT"}
+        fam_order: list[str] = []
+
+        def _fetch_kin_neighbors(seeds: list[str]) -> list[tuple[str, str, str]]:
+            if not seeds:
+                return []
+            ph = ",".join(["?"] * len(seeds))
+            return conn.execute(
+                f"""
+                SELECT e.src_id, e.dst_id, e.relation_type
+                FROM read_parquet('{_esc(edges_p)}') e
+                JOIN read_parquet('{_esc(nodes_p)}') n_src ON e.src_id = n_src.node_id
+                JOIN read_parquet('{_esc(nodes_p)}') n_dst ON e.dst_id = n_dst.node_id
+                WHERE (e.src_id IN ({ph}) OR e.dst_id IN ({ph}))
+                  AND e.relation_type IN ({kin_sql})
+                  AND n_src.node_type = 'PERSON'
+                  AND n_dst.node_type = 'PERSON'
+                ORDER BY CASE e.relation_type
+                    WHEN 'SPOUSE' THEN 0 WHEN 'CHILD' THEN 1 WHEN 'SIBLING' THEN 2
+                    WHEN 'FATHER' THEN 3 WHEN 'MOTHER' THEN 4 ELSE 5 END,
+                    e.src_id, e.dst_id
+                """,
+                seeds + seeds,
+            ).fetchall()
+
+        # Hop-1 direct relatives
+        for src, dst, rtype in _fetch_kin_neighbors([root_id]):
+            other = dst if src == root_id else src
+            if other not in rel_to_root and len(fam_order) < max_fam:
+                rel_to_root[other] = rtype
+                fam_order.append(other)
+
+        # Hop-2 extended family if fewer than max_fam direct relatives
+        if len(fam_order) < max_fam and fam_order:
+            hop1_copy = list(fam_order)
+            for src, dst, rtype in _fetch_kin_neighbors(hop1_copy):
+                for cand, anchor in ((dst, src), (src, dst)):
+                    if anchor in rel_to_root and cand not in rel_to_root and len(fam_order) < max_fam:
+                        rel_to_root[cand] = f"{rel_to_root[anchor]}->{rtype}"
+                        fam_order.append(cand)
+
+        cluster_people = [root_id] + fam_order
+
+        # 2. Expand EACH family member's OWN graph from poi_edges.parquet (deduplicated)
+        ph_p = ",".join(["?"] * len(cluster_people))
+        raw_edges = conn.execute(
+            f"""
+            SELECT src_id, dst_id, relation_type, source_ledger, start_year, end_year, compensation_usd, provenance_url
+            FROM read_parquet('{_esc(edges_p)}')
+            WHERE src_id IN ({ph_p}) OR dst_id IN ({ph_p})
+            ORDER BY compensation_usd DESC NULLS LAST, relation_type ASC, src_id ASC, dst_id ASC
+            LIMIT 450
+            """,
+            cluster_people + cluster_people,
+        ).fetchall()
+
+        all_node_ids = set(cluster_people) | {r[0] for r in raw_edges} | {r[1] for r in raw_edges}
+        ph_n = ",".join(["?"] * len(all_node_ids))
+        node_cols = [
+            "node_id", "node_type", "name_raw", "name_norm", "wikidata_qid",
+            "birth_year", "wikipedia_url", "seed_sources_csv", "usaid_exposure_const_2026", "metadata_json",
+        ]
+        # Safely read optional death_year if present in schema
+        p_cols = {r[0] for r in conn.execute(f"DESCRIBE SELECT * FROM read_parquet('{_esc(nodes_p)}')").fetchall()}
+        death_sel = "death_year" if "death_year" in p_cols else "CAST(NULL AS BIGINT) AS death_year"
+        nrows = conn.execute(
+            f"""
+            SELECT node_id, node_type, name_raw, name_norm, wikidata_qid,
+                   birth_year, wikipedia_url, seed_sources_csv, usaid_exposure_const_2026, metadata_json, {death_sel}
+            FROM read_parquet('{_esc(nodes_p)}')
+            WHERE node_id IN ({ph_n})
+            """,
+            list(all_node_ids),
+        ).fetchall()
+        node_map: dict[str, dict[str, Any]] = {}
+        for r in nrows:
+            d = dict(zip(node_cols + ["death_year"], r, strict=True))
+            node_map[d["node_id"]] = d
+
+        # 3. Cross-Dataset NGO Association: scan ALL shared local *_cohort & irs990 Part VII datasets!
+        cohort_p7_globs: list[tuple[str, Path]] = []
+        if list((parquet_root / "irs990").glob("year=*/irs990_schedules_part7.parquet")):
+            cohort_p7_globs.append(("USAID_990_LAKE", parquet_root / "irs990" / "year=*" / "irs990_schedules_part7.parquet"))
+        for cdir in sorted(parquet_root.glob("*_cohort")):
+            p7f = cdir / "irs990_schedules_part7.parquet"
+            if p7f.exists():
+                cohort_p7_globs.append((cdir.name.upper(), p7f))
+
+        bmf_p = parquet_root / "irs_eo_bmf.parquet"
+        bmf_join = (
+            f"LEFT JOIN read_parquet('{_esc(bmf_p)}') b ON p.ein = b.ein"
+            if bmf_p.exists()
+            else ""
+        )
+        bmf_name = "COALESCE(b.org_name, p.ein)" if bmf_p.exists() else "p.ein"
+
+        extra_ngo_edges: list[tuple[str, str, str, str, int | None, int | None, float, str, str]] = []
+        for pid in cluster_people:
+            pnd = node_map.get(pid)
+            if not pnd:
+                continue
+            byr = pnd.get("birth_year")
+            dyr = pnd.get("death_year")
+            if byr is not None and byr < 1925:
+                continue
+            pf, pm, pl = _name_tokens(str(pnd.get("name_norm") or pnd.get("name_raw") or ""))
+            if not (pf and pl):
+                continue
+            exact_full = f"{pf} {pl}"
+            for ds_tag, p7_glob in cohort_p7_globs:
+                matches = conn.execute(
+                    f"""
+                    SELECT p.ein, MAX({bmf_name}) AS org_name, MAX(p.person_name_norm) AS pname,
+                           MAX(p.title) AS title, MIN(p.tax_year) AS syr, MAX(p.tax_year) AS eyr,
+                           MAX(COALESCE(p.reportable_comp_org, 0.0) + COALESCE(p.reportable_comp_related, 0.0)) AS comp
+                    FROM read_parquet('{_esc(p7_glob)}', union_by_name=true) p
+                    {bmf_join}
+                    WHERE upper(COALESCE(p.person_name_norm, '')) = ?
+                       OR upper(COALESCE(p.person_name_norm, '')) LIKE ?
+                    GROUP BY p.ein
+                    LIMIT 12
+                    """,
+                    [exact_full, f"{pf} % {pl}"],
+                ).fetchall()
+                for ein, oname, pname, _title, syr, eyr, comp in matches:
+                    mf, mm, ml = _name_tokens(str(pname or ""))
+                    if mf != pf or ml != pl:
+                        continue
+                    if pm and mm and pm != mm:
+                        continue
+                    if dyr is not None and syr is not None and int(dyr) < int(syr):
+                        continue
+                    # Only add cross-cohort NGO edge if middle initial matches OR exact domestic cohort match
+                    if not ((pm and mm and pm == mm) or ds_tag != "USAID_990_LAKE"):
+                        continue
+                    org_nid = f"EIN:{ein}"
+                    if org_nid not in node_map:
+                        node_map[org_nid] = {
+                            "node_id": org_nid,
+                            "node_type": "ORG",
+                            "name_raw": str(oname or ein),
+                            "name_norm": str(oname or ein).upper(),
+                            "wikidata_qid": None,
+                            "birth_year": None,
+                            "death_year": None,
+                            "wikipedia_url": "",
+                            "seed_sources_csv": ds_tag,
+                            "usaid_exposure_const_2026": 0.0,
+                            "metadata_json": json.dumps({"dataset_source": ds_tag, "ein": str(ein)}),
+                        }
+                    role_lbl = "IRS990_PART7:PAID_COMPENSATION" if float(comp or 0.0) > 0 else "IRS990_PART7:BOARD_TRUSTEE_UNPAID"
+                    extra_ngo_edges.append(
+                        (pid, org_nid, role_lbl, ds_tag, int(syr) if syr else None, int(eyr) if eyr else None, float(comp or 0.0), "", str(oname or ein))
+                    )
+
+    # 4. Assemble deduplicated nodes, edges, political-tie classification, NGO ties & optional SEC EDGAR corporate ties
+    dedup_edges: dict[tuple[str, str, str], dict[str, Any]] = {}
+    person_parties: dict[str, list[str]] = {pid: [] for pid in cluster_people}
+    person_positions: dict[str, list[str]] = {pid: [] for pid in cluster_people}
+    person_has_plum: dict[str, bool] = {pid: False for pid in cluster_people}
+    person_ngo_ties: dict[str, list[dict[str, Any]]] = {pid: [] for pid in cluster_people}
+    person_corp_ties: dict[str, list[dict[str, Any]]] = {pid: [] for pid in cluster_people}
+    node_touched_by_people: dict[str, set[str]] = {}
+
+    def _register_edge(
+        src: str,
+        dst: str,
+        rel: str,
+        src_led: str,
+        syr: int | None,
+        eyr: int | None,
+        comp: float,
+        purl: str,
+    ) -> None:
+        key = (src, dst, rel)
+        if key in dedup_edges:
+            return
+        lbl = f"{rel}" + (f" (${comp/1e3:.0f}k)" if comp and comp > 0 else "")
+        dedup_edges[key] = {
+            "data": {
+                "id": f"{src}->{dst}:{rel}",
+                "source": src,
+                "target": dst,
+                "label": lbl,
+                "relation_type": rel,
+                "source_ledger": src_led,
+                "years": [syr, eyr],
+                "compensation_usd": comp,
+                "provenance_url": purl,
+            }
+        }
+        if src in person_parties:
+            node_touched_by_people.setdefault(dst, set()).add(src)
+        if dst in person_parties:
+            node_touched_by_people.setdefault(src, set()).add(dst)
+
+    for src, dst, rel, src_led, syr, eyr, comp, purl in raw_edges:
+        # Keep only edges directly incident to our deduped <=8-person family cluster
+        if src not in person_parties and dst not in person_parties:
+            continue
+        _register_edge(src, dst, rel, src_led, syr, eyr, float(comp or 0.0), str(purl or ""))
+        if src in person_parties:
+            dst_nd = node_map.get(dst) or {}
+            dtype = dst_nd.get("node_type")
+            dname = str(dst_nd.get("name_raw") or dst)
+            if rel == "POLITICAL_PARTY" or dtype == "POLITICAL_PARTY":
+                person_parties[src].append(dname)
+            elif rel in ("POSITION_HELD", "OVERSIGHT_MEMBER_OF") or dtype in ("POSITION", "COMMITTEE"):
+                person_positions[src].append(dname)
+            elif rel == "OPM_PLUM_APPOINTEE" or dtype == "AGENCY":
+                person_has_plum[src] = True
+                person_positions[src].append(f"OPM_PLUM_APPOINTEE {dname}")
+            elif rel.startswith("IRS990_PART7:") or dst.startswith("EIN:") or float(dst_nd.get("usaid_exposure_const_2026") or 0.0) > 0:
+                person_ngo_ties[src].append(
+                    {
+                        "org_id": dst,
+                        "org_name": dname,
+                        "relation": rel,
+                        "source": src_led,
+                        "compensation_usd": float(comp or 0.0),
+                        "usaid_exposure_usd": float(dst_nd.get("usaid_exposure_const_2026") or 0.0),
+                    }
+                )
+            elif rel in ("EMPLOYER", "MEMBER_OF") and dtype == "ORG":
+                person_corp_ties[src].append(
+                    {
+                        "company_name": dname,
+                        "relation": rel,
+                        "source": src_led,
+                        "filing_url": str(purl or ""),
+                    }
+                )
+
+    for pid, org_nid, rel, ds_tag, syr, eyr, comp, purl, oname in extra_ngo_edges:
+        _register_edge(pid, org_nid, rel, ds_tag, syr, eyr, comp, purl)
+        if not any(x["org_id"] == org_nid for x in person_ngo_ties[pid]):
+            person_ngo_ties[pid].append(
+                {
+                    "org_id": org_nid,
+                    "org_name": oname,
+                    "relation": rel,
+                    "source": ds_tag,
+                    "compensation_usd": comp,
+                    "usaid_exposure_usd": 0.0,
+                }
+            )
+
+    # Optional live SEC EDGAR corporate tie enrichment for unique family cluster members
+    if enrich_sec:
+        for pid in cluster_people:
+            pnd = node_map.get(pid)
+            if not pnd:
+                continue
+            pname = str(pnd.get("name_raw") or "")
+            for hit in fetch_sec_edgar_corporate_ties(pname, max_hits=3):
+                cname = hit["company_name"]
+                ckey = "CORP:" + re.sub(r"[^A-Z0-9]+", "_", cname.upper()).strip("_")[:48]
+                if ckey not in node_map:
+                    node_map[ckey] = {
+                        "node_id": ckey,
+                        "node_type": "COMPANY",
+                        "name_raw": cname,
+                        "name_norm": cname.upper(),
+                        "wikidata_qid": None,
+                        "birth_year": None,
+                        "death_year": None,
+                        "wikipedia_url": "",
+                        "seed_sources_csv": "SEC_EDGAR_EFTS",
+                        "usaid_exposure_const_2026": 0.0,
+                        "metadata_json": json.dumps(hit),
+                    }
+                _register_edge(
+                    pid,
+                    ckey,
+                    f"SEC_{hit['form_type'].replace(' ', '_') or 'FILING'}",
+                    "SEC_EDGAR_EFTS",
+                    int(hit["file_date"][:4]) if len(hit["file_date"]) >= 4 and hit["file_date"][:4].isdigit() else None,
+                    None,
+                    0.0,
+                    hit["filing_url"],
+                )
+                person_corp_ties[pid].append(hit)
+
+    # Classify political ties for every unique person in the family cluster
+    people_profiles: list[dict[str, Any]] = []
+    party_by_person: dict[str, str] = {}
+    for pid in cluster_people:
+        pnd = node_map.get(pid) or {"node_id": pid, "name_raw": pid, "seed_sources_csv": "", "metadata_json": "{}"}
+        try:
+            meta = json.loads(pnd.get("metadata_json") or "{}")
+        except Exception:
+            meta = {}
+        pol = classify_political_ties(
+            party_labels=person_parties[pid],
+            position_labels=person_positions[pid],
+            seed_sources_csv=str(pnd.get("seed_sources_csv") or ""),
+            congress_meta=meta.get("congress") if isinstance(meta, dict) else None,
+            has_plum_edge=person_has_plum[pid],
+        )
+        party_by_person[pid] = pol["party"]
+        people_profiles.append(
+            {
+                "node_id": pid,
+                "name": str(pnd.get("name_raw") or pid),
+                "relation_to_root": rel_to_root.get(pid, "RELATIVE"),
+                "birth_year": pnd.get("birth_year"),
+                "wikipedia_url": str(pnd.get("wikipedia_url") or ""),
+                "party": pol["party"],
+                "office_tiers": pol["office_tiers"],
+                "ngo_ties": person_ngo_ties[pid][:12],
+                "corporate_ties": person_corp_ties[pid][:10],
+            }
+        )
+
+    # Build deduplicated Cytoscape elements (color-coding people by party & highlighting multi-member bridge nodes!)
+    used_node_ids = set(cluster_people) | {e["data"]["source"] for e in dedup_edges.values()} | {e["data"]["target"] for e in dedup_edges.values()}
+    shared_bridge_nodes: list[dict[str, Any]] = []
+    cy_nodes: list[dict[str, Any]] = []
+
+    kind_map = {
+        "PERSON": "poi_person",
+        "ORG": "poi_org",
+        "COMPANY": "company",
+        "COMMITTEE": "agency",
+        "AGENCY": "agency",
+        "UNIVERSITY": "schedule_r_affiliate",
+        "POSITION": "subgrantee",
+        "POLITICAL_PARTY": "officer",
+    }
+
+    for nid in sorted(used_node_ids):
+        nd = node_map.get(nid)
+        if not nd:
+            continue
+        ntype = str(nd.get("node_type") or "ORG")
+        if nid == root_id:
+            kind = "target_entity"
+        elif nid in party_by_person:
+            p_aff = party_by_person[nid]
+            kind = (
+                "party_republican" if p_aff == "REPUBLICAN"
+                else "party_democrat" if p_aff == "DEMOCRAT"
+                else "party_independent" if p_aff == "INDEPENDENT"
+                else "poi_person"
+            )
+        else:
+            kind = kind_map.get(ntype, "poi_org")
+
+        touched = sorted(node_touched_by_people.get(nid, set()))
+        if nid not in party_by_person and len(touched) >= 2:
+            shared_bridge_nodes.append(
+                {
+                    "node_id": nid,
+                    "node_type": ntype,
+                    "name": str(nd.get("name_raw") or nid),
+                    "shared_by_people": [str((node_map.get(p) or {}).get("name_raw") or p) for p in touched],
+                }
+            )
+        cy_nodes.append(
+            {
+                "data": {
+                    "id": nid,
+                    "label": str(nd.get("name_raw") or nid)[:34],
+                    "kind": kind,
+                    "node_type": ntype,
+                    "party": party_by_person.get(nid),
+                    "relation_to_root": rel_to_root.get(nid),
+                    "shared_by_count": len(touched),
+                    "wikidata_qid": nd.get("wikidata_qid"),
+                    "wikipedia_url": nd.get("wikipedia_url"),
+                    "usaid_exposure_const_2026": float(nd.get("usaid_exposure_const_2026") or 0.0),
+                }
+            }
+        )
+
+    return {
+        "center_id": root_id,
+        "label": root_label,
+        "wikipedia_url": root_wiki,
+        "max_family": max_fam,
+        "unique_people_count": len(cluster_people),
+        "family_members_expanded": len(fam_order),
+        "shared_bridge_nodes": shared_bridge_nodes,
+        "people_profiles": people_profiles,
+        "elements": cy_nodes + list(dedup_edges.values()),
     }

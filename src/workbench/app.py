@@ -17,6 +17,7 @@ from workbench.queries import (
     get_macro_overview,
     get_ngo_capture_curve,
     get_poi_ego_graph,
+    get_poi_family_network,
     get_poi_paths,
     get_poi_summary,
     search_entities,
@@ -121,6 +122,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     nid = (qs.get("id") or [""])[0]
                     hops = self._parse_int_param(qs, "hops", 2, 1, 2)
                     self._send_json(get_poi_ego_graph(nid, hops=hops))
+                    return
+                if path == "/api/poi/family-network":
+                    nid = (qs.get("id") or [""])[0]
+                    max_fam = self._parse_int_param(qs, "max_family", 7, 1, 7)
+                    enrich_sec = (qs.get("enrich_sec") or ["0"])[0].lower() in ("1", "true", "yes")
+                    self._send_json(get_poi_family_network(nid, max_family=max_fam, enrich_sec=enrich_sec))
                     return
             self._send_json({"error": "not_found", "path": path}, status=HTTPStatus.NOT_FOUND)
         except ValueError as exc:

@@ -51,12 +51,17 @@
       <div class="pane-hdr">
         <span>1. MULTI-HOP ENTITY &amp; WIKIPEDIA POI GRAPH (Cytoscape)</span>
         <div class="tabs">
-          <input id="poi-q" placeholder="POI name / QID (e.g. Tim Kaine)" style="width:175px;padding:3px 7px;" />
-          <button class="sec" onclick="doPoiSearch()">POI Graph</button>
+          <input id="poi-q" placeholder="POI name / QID (e.g. Tim Kaine)" style="width:155px;padding:3px 7px;" />
+          <button class="sec" onclick="doPoiSearch()">POI</button>
+          <button class="sec" onclick="doPoiFamilySearch()" title="Graph root + up to 7 family members' own graphs, deduped with political/NGO/company ties">Family (7)</button>
+          <label style="display:flex;align-items:center;gap:3px;font-size:11px;color:var(--muted);"><input id="sec-enrich" type="checkbox" style="margin:0;" />SEC</label>
           <span id="graph-title" style="color:var(--accent)">EIN 521943638</span>
         </div>
       </div>
-      <div class="pane-body" style="padding:0;"><div id="cy"></div></div>
+      <div class="pane-body" style="padding:0;display:flex;flex-direction:column;">
+        <div id="cy" style="flex:1;min-height:200px;"></div>
+        <div id="family-roster" style="display:none;max-height:145px;overflow:auto;border-top:1px solid var(--border);padding:6px 8px;background:#0d1117;font-size:11px;"></div>
+      </div>
     </div>
 
     <!-- Pane 2: Macro Cross-Ledger Divergence & 20-Year Capture Curve -->
@@ -157,6 +162,7 @@ async function loadGraph(ident) {
 }
 
 async function loadPoiGraph(nodeId) {
+  document.getElementById('family-roster').style.display = 'none';
   const data = await (await fetch('/api/poi/graph?id=' + encodeURIComponent(nodeId) + '&hops=2')).json();
   const titleEl = document.getElementById('graph-title');
   titleEl.textContent = `POI: ${data.label || nodeId}`;
@@ -174,6 +180,60 @@ async function loadPoiGraph(nodeId) {
   renderCytoscape(data.elements || []);
 }
 
+async function loadPoiFamilyNetwork(nodeId) {
+  const sec = document.getElementById('sec-enrich').checked ? '1' : '0';
+  const data = await (await fetch('/api/poi/family-network?id=' + encodeURIComponent(nodeId) + '&max_family=7&enrich_sec=' + sec)).json();
+  const titleEl = document.getElementById('graph-title');
+  titleEl.textContent = `Family (${data.unique_people_count || 0}): ${data.label || nodeId}`;
+  const wikiUrl = typeof data.wikipedia_url === 'string' ? data.wikipedia_url : '';
+  if (wikiUrl.startsWith('https://en.wikipedia.org/')) {
+    titleEl.appendChild(document.createTextNode(' '));
+    const a = document.createElement('a');
+    a.href = wikiUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.color = '#3fb950';
+    a.textContent = '[Wiki oldid]';
+    titleEl.appendChild(a);
+  }
+  renderCytoscape(data.elements || []);
+  const roster = document.getElementById('family-roster');
+  roster.replaceChildren();
+  const profs = data.people_profiles || [];
+  if (profs.length > 0) {
+    roster.style.display = 'block';
+    const tbl = document.createElement('table');
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    for (const h of ['Person (Rel)', 'Party / Offices', 'NGO Ties', 'Companies / Orgs']) {
+      const th = document.createElement('th'); th.textContent = h; hr.appendChild(th);
+    }
+    thead.appendChild(hr); tbl.appendChild(thead);
+    const tb = document.createElement('tbody');
+    for (const p of profs) {
+      const tr = document.createElement('tr');
+      const td1 = document.createElement('td'); td1.textContent = `${p.name} (${p.relation_to_root})`;
+      const td2 = document.createElement('td');
+      const pb = document.createElement('span');
+      pb.className = p.party === 'REPUBLICAN' ? 'badge warn' : p.party === 'DEMOCRAT' ? 'badge' : 'badge ok';
+      pb.textContent = p.party || 'UNLISTED';
+      td2.appendChild(pb);
+      if ((p.office_tiers || []).length) {
+        td2.appendChild(document.createTextNode(' ' + p.office_tiers.join(', ')));
+      }
+      const td3 = document.createElement('td');
+      td3.textContent = (p.ngo_ties || []).slice(0, 3).map(n => n.org_name).join('; ') || '—';
+      const td4 = document.createElement('td');
+      td4.textContent = (p.corporate_ties || []).slice(0, 3).map(c => c.company_name).join('; ') || '—';
+      tr.append(td1, td2, td3, td4);
+      tb.appendChild(tr);
+    }
+    tbl.appendChild(tb); roster.appendChild(tbl);
+  } else {
+    roster.style.display = 'none';
+  }
+}
+
 async function doPoiSearch() {
   const q = document.getElementById('poi-q').value.trim();
   if (!q) return;
@@ -182,10 +242,19 @@ async function doPoiSearch() {
   await loadPoiGraph((first && first.node_id) || q);
 }
 
+async function doPoiFamilySearch() {
+  const q = document.getElementById('poi-q').value.trim();
+  if (!q) return;
+  const res = await (await fetch('/api/poi/search?q=' + encodeURIComponent(q))).json();
+  const first = (res.results || [])[0];
+  await loadPoiFamilyNetwork((first && first.node_id) || q);
+}
+
 function renderCytoscape(elements) {
   const colors = {
     agency:'#1f6feb', target_entity:'#f85149', schedule_r_affiliate:'#d29922',
-    subgrantee:'#3fb950', officer:'#a371f7', poi_person:'#bc8cff', poi_org:'#3fb950'
+    subgrantee:'#3fb950', officer:'#a371f7', poi_person:'#bc8cff', poi_org:'#3fb950',
+    party_republican:'#f85149', party_democrat:'#58a6ff', party_independent:'#a371f7', company:'#d29922'
   };
   if (cy) cy.destroy();
   cy = cytoscape({
