@@ -113,6 +113,44 @@ def test_crosswalk_quarantines_multi_ein_and_multi_uei_conflicts(tmp_path: Path)
         assert fuzzy == [("FUZZYUEI0001", "666666666", 0.95, False)]
 
 
+def test_crosswalk_strips_dummy_duns_csv_shifts_and_preserves_multi_ein_ueis(tmp_path: Path) -> None:
+    """Verify v1.7a crosswalk hardening:
+    - Dummy DUNS (000010001 / 000000001) never merge unrelated UEIs or trigger fake EIN_MULTI_UEI.
+    - CSV-shifted country ('INC.,CHEMONICS INTERNATIONAL INC') & 'NAN' never misclassify U.S. firms as foreign.
+    - UEI/DUNS garbage names never overwrite real Prime names (like WFP).
+    - NN2NGPDNCK23 / FOREIGN AWARDEES UNDISCLOSED quarantines as REDACTED_AGGREGATE_BUCKET.
+    """
+    prime_dir = tmp_path / "usaspending_prime" / "decade=2020s" / "fy=2024"
+    write_arrow_sorted_zstd_parquet(
+        pa.Table.from_pylist(
+            [
+                # Two unrelated primes sharing dummy DUNS 000010001
+                {"recipient_uei": "CHEM00000001", "recipient_duns": "000010001", "recipient_name_norm": "CHEMONICS INTERNATIONAL INC", "recipient_country_code": "USA", "recipient_state_code": "DC", "recipient_zip5": "20004"},
+                {"recipient_uei": "CHEM00000001", "recipient_duns": "119560824", "recipient_name_norm": "867714768", "recipient_country_code": "INC.,CHEMONICS INTERNATIONAL INC", "recipient_state_code": "DC", "recipient_zip5": "20004"},
+                {"recipient_uei": "WFP000000001", "recipient_duns": "000010001", "recipient_name_norm": "UNITED NATIONS WORLD FOOD PROGRAMME", "recipient_country_code": "USA", "recipient_state_code": None, "recipient_zip5": None},
+                {"recipient_uei": "WFP000000001", "recipient_duns": "071550813", "recipient_name_norm": "RC7USPUUVJK3", "recipient_country_code": "NAN", "recipient_state_code": None, "recipient_zip5": None},
+                {"recipient_uei": "USCO00000001", "recipient_duns": None, "recipient_name_norm": "ACME CONSULTING LLC", "recipient_country_code": "NAN", "recipient_state_code": "VA", "recipient_zip5": "22209"},
+                {"recipient_uei": "NN2NGPDNCK23", "recipient_duns": None, "recipient_name_norm": "FOREIGN AWARDEES UNDISCLOSED", "recipient_country_code": "USA", "recipient_state_code": None, "recipient_zip5": None},
+            ]
+        ),
+        prime_dir / "agency=072_contracts.parquet",
+        order_by="recipient_uei",
+    )
+    summary = build_entity_crosswalk(parquet_root=tmp_path, write_postgres=False)
+    assert summary.conflict_count == 0
+    with memory_duckdb() as conn:
+        rows = {
+            r[0]: (r[1], r[2])
+            for r in conn.execute(
+                f"SELECT uei, canonical_name_norm, entity_class FROM read_parquet('{tmp_path}/normalized/entity_crosswalk.parquet')"
+            ).fetchall()
+        }
+        assert rows["CHEM00000001"] == ("CHEMONICS INTERNATIONAL INC", "FOR_PROFIT")
+        assert rows["WFP000000001"] == ("UNITED NATIONS WORLD FOOD PROGRAMME", "FOREIGN_OR_MULTILATERAL")
+        assert rows["USCO00000001"] == ("ACME CONSULTING LLC", "FOR_PROFIT")
+        assert rows["NN2NGPDNCK23"][1] == "REDACTED_AGGREGATE_BUCKET"
+
+
 def test_award_rollups_no_double_counting_outlay_status_and_doge_bridge(tmp_path: Path) -> None:
     prime_dir = tmp_path / "usaspending_prime" / "decade=2020s" / "fy=2024"
     write_arrow_sorted_zstd_parquet(

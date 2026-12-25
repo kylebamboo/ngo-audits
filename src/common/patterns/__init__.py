@@ -1,0 +1,43 @@
+"""Unified RE2-safe pattern, normalization, lexical firewall, and DuckDB macro library."""
+
+from common.patterns.spec import (
+    ACADEMIC_HEAD_RE,
+    COMMERCIAL_HEAD_CORP_RE,
+    HOMOGRAPH_UPPERCASE_ONLY_ACRONYMS,
+    RE2_SPEC_PATTERNS,
+    STRICT_COMMERCIAL_SUFFIX_RE,
+    TRAILING_COMPANY_RE,
+    HomographSafeRedactor,
+    assert_all_re2_safe,
+    classify_org_name_fallback,
+    is_valid_duns,
+    is_valid_ein,
+    is_valid_sam_uei,
+    norm_award_alnum,
+    norm_org_name,
+    norm_person_key,
+    norm_street_base,
+    register_pattern_macros,
+    split_usps_address,
+)
+
+__all__ = [
+    "ACADEMIC_HEAD_RE",
+    "COMMERCIAL_HEAD_CORP_RE",
+    "HOMOGRAPH_UPPERCASE_ONLY_ACRONYMS",
+    "RE2_SPEC_PATTERNS",
+    "STRICT_COMMERCIAL_SUFFIX_RE",
+    "TRAILING_COMPANY_RE",
+    "HomographSafeRedactor",
+    "assert_all_re2_safe",
+    "classify_org_name_fallback",
+    "is_valid_duns",
+    "is_valid_ein",
+    "is_valid_sam_uei",
+    "norm_award_alnum",
+    "norm_org_name",
+    "norm_person_key",
+    "norm_street_base",
+    "register_pattern_macros",
+    "split_usps_address",
+]

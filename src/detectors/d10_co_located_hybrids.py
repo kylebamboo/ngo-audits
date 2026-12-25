@@ -291,6 +291,7 @@ class CoLocatedHybridsAndVendorDetector(DetectorPlugin):
                 ANY_VALUE(s1.legal_name) AS prime_name,
                 ANY_VALUE(s1.entity_class) AS prime_class,
                 f.sub_uei,
+                ANY_VALUE(s2.crosswalk_ein) AS sub_ein,
                 ANY_VALUE(s2.legal_name) AS sub_name,
                 ANY_VALUE(s2.entity_class) AS sub_class,
                 COUNT(*) AS same_roof_txns,
@@ -313,10 +314,71 @@ class CoLocatedHybridsAndVendorDetector(DetectorPlugin):
             [self.min_same_roof_subaward_usd],
         ).fetchall()
 
+        # Code-as-Memory rule (distilled from 125 Broad St Fl 9 AVAC <-> IAVI 0/3 BENIGN_ACCOUNTING):
+        # Pre-fetch prime direct obligations, Part VII-A shared officers, and FAC findings to suppress
+        # benign <2% US_501C3 <-> US_501C3 consortium co-locations with zero officer interlocks & zero findings.
+        prime_oblig_by_uei: dict[str, float] = {}
+        for u, tot_o in conn.execute(
+            f"""
+            SELECT UPPER(TRIM(recipient_uei)), SUM(CAST(net_obligated AS DOUBLE))
+            FROM (
+                SELECT recipient_uei, net_obligated FROM read_parquet('{_esc(as_p)}')
+                UNION ALL
+                SELECT recipient_uei, net_obligated FROM read_parquet('{_esc(ac_p)}')
+            )
+            WHERE recipient_uei IS NOT NULL GROUP BY 1
+            """
+        ).fetchall():
+            prime_oblig_by_uei[str(u)] = float(tot_o or 0.0)
+
+        p7a_files = sorted((self.parquet_root / "irs990").glob("year=*/irs990_schedules_part7.parquet"))
+        fac_p = self.parquet_root / "fac" / "fac_single_audits.parquet"
+
         leads: list[dict[str, Any]] = []
         for r in rows:
-            addr, p_uei, p_cid, p_ein, p_nm, p_cls, s_uei, s_nm, s_cls, txns, sr_usd, sr_const, p_tot = r
+            addr, p_uei, p_cid, p_ein, p_nm, p_cls, s_uei, s_ein, s_nm, s_cls, txns, sr_usd, sr_const, p_tot = r
             share = float(sr_usd) / float(p_tot) if p_tot and float(p_tot) > 0 else 0.0
+            prime_inflow = prime_oblig_by_uei.get(str(p_uei).upper(), 0.0)
+            sub_inflow = prime_oblig_by_uei.get(str(s_uei).upper(), 0.0)
+            combined_inflow = prime_inflow + sub_inflow
+            inflow_share = float(sr_usd) / combined_inflow if combined_inflow > 0 else 1.0
+
+            if p_cls == "US_501C3" and s_cls == "US_501C3" and p_ein and s_ein and inflow_share < 0.02:
+                shared_paid_off = 0
+                if p7a_files:
+                    p7a_sql = ", ".join(f"'{_esc(p)}'" for p in p7a_files)
+                    shared_paid_off = int(
+                        conn.execute(
+                            f"""
+                            WITH a AS (
+                                SELECT DISTINCT person_name_norm
+                                FROM read_parquet([{p7a_sql}], union_by_name=true)
+                                WHERE ein = ? AND person_name_norm IS NOT NULL AND COALESCE(reportable_comp_org, 0.0) > 0
+                            ),
+                            b AS (
+                                SELECT DISTINCT person_name_norm
+                                FROM read_parquet([{p7a_sql}], union_by_name=true)
+                                WHERE ein = ? AND person_name_norm IS NOT NULL AND COALESCE(reportable_comp_org, 0.0) > 0
+                            )
+                            SELECT COUNT(*) FROM a INNER JOIN b ON a.person_name_norm = b.person_name_norm
+                            """,
+                            [str(p_ein), str(s_ein)],
+                        ).fetchone()[0]
+                    )
+                fac_findings = 0
+                if fac_p.exists():
+                    fac_findings = int(
+                        conn.execute(
+                            f"""
+                            SELECT COALESCE(SUM(CASE WHEN TRY_CAST(findings_count_raw AS INTEGER) > 0 THEN TRY_CAST(findings_count_raw AS INTEGER) ELSE 0 END), 0)
+                            FROM read_parquet('{_esc(fac_p)}')
+                            WHERE auditee_ein IN (?, ?) AND audit_year >= 2018
+                            """,
+                            [str(p_ein), str(s_ein)],
+                        ).fetchone()[0]
+                    )
+                if shared_paid_off == 0 and fac_findings == 0:
+                    continue
             leads.append(
                 {
                     "detector_id": self.detector_id,

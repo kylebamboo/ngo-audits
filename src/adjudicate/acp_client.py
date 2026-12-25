@@ -391,7 +391,8 @@ def build_blind_review_prompt(packet_path: Path, lab_channel: LabChannel) -> str
             p = packet_path.parent / rel
         if p.exists():
             raw = p.read_text(encoding="utf-8", errors="ignore")
-            excerpt = raw[:12_000]
+            max_chars = 40_000
+            excerpt = raw if len(raw) <= max_chars else raw[:max_chars] + "\n... [TRUNCATED AT 40000 CHARS]"
             embedded_docs.append(
                 f"--- ARTIFACT role={art['role']} sha256={art['sha256']} path={rel} ---\n{excerpt}\n"
             )
@@ -405,7 +406,9 @@ def build_blind_review_prompt(packet_path: Path, lab_channel: LabChannel) -> str
             "- ALL entity, vendor, person, award, and address identifiers are opaque tokens (ORG_TARGET, VENDOR_01, etc.).\n"
             "- Do NOT attempt to guess real-world entity names; evaluate purely on accounting structure and ratios.\n"
             "- Set value_unit = \"INDEX_100\" and compute recomputed_inflow_usd - recomputed_outflow_usd == recomputed_delta_usd "
-            "in Index = 100.00 units exact to 0.01.\n\n"
+            "in Index = 100.00 units exact to 0.01.\n"
+            "- ATOMIC CITATION RULE: Only emit DISCREPANCY_CONFIRMED if you can cite at least one atomic row-level token "
+            "(e.g., AWARD_01..AWARD_20, specific tax_year row, or TRIANGLE row) inside the embedded artifact; never confirm solely from portfolio rollup headers.\n\n"
         )
 
     prior_block = ""

@@ -125,7 +125,31 @@ def _persist_packet_and_verdicts(
                 )
 
 
-def run_priority_cluster_engagements(*, timeout_sec: float = 180.0) -> list[dict[str, Any]]:
+def _compact_narratives(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep Schedule L/R narratives verbatim and trim long boilerplate Schedule O essays."""
+    out: list[dict[str, Any]] = []
+    for row in entries:
+        sched_o = row.get("schedule_o_governance_notes") or []
+        trimmed_o = [
+            {"ref": s.get("ref"), "text": str(s.get("text", ""))[:450]}
+            for s in sched_o[:6]
+        ]
+        out.append(
+            {
+                "tax_year": row.get("tax_year"),
+                "ein": row.get("ein"),
+                "object_id": row.get("object_id"),
+                "total_employee_cnt": row.get("total_employee_cnt"),
+                "total_revenue": row.get("total_revenue"),
+                "schedule_l_part5_notes": row.get("schedule_l_part5_notes") or [],
+                "schedule_r_part7_notes": row.get("schedule_r_part7_notes") or [],
+                "schedule_o_governance_notes": trimmed_o,
+            }
+        )
+    return out
+
+
+def run_priority_cluster_engagements(*, timeout_sec: float = 240.0) -> list[dict[str, Any]]:
     """Run hydrated 3-lab Big 4 engagements on 44 Farnsworth St, 4885 Edgemoor Apt 606, and 125 Broad St Fl 9."""
     hydrated = json.loads(HYDRATED_NARRATIVES_PATH.read_text(encoding="utf-8")) if HYDRATED_NARRATIVES_PATH.exists() else {}
     narr_by_ein = (hydrated.get("narratives") or {}).get("by_ein") or {}
@@ -134,14 +158,25 @@ def run_priority_cluster_engagements(*, timeout_sec: float = 180.0) -> list[dict
     results: list[dict[str, Any]] = []
     for slug, addr, extra_dol in PRIORITY_CLUSTERS:
         t0 = time.monotonic()
-        binder = build_twin_shell_workpaper_binder(addr, extra_dol_eins=extra_dol)
-        c3_eins = [m["ein"] for m in binder["tab1_co_located_hq_members"] if m.get("ein")]
-        binder["tab6_hydrated_public_xml_narratives_and_erisa_migration"] = {
-            "xml_narratives_by_ein": {e: narr_by_ein.get(e, []) for e in c3_eins},
+        raw_binder = build_twin_shell_workpaper_binder(addr, extra_dol_eins=extra_dol)
+        c3_eins = [m["ein"] for m in raw_binder["tab1_co_located_hq_members"] if m.get("ein")]
+        # Place hydrated public XML narratives + DOL ERISA migration directly after Tab 1 so
+        # no downstream truncation can ever hide the primary public reconciliations.
+        tab6_payload = {
+            "xml_narratives_by_ein": {e: _compact_narratives(narr_by_ein.get(e, [])) for e in c3_eins},
             "dol_erisa_plan_migration_check": [
                 f for f in erisa_mig if f["spons_dfe_ein"] in set(c3_eins) | set(extra_dol)
             ],
         }
+        binder: dict[str, Any] = {}
+        inserted_tab6 = False
+        for k, v in raw_binder.items():
+            binder[k] = v
+            if k == "tab1_co_located_hq_members":
+                binder["tab6_hydrated_public_xml_narratives_and_erisa_migration"] = tab6_payload
+                inserted_tab6 = True
+        if not inserted_tab6:
+            binder["tab6_hydrated_public_xml_narratives_and_erisa_migration"] = tab6_payload
         b_bytes = (json.dumps(binder, indent=2, default=str) + "\n").encode("utf-8")
         b_sha, b_path = save_content_addressed(b_bytes, ".json")
         s_bytes = f"-- Hydrated cluster binder for {addr}\nSELECT '{addr}' AS phy_addr_norm;\n".encode()
@@ -180,7 +215,7 @@ def run_priority_cluster_engagements(*, timeout_sec: float = 180.0) -> list[dict
             json.dumps([v.model_dump(mode="json") for v in verdicts], indent=2) + "\n", encoding="utf-8"
         )
         decision = route_three_lab_verdicts(verdicts) if len(verdicts) == 3 else None
-        status = decision.status if decision else "INCOMPLETE"
+        status = decision.status if decision else "IN_BLIND_REVIEW"
         _persist_packet_and_verdicts(
             packet_id=packet_id,
             detector_id="d10_co_located_hybrids_and_vendor_self_dealing",
@@ -244,6 +279,7 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
                 FROM read_parquet('{str(rank_p).replace("'", "''")}')
                 WHERE entity_class = ?
                   AND oblig_const_2026_usd BETWEEN 5000000.0 AND 100000000.0
+                  AND COALESCE(enterprise_scale_usd, oblig_const_2026_usd) <= 100000000.0
                   AND LENGTH(COALESCE(display_name, '')) >= 6
                   AND display_name <> uei
                 ORDER BY s_score DESC
@@ -268,7 +304,8 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
         name = str(rec["display_name"])
         anchor = Decimal(str(round(max(float(rec["oblig_const_2026_usd"]), 1.0), 2)))
 
-        # Gather compact entity financial evidence slice
+        # Gather atomic 40 KB entity evidence slice (top-20 individual awards + OTHER_AGGREGATE_REMAINDER,
+        # individual DOGE receipt lines, year-by-year 990 panel, and closed flow-control triangles)
         with memory_duckdb() as conn:
             awd_rows = conn.execute(
                 f"""
@@ -287,9 +324,34 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
                 [uei, uei],
             ).fetchall()
 
-            d02_rows = conn.execute(
+            atomic_awds = conn.execute(
                 f"""
-                SELECT l.status_flag, COUNT(*) AS cnt, ROUND(SUM(CAST(l.constant_dollars AS DOUBLE)), 2) AS var_usd
+                SELECT generated_unique_award_id, award_kind, awarding_agency_code,
+                       first_action_date, last_action_date, extent_competed_code, outlay_status,
+                       ROUND(CAST(net_obligated_const_2026 AS DOUBLE), 2) AS oblig_2026,
+                       ROUND(CAST(COALESCE(effective_outlay_usd, 0.0) AS DOUBLE), 2) AS outlay_usd
+                FROM (
+                    SELECT generated_unique_award_id, recipient_uei, award_kind, awarding_agency_code,
+                           first_action_date, last_action_date, extent_competed_code, outlay_status,
+                           net_obligated_const_2026, effective_outlay_usd
+                    FROM read_parquet('{str(as_p).replace("'", "''")}') WHERE UPPER(TRIM(recipient_uei)) = ?
+                    UNION ALL
+                    SELECT generated_unique_award_id, recipient_uei, award_kind, awarding_agency_code,
+                           first_action_date, last_action_date, extent_competed_code, outlay_status,
+                           net_obligated_const_2026, effective_outlay_usd
+                    FROM read_parquet('{str(ac_p).replace("'", "''")}') WHERE UPPER(TRIM(recipient_uei)) = ?
+                )
+                ORDER BY ABS(oblig_2026) DESC
+                LIMIT 20
+                """,
+                [uei, uei],
+            ).fetchall()
+
+            d02_atomic = conn.execute(
+                f"""
+                SELECT l.award_identifier, l.status_flag, l.fiscal_year,
+                       ROUND(CAST(l.constant_dollars AS DOUBLE), 2) AS var_usd,
+                       l.evidence_json
                 FROM read_parquet('{str(d02_p).replace("'", "''")}') l
                 INNER JOIN read_parquet('{str(br_p).replace("'", "''")}') b ON l.award_identifier = b.generated_unique_award_id
                 INNER JOIN (
@@ -298,7 +360,8 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
                     SELECT generated_unique_award_id, recipient_uei FROM read_parquet('{str(ac_p).replace("'", "''")}')
                 ) a ON b.generated_unique_award_id = a.generated_unique_award_id
                 WHERE UPPER(TRIM(a.recipient_uei)) = ?
-                GROUP BY 1
+                ORDER BY ABS(var_usd) DESC
+                LIMIT 15
                 """,
                 [uei],
             ).fetchall()
@@ -308,23 +371,61 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
                 irs_rows = conn.execute(
                     f"""
                     SELECT tax_year, ROUND(MAX(total_revenue), 2), ROUND(MAX(total_expenses_part_ix), 2),
-                           ROUND(MAX(mgmt_general_expenses), 2), ROUND(MAX(other_fees_part_ix_11g), 2)
+                           ROUND(MAX(mgmt_general_expenses), 2), ROUND(MAX(other_fees_part_ix_11g), 2),
+                           ROUND(MAX(GREATEST(COALESCE(sched_f_part1_foreign_grants, 0.0), COALESCE(sched_f_part2_foreign_grants, 0.0))), 2)
                     FROM read_parquet('{str(core_glob).replace("'", "''")}', union_by_name=true)
-                    WHERE ein = ? AND tax_year >= 2018
-                    GROUP BY 1 ORDER BY 1 DESC LIMIT 6
+                    WHERE ein = ? AND tax_year >= 2016
+                    GROUP BY 1 ORDER BY 1 DESC LIMIT 10
                     """,
                     [ein],
                 ).fetchall()
 
-            tri_row = conn.execute(
+            tri_rows = conn.execute(
                 f"""
-                SELECT motif_type, expected_random_overlaps, chung_lu_surprise_bits, rev_exclusivity, temporal_status
+                SELECT motif_type, bridge_node, target_name, flow_usd, expected_random_overlaps,
+                       chung_lu_surprise_bits, rev_exclusivity, temporal_status
                 FROM read_parquet('{str(tri_p).replace("'", "''")}')
                 WHERE source_id = ? OR (? IS NOT NULL AND source_ein = ?)
-                ORDER BY triangle_weight DESC LIMIT 1
+                ORDER BY triangle_weight DESC LIMIT 5
                 """,
                 [uei, ein, ein],
-            ).fetchone()
+            ).fetchall()
+            tri_row = (tri_rows[0][0], tri_rows[0][4], tri_rows[0][5], tri_rows[0][6], tri_rows[0][7]) if tri_rows else None
+
+        top20_oblig_sum = sum(float(r[7] or 0.0) for r in atomic_awds)
+        top20_outlay_sum = sum(float(r[8] or 0.0) for r in atomic_awds)
+        tot_oblig = sum(float(r[3] or 0.0) for r in awd_rows)
+        tot_outlay = sum(float(r[4] or 0.0) for r in awd_rows)
+        rem_oblig = round(tot_oblig - top20_oblig_sum, 2)
+        rem_outlay = round(tot_outlay - top20_outlay_sum, 2)
+        atomic_awards_list = [
+            {
+                "generated_unique_award_id": r[0],
+                "kind": r[1],
+                "agency": r[2],
+                "first_action_date": str(r[3] or ""),
+                "last_action_date": str(r[4] or ""),
+                "extent_competed": str(r[5] or ""),
+                "outlay_status": str(r[6] or ""),
+                "oblig_2026_usd": float(r[7] or 0.0),
+                "outlay_usd": float(r[8] or 0.0),
+            }
+            for r in atomic_awds
+        ]
+        if abs(rem_oblig) > 0.01 or abs(rem_outlay) > 0.01:
+            atomic_awards_list.append(
+                {
+                    "generated_unique_award_id": "OTHER_AGGREGATE_REMAINDER",
+                    "kind": "remainder",
+                    "agency": "ALL",
+                    "first_action_date": "",
+                    "last_action_date": "",
+                    "extent_competed": "",
+                    "outlay_status": "AGGREGATED",
+                    "oblig_2026_usd": rem_oblig,
+                    "outlay_usd": rem_outlay,
+                }
+            )
 
         evidence = {
             "org_name": name,
@@ -336,10 +437,39 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
                 {"kind": r[0], "agency": r[1], "count": int(r[2]), "oblig_2026_usd": float(r[3] or 0.0), "outlay_usd": float(r[4] or 0.0)}
                 for r in awd_rows
             ],
-            "doge_variance_summary": [{"flag": r[0], "count": int(r[1]), "variance_usd": float(r[2] or 0.0)} for r in d02_rows],
-            "irs990_summary": [
-                {"tax_year": int(r[0]), "revenue_usd": float(r[1] or 0.0), "expenses_usd": float(r[2] or 0.0), "mgmt_usd": float(r[3] or 0.0), "line_11g_usd": float(r[4] or 0.0)}
+            "atomic_awards_top20_with_remainder": atomic_awards_list,
+            "atomic_doge_receipts": [
+                {
+                    "award_identifier": r[0],
+                    "flag": r[1],
+                    "fiscal_year": int(r[2]) if r[2] else None,
+                    "variance_usd": float(r[3] or 0.0),
+                    "evidence_excerpt": str(r[4] or "")[:300],
+                }
+                for r in d02_atomic
+            ],
+            "irs990_annual_panel": [
+                {
+                    "tax_year": int(r[0]),
+                    "revenue_usd": float(r[1] or 0.0),
+                    "expenses_usd": float(r[2] or 0.0),
+                    "mgmt_usd": float(r[3] or 0.0),
+                    "line_11g_usd": float(r[4] or 0.0),
+                    "sched_f_usd": float(r[5] or 0.0),
+                }
                 for r in irs_rows
+            ],
+            "closed_flow_triangles": [
+                {
+                    "motif_type": r[0],
+                    "person_name": r[1],
+                    "org_name": r[2],
+                    "flow_usd": float(r[3] or 0.0),
+                    "expected_random_overlaps": float(r[4] or 0.0),
+                    "chung_lu_surprise_bits": float(r[5] or 0.0),
+                    "temporal_status": r[7],
+                }
+                for r in tri_rows
             ],
             "family_pvalues": json.loads(rec["family_pvalues_json"]),
         }
@@ -386,8 +516,11 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
         )
 
         verdicts, errors = _run_three_labs_blind(blind_mp, timeout_sec=timeout_sec)
+        (eng_dir / "r1_verdicts.json").write_text(
+            json.dumps([v.model_dump(mode="json") for v in verdicts], indent=2) + "\n", encoding="utf-8"
+        )
         decision = route_three_lab_verdicts(verdicts) if len(verdicts) == 3 else None
-        status = decision.status if decision else "INCOMPLETE"
+        status = decision.status if decision else "IN_BLIND_REVIEW"
         rehydrated = rehydrate_locked_verdicts(verdicts, tmap_p) if verdicts else []
         rh_by_lab = {r["lab_channel"]: r for r in rehydrated}
 

@@ -15,16 +15,39 @@ import pyarrow as pa
 
 from common.config import DATABASE_URL, PARQUET_DIR
 from common.parquet_io import memory_duckdb, write_arrow_sorted_zstd_parquet
+from common.patterns import classify_org_name_fallback, is_valid_duns, is_valid_sam_uei
 
 _ENTITY_NS = uuid.UUID("c4b1e7c0-6b4d-4d62-9f4e-77a9e6a8d072")
 
 # Known USAspending/FAC anonymized or migration placeholder UEIs (never merge or link).
-REDACTED_PLACEHOLDER_UEIS: frozenset[str] = frozenset({"LN9PU5M2YZN5", "KA5HQCLKUVW1"})
+REDACTED_PLACEHOLDER_UEIS: frozenset[str] = frozenset({"LN9PU5M2YZN5", "KA5HQCLKUVW1", "NN2NGPDNCK23"})
 IGNORED_SYNTHETIC_UEIS: frozenset[str] = frozenset({"GSAMIGRATION"})
+# Legacy FPDS dummy DUNS placeholders that otherwise collapse unrelated primes into fake EIN_MULTI_UEI buckets.
+IGNORED_DUMMY_DUNS: frozenset[str] = frozenset(
+    {
+        "000000000",
+        "000000001",
+        "000000002",
+        "000000009",
+        "000010001",
+        "111111111",
+        "999999998",
+        "999999999",
+    }
+)
 _REDACTED_NAME_RE = re.compile(
-    r"^(MISCELLANEOUS FOREIGN|DOMESTIC AWARDEES UNDISCLOSED|MULTIPLE RECIPIENTS|REDACTED|PII\b|FOREIGN AWARDEES \(UNDISCLOSED\))",
+    r"^(MISCELLANEOUS FOREIGN|DOMESTIC AWARDEES\s*\(?UNDISCLOSED\)?|FOREIGN AWARDEES\s*\(?UNDISCLOSED\)?|"
+    r"MULTIPLE RECIPIENTS|REDACTED|PII\b)",
     re.IGNORECASE,
 )
+_UEI_LIKE_TOKEN_RE = re.compile(r"^(?=.*[A-Z])(?=.*\d)[A-Z0-9]{12}$")
+_DIGITS_ONLY_RE = re.compile(r"^\d+$")
+_VALID_ISO_COUNTRY_RE = re.compile(r"^[A-Z]{2,3}$")
+_CORP_NOISE_RE = re.compile(r"(,|INC\.?|LLC|LTD|CORP|UNITED NATIONS|\d)", re.IGNORECASE)
+_US_COUNTRY_ALIASES: frozenset[str] = frozenset(
+    {"US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA", "U.S.A.", "U.S."}
+)
+_INVALID_COUNTRY_TOKENS: frozenset[str] = frozenset({"", "NAN", "NONE", "NULL", "N/A", "NA", "UNK", "UNKNOWN"})
 _UNIV_GOV_RE = re.compile(
     r"\b(UNIVERSITY|COLLEGE|BOARD OF REGENTS|STATE OF |COMMONWEALTH OF |CITY OF |COUNTY OF |"
     r"DEPARTMENT OF |MINISTRY OF |SCHOOL DISTRICT|INSTITUTE OF TECHNOLOGY)\b",
@@ -129,6 +152,46 @@ def _is_redacted(uei: str | None, name_norm: str) -> bool:
     return bool(name_norm and _REDACTED_NAME_RE.match(name_norm))
 
 
+def _clean_duns(duns: str | None) -> str | None:
+    if not duns:
+        return None
+    s = str(duns).strip()
+    if not s or s in IGNORED_DUMMY_DUNS:
+        return None
+    if not is_valid_duns(s):
+        return None
+    return s
+
+
+def _clean_country(raw: str | None) -> str | None:
+    """Normalize country code while rejecting pandas 'NAN' and CSV-shifted corporate strings."""
+    if not raw:
+        return None
+    s = str(raw).strip().upper()
+    if s in _INVALID_COUNTRY_TOKENS:
+        return None
+    if s in _US_COUNTRY_ALIASES:
+        return "USA"
+    if _VALID_ISO_COUNTRY_RE.match(s):
+        return s
+    # Accept clean full country names (e.g., GERMANY) while rejecting shifted company names / numbers
+    if len(s) <= 24 and not _CORP_NOISE_RE.search(s) and re.fullmatch(r"[A-Z ]+", s):
+        return s
+    return None
+
+
+def _is_usable_name(name: str) -> bool:
+    """Reject DUNS numbers, valid SAM UEI tokens, and literal 'NAN' placeholders as canonical names."""
+    s = name.strip().upper()
+    if len(s) < 2 or s in _INVALID_COUNTRY_TOKENS:
+        return False
+    if _DIGITS_ONLY_RE.match(s):
+        return False
+    if is_valid_sam_uei(s) or _UEI_LIKE_TOKEN_RE.match(s):
+        return False
+    return True
+
+
 def _classify_entity(
     *,
     ein: str | None,
@@ -144,13 +207,19 @@ def _classify_entity(
         return "FOREIGN_OR_MULTILATERAL"
     if country_code and country_code not in ("USA", "US", ""):
         return "FOREIGN_OR_MULTILATERAL"
-    if _UNIV_GOV_RE.search(name_norm):
-        return "UNIVERSITY_OR_GOV"
     if irs_form_type in ("990", "990EZ", "990PF", "990O"):
         return "US_501C3"
     if in_fac and ein:
-        # FAC filers not matching university/government are U.S. nonprofits.
+        if classify_org_name_fallback(name_norm) == "UNIVERSITY_OR_GOV" or _UNIV_GOV_RE.search(name_norm):
+            return "UNIVERSITY_OR_GOV"
         return "US_501C3"
+    # 4-tier RE2-safe academic vs commercial precedence (handles UNIVERSITY RESEARCH CO LLC -> FOR_PROFIT
+    # AND EMBRY-RIDDLE AERONAUTICAL UNIVERSITY INC -> UNIVERSITY_OR_GOV cleanly!)
+    fallback_cls = classify_org_name_fallback(name_norm)
+    if fallback_cls != "UNCLASSIFIED":
+        return fallback_cls
+    if _UNIV_GOV_RE.search(name_norm):
+        return "UNIVERSITY_OR_GOV"
     if _FOR_PROFIT_RE.search(name_norm):
         return "FOR_PROFIT"
     if ein:
@@ -183,10 +252,30 @@ def build_entity_crosswalk(
     uei_to_duns: dict[str, set[str]] = defaultdict(set)
 
     id_names: dict[str, str] = {}
+    id_name_weights: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     id_countries: dict[str, str] = {}
+    id_country_weights: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    id_uei_activity: dict[str, int] = defaultdict(int)
     id_zips: dict[str, str] = {}
     id_states: dict[str, str] = {}
     id_sources: dict[str, set[str]] = defaultdict(set)
+
+    def _obs_name(node_key: str, raw_name: str, weight: int = 1) -> None:
+        s = raw_name.strip()
+        if not s:
+            return
+        if _is_usable_name(s):
+            id_name_weights[node_key][s] += max(1, weight)
+            id_names.setdefault(node_key, s)
+        elif node_key not in id_names:
+            id_names[node_key] = s
+
+    def _obs_country(node_key: str, raw_country: str | None, weight: int = 1) -> None:
+        c = _clean_country(raw_country)
+        if not c:
+            return
+        id_country_weights[node_key][c] += max(1, weight)
+        id_countries.setdefault(node_key, c)
     fac_eins_all: set[str] = set()
     fac_foreign_eins_pre2022: set[str] = set()
     fac_foreign_eins_post2022: set[str] = set()
@@ -254,13 +343,14 @@ def build_entity_crosswalk(
             for ein, duns, uei, name_norm, state, zip5, src in rows:
                 if uei in IGNORED_SYNTHETIC_UEIS:
                     uei = None
+                duns = _clean_duns(duns)
                 name_s = str(name_norm or "").strip()
                 if _is_redacted(uei, name_s):
                     continue
                 if ein:
                     fac_eins_all.add(ein)
                     if name_s:
-                        id_names.setdefault(f"ein:{ein}", name_s)
+                        _obs_name(f"ein:{ein}", name_s, weight=5)
                     if state:
                         id_states.setdefault(f"ein:{ein}", state)
                     if zip5:
@@ -270,6 +360,8 @@ def build_entity_crosswalk(
                     ein_to_ueis[ein].add(uei)
                     uei_to_eins[uei].add(ein)
                     id_sources[f"uei:{uei}"].add(f"FAC:{src}")
+                    if name_s:
+                        _obs_name(f"uei:{uei}", name_s, weight=5)
                 if ein and duns:
                     ein_to_duns[ein].add(duns)
                     duns_to_eins[duns].add(ein)
@@ -293,28 +385,32 @@ def build_entity_crosswalk(
                 SELECT
                     recipient_uei,
                     recipient_duns,
-                    MAX(recipient_name_norm) AS recipient_name_norm,
-                    MAX(recipient_country_code) AS recipient_country_code,
+                    recipient_name_norm,
+                    recipient_country_code,
                     MAX(recipient_state_code) AS recipient_state_code,
                     MAX(recipient_zip5) AS recipient_zip5,
                     MIN({fy_expr}) AS min_fy,
-                    MAX({fy_expr}) AS max_fy
+                    MAX({fy_expr}) AS max_fy,
+                    COUNT(*) AS row_cnt
                 FROM read_parquet('{esc}', union_by_name=true)
                 WHERE recipient_uei IS NOT NULL OR recipient_duns IS NOT NULL
-                GROUP BY recipient_uei, recipient_duns
+                GROUP BY recipient_uei, recipient_duns, recipient_name_norm, recipient_country_code
                 """
             ).fetchall()
-            for uei, duns, name_norm, country, state, zip5, min_fy, max_fy in rows:
+            for uei, duns, name_norm, country, state, zip5, min_fy, max_fy, row_cnt in rows:
+                duns = _clean_duns(duns)
                 name_s = str(name_norm or "").strip()
+                w = int(row_cnt or 1) * 10
                 if _is_redacted(uei, name_s):
                     _record_redacted(uei, duns, name_s, "USASPENDING_PRIME")
                     continue
                 if uei:
                     k = f"uei:{uei}"
+                    id_uei_activity[uei] += int(row_cnt or 1) * 10
                     if name_s:
-                        id_names.setdefault(k, name_s)
+                        _obs_name(k, name_s, weight=w)
                     if country:
-                        id_countries.setdefault(k, country)
+                        _obs_country(k, country, weight=w)
                     if state:
                         id_states.setdefault(k, state)
                     if zip5 and len(zip5) == 5:
@@ -325,9 +421,9 @@ def build_entity_crosswalk(
                 if duns:
                     k = f"duns:{duns}"
                     if name_s:
-                        id_names.setdefault(k, name_s)
+                        _obs_name(k, name_s, weight=w)
                     if country:
-                        id_countries.setdefault(k, country)
+                        _obs_country(k, country, weight=w)
                     if state:
                         id_states.setdefault(k, state)
                     if zip5 and len(zip5) == 5:
@@ -351,14 +447,15 @@ def build_entity_crosswalk(
                     """
                 ).fetchall()
                 for puei, pduns, pname in p_pairs:
+                    pduns = _clean_duns(pduns)
                     pn = str(pname or "").strip()
-                    if _is_redacted(puei, pn) or puei in IGNORED_SYNTHETIC_UEIS:
+                    if not pduns or _is_redacted(puei, pn) or puei in IGNORED_SYNTHETIC_UEIS:
                         continue
                     id_sources[f"uei:{puei}"].add("USASPENDING_PARENT_PAIR")
                     id_sources[f"duns:{pduns}"].add("USASPENDING_PARENT_PAIR")
                     if pn:
-                        id_names.setdefault(f"uei:{puei}", pn)
-                        id_names.setdefault(f"duns:{pduns}", pn)
+                        _obs_name(f"uei:{puei}", pn, weight=2)
+                        _obs_name(f"duns:{pduns}", pn, weight=2)
                     uei_to_duns[puei].add(pduns)
                     duns_to_ueis[pduns].add(puei)
 
@@ -388,6 +485,7 @@ def build_entity_crosswalk(
             else:
                 span_rows = []
             for _awd, pre_duns, post_uei, nm in span_rows:
+                pre_duns = _clean_duns(pre_duns)
                 nm_s = str(nm or "").strip()
                 if not (pre_duns and post_uei) or post_uei in IGNORED_SYNTHETIC_UEIS or _is_redacted(post_uei, nm_s):
                     continue
@@ -402,28 +500,33 @@ def build_entity_crosswalk(
             esc = str(p_root / "usaspending_subawards" / "**" / "*.parquet").replace("'", "''")
             rows = conn.execute(
                 f"""
-                SELECT DISTINCT
+                SELECT
                     subawardee_uei,
                     subawardee_duns,
                     subawardee_name_norm,
                     subawardee_country_code,
-                    subawardee_state_code,
-                    subawardee_zip5
+                    MAX(subawardee_state_code) AS subawardee_state_code,
+                    MAX(subawardee_zip5) AS subawardee_zip5,
+                    COUNT(*) AS row_cnt
                 FROM read_parquet('{esc}', union_by_name=true)
                 WHERE subawardee_uei IS NOT NULL OR subawardee_duns IS NOT NULL
+                GROUP BY 1, 2, 3, 4
                 """
             ).fetchall()
-            for uei, duns, name_norm, country, state, zip5 in rows:
+            for uei, duns, name_norm, country, state, zip5, row_cnt in rows:
+                duns = _clean_duns(duns)
                 name_s = str(name_norm or "").strip()
+                w = int(row_cnt or 1)
                 if _is_redacted(uei, name_s):
                     _record_redacted(uei, duns, name_s, "USASPENDING_SUBAWARD")
                     continue
                 if uei:
                     k = f"uei:{uei}"
+                    id_uei_activity[uei] += w
                     if name_s:
-                        id_names.setdefault(k, name_s)
+                        _obs_name(k, name_s, weight=w)
                     if country:
-                        id_countries.setdefault(k, country)
+                        _obs_country(k, country, weight=w)
                     if state:
                         id_states.setdefault(k, state)
                     if zip5 and len(zip5) == 5:
@@ -432,7 +535,7 @@ def build_entity_crosswalk(
                 if duns:
                     k = f"duns:{duns}"
                     if name_s:
-                        id_names.setdefault(k, name_s)
+                        _obs_name(k, name_s, weight=w)
                     id_sources[k].add("USASPENDING_SUBAWARD")
                 if uei and duns:
                     uei_to_duns[uei].add(duns)
@@ -643,12 +746,38 @@ def build_entity_crosswalk(
     # Track per-EIN continuity for M2 gate (pre-2022 DUNS -> post-2022 UEI).
     ein_bridged_duns_to_uei: set[str] = set()
 
+    def _best_name_for_members(m_list: list[str], fallback: str) -> tuple[str, list[str]]:
+        agg: dict[str, int] = defaultdict(int)
+        for m in m_list:
+            for nm, w in id_name_weights.get(m, {}).items():
+                agg[nm] += w
+        if agg:
+            ordered = [nm for nm, _w in sorted(agg.items(), key=lambda kv: (-kv[1], kv[0]))]
+            return ordered[0], ordered
+        raw_cands = [id_names[m] for m in m_list if m in id_names and id_names[m] and _is_usable_name(id_names[m])]
+        if raw_cands:
+            return raw_cands[0], raw_cands
+        return fallback, []
+
+    def _best_country_for_members(m_list: list[str]) -> str | None:
+        agg: dict[str, int] = defaultdict(int)
+        for m in m_list:
+            for ctry, w in id_country_weights.get(m, {}).items():
+                agg[ctry] += w
+        if agg:
+            return sorted(agg.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        return None
+
     for root_key, members in sorted(components.items()):
         eins = sorted(m.split(":", 1)[1] for m in members if m.startswith("ein:"))
-        ueis = sorted(m.split(":", 1)[1] for m in members if m.startswith("uei:"))
+        ueis = sorted(
+            (m.split(":", 1)[1] for m in members if m.startswith("uei:")),
+            key=lambda u: (-id_uei_activity.get(u, 0), u),
+        )
         duns_list = sorted(m.split(":", 1)[1] for m in members if m.startswith("duns:"))
 
-        # Post-union sanity guard: never allow >1 EIN in one component!
+        # Post-union sanity guard: never merge >1 EIN into one component, BUT preserve every active
+        # award UEI as an unmerged singleton with quarantined EIN link status instead of dropping it!
         if len(eins) > 1:
             conflicts.append(
                 {
@@ -657,9 +786,44 @@ def build_entity_crosswalk(
                     "anchor_id_value": root_key,
                     "conflicting_ids_json": json.dumps({"eins": eins, "ueis": ueis, "duns": duns_list}),
                     "source_tables": ["entity_crosswalk_guard"],
-                    "notes": "Transitive multi-EIN merge blocked by post-union circuit breaker.",
+                    "notes": "Transitive multi-EIN merge blocked; active UEIs preserved as singletons with QUARANTINED_MULTI_UEI EIN status.",
                 }
             )
+            for u in ueis:
+                if u in used_ueis:
+                    continue
+                used_ueis.add(u)
+                u_key = f"uei:{u}"
+                cname, _ = _best_name_for_members([u_key], u)
+                ctry = _best_country_for_members([u_key])
+                e_cls = _classify_entity(
+                    ein=None,
+                    name_norm=cname,
+                    country_code=ctry,
+                    irs_form_type=None,
+                    in_fac=False,
+                    is_sec_commercial=(cname in sec_name_to_cik_ein),
+                )
+                class_counts[e_cls] += 1
+                ev = {
+                    "sources": sorted(id_sources.get(u_key, set())),
+                    "all_ueis": [u],
+                    "all_duns": sorted(uei_to_duns.get(u, set())),
+                    "country": ctry,
+                    "ein_link_status": "QUARANTINED_MULTI_UEI",
+                    "quarantined_candidate_eins": eins,
+                }
+                crosswalk_rows.append(
+                    {
+                        "canonical_entity_id": str(uuid.uuid5(_ENTITY_NS, f"uei:{u}")),
+                        "ein": None,
+                        "duns": None,
+                        "uei": u,
+                        "canonical_name_norm": cname,
+                        "entity_class": e_cls,
+                        "source_evidence_json": json.dumps(ev, separators=(",", ":")),
+                    }
+                )
             continue
 
         primary_ein = eins[0] if eins else None
@@ -685,11 +849,11 @@ def build_entity_crosswalk(
         if primary_ein and ueis and duns_list:
             ein_bridged_duns_to_uei.add(primary_ein)
 
-        # Pick best name/country/evidence across component members.
-        name_candidates = [id_names[m] for m in members if m in id_names and id_names[m]]
-        canonical_name = name_candidates[0] if name_candidates else (primary_ein or primary_uei or primary_duns or "UNKNOWN")
-        countries = [id_countries[m] for m in members if m in id_countries]
-        country = countries[0] if countries else None
+        # Pick best weighted name/country/evidence across component members (rejecting UEI/DUNS garbage & CSV shifts).
+        canonical_name, name_candidates = _best_name_for_members(
+            members, primary_ein or primary_uei or primary_duns or "UNKNOWN"
+        )
+        country = _best_country_for_members(members)
         zips_comp = [id_zips[m] for m in members if m in id_zips and id_zips[m]]
         comp_zip5 = zips_comp[0] if zips_comp else None
         sources = sorted({s for m in members for s in id_sources.get(m, set())})

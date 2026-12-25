@@ -33,6 +33,7 @@ from adjudicate.schemas import (
     VerdictJSON,
 )
 from common.config import ARTIFACTS_DIR, REPO_ROOT
+from common.patterns import HomographSafeRedactor
 
 BLIND_STAGE_DIR = ARTIFACTS_DIR / "blind_stage"
 PRIVATE_MAPS_DIR = ARTIFACTS_DIR / "private_maps"
@@ -109,13 +110,9 @@ class _TokenRegistry:
         return tok
 
     def scrub_text(self, text: str, anchor: Decimal) -> str:
-        out = text
-        # Longest-first exact case-insensitive replacement of registered sensitive strings
-        for raw_upper in sorted(self.forward.keys(), key=len, reverse=True):
-            if len(raw_upper) < 4:
-                continue
-            tok = self.forward[raw_upper]
-            out = re.sub(re.escape(raw_upper), tok, out, flags=re.IGNORECASE)
+        # Longest-match Aho-Corasick trie with homograph-safe exact-uppercase gate for short English NGO acronyms
+        redactor = HomographSafeRedactor(self.forward)
+        out = redactor.scrub(text)
         out = _PIID_FAIN_RE.sub(lambda m: self.register(m.group(0), "AWARD"), out)
         out = _EXACT_EIN_RE.sub(lambda m: self.register(m.group(0), "EIN"), out)
         out = _URL_RE.sub("[REDACTED_URL]", out)

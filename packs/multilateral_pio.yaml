@@ -1,0 +1,59 @@
+pack_id: PACK_MULTILATERAL_PIO_AND_FOREIGN
+version: "1.7b"
+scope: FOREIGN_OR_MULTILATERAL_UN_PIO_AND_BILATERAL_FOREIGN_RECIPIENTS
+mount_condition: "entity_class == 'FOREIGN_OR_MULTILATERAL' AND NOT is_redacted_placeholder AND NOT is_csv_shifted_us_domestic"
+sub_archetypes:
+  - MULTILATERAL_UN_PIO
+  - FOREIGN_BILATERAL_NGO_OR_UNIV
+  - FOREIGN_FOR_PROFIT_FIRM
+  - HOST_COUNTRY_GOVT_MINISTRY
+
+slot_bindings:
+  External_Inflow_Ledger: "MAX(usaspending_prime effective_outlays, foreign_assistance.parquet disbursements) + US-GOV-1/11 IATI outgoing"
+  Mission_Outflow_Channel: "IATI txn type=3 (Disbursement to non-PIO) + type=4 (Direct Expenditure) + OCHA FTS childFlowIds + unified_subawards (FSRS)"
+  Friction_And_Leakage_Pool: "PIO-to-PIO onion hops (stacked 7-13% PSC), OCHA FTS residual_parked_usd = MAX(0, fullParkedAmountUSD - SUM(childFlowIds)), unattributed receiver-org share, foreign sole-source excess"
+  Insider_Counterparty_Graph: "IATI provider-org -> receiver-org cycle graph (deduped via provider-activity-id) + SAM foreign physical HQ clusters (Chung-Lu penalized) + GLEIF LEI parent/subsidiary ownership"
+
+zero_token_detectors:
+  - d11a_pio_onion_layering
+  - d11b_usaspending_vs_iati_reporting_gap
+  - d11c_foreign_sole_source_and_co_location_anomaly
+
+license_fence:
+  public_hf_allowed:
+    - cc-zero
+    - other-pd
+    - odc-pddl
+    - cc-by
+    - odc-by
+  local_only_fenced:
+    - other-at
+    - cc-by-nc
+    - NONE
+    - notspecified
+
+mandatory_harmless_accounting_checklist:
+  - code: POOLED_MULTI_DONOR_TRUST_FUND
+    title: "Pooled Multi-Donor Trust Funds & Unearmarked Core Contributions (IATI B01/B02)"
+    requirement: >
+      Verify whether USAID/State funds enter unearmarked core budgets or pooled multi-donor trust funds
+      (e.g., Global Fund, GAVI, World Bank IDA/WBTF, UN MPTF, OCHA CBPF) where U.S. dollars are commingled
+      and cannot be traced 1:1 to a single downstream sub-grant; evaluate pro-rata pool outflows instead.
+  - code: IN_KIND_FOOD_AND_MEDICAL_COMMODITIES
+    title: "In-Kind Food & Pooled Medical Commodity Procurement (CFDA 98.007 / WFP / Global Fund)"
+    requirement: >
+      Distinguish direct commodity procurement and ocean freight (Title II Food for Peace 98.007, WFP food
+      baskets, GAVI vaccines, Global Fund ARVs/bednets, KEMSA/RMS parastatal medical supply chains) from
+      cash pass-through grants; high direct expenditure (IATI type=4) and zero FSRS are normal for commodities.
+  - code: STATUTORY_UN_PSC_AND_ICR_CHARTERS
+    title: "Standard UN 7%-13% Program Support Cost (PSC) / Indirect Cost Recovery (ICR) Charters"
+    requirement: >
+      Single-tier UN statutory PSC/ICR rates (typically 7%-8% for UN Secretariat/UNDP/UNICEF/WFP, up to
+      13% for specialized technical agencies like WHO/FAO) are charter-mandated and non-anomalous; flag ONLY
+      undisclosed multi-hop PSC stacking (>= 2 PIO layers) or reciprocal PIO-to-PIO loops.
+  - code: CALENDAR_VS_FEDERAL_FY_AND_IATI_LAG
+    title: "Calendar-Year (Jan-Dec UN) vs. U.S. Federal FY (Oct-Sep) & IATI Publication Lags"
+    requirement: >
+      Reconcile U.S. Federal FY (Oct 1-Sep 30) obligations/disbursements against UN calendar-year (Jan 1-Dec 31)
+      IATI transactions strictly over rolling 3-year windows and exclude the most recent 6-9 months from gap
+      alerts to absorb standard multi-year commitment-to-disbursement and IATI quarterly publication lags.

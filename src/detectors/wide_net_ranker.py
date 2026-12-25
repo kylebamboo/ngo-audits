@@ -347,10 +347,16 @@ def mine_closed_flow_triangles(
             m3_meta = conn.execute(
                 f"""
                 WITH p7a_edges AS (
-                    SELECT DISTINCT ein, person_name_norm, tax_year
+                    SELECT
+                        ein,
+                        person_name_norm,
+                        tax_year,
+                        MAX(COALESCE(reportable_comp_org, 0.0)) AS comp_org,
+                        MAX(COALESCE(reportable_comp_related, 0.0)) AS comp_rltd
                     FROM read_parquet([{p7a_sql}], union_by_name=true)
                     WHERE person_name_norm IS NOT NULL AND LENGTH(person_name_norm) >= 6
                       AND person_name_norm NOT LIKE '%UNKNOWN%'
+                    GROUP BY 1, 2, 3
                 ),
                 p_deg AS (
                     SELECT person_name_norm, COUNT(DISTINCT ein) AS d_person
@@ -362,6 +368,12 @@ def mine_closed_flow_triangles(
                 ),
                 total_e AS (SELECT COUNT(*) AS n_edges FROM (SELECT DISTINCT ein, person_name_norm FROM p7a_edges)),
                 {sr_cte},
+                grantee_rev AS (
+                    SELECT ein, MAX(COALESCE(total_revenue, 0.0)) AS max_tot_rev
+                    FROM read_parquet('{_esc(parquet_root / "irs990" / "year=*" / "irs990_core.parquet")}', union_by_name=true)
+                    WHERE ein IS NOT NULL
+                    GROUP BY 1
+                ),
                 sched_i_agg AS (
                     SELECT
                         ein AS grantor_ein,
@@ -369,6 +381,7 @@ def mine_closed_flow_triangles(
                         ANY_VALUE(recipient_name) AS grantee_name,
                         MIN(tax_year) AS min_yr,
                         MAX(tax_year) AS max_yr,
+                        COUNT(DISTINCT tax_year) AS grant_years,
                         SUM(COALESCE(cash_grant_amt, 0.0) + COALESCE(noncash_assist_amt, 0.0)) AS grant_usd
                     FROM read_parquet([{si_sql}], union_by_name=true)
                     WHERE recipient_ein IS NOT NULL AND LENGTH(REGEXP_REPLACE(recipient_ein, '[^0-9]', '', 'g')) = 9
@@ -390,7 +403,12 @@ def mine_closed_flow_triangles(
                     si.max_yr,
                     ROUND(si.grant_usd, 2) AS flow_usd,
                     ROUND(go.tot_out, 2) AS grantor_tot_out,
-                    ROUND(gi.tot_in, 2) AS grantee_tot_in
+                    ROUND(gi.tot_in, 2) AS grantee_tot_in,
+                    ROUND(p1.comp_org, 2) AS comp_grantor_usd,
+                    ROUND(p2.comp_org, 2) AS comp_grantee_usd,
+                    ROUND(GREATEST(p1.comp_rltd, p2.comp_rltd), 2) AS related_org_comp_col_e,
+                    ROUND(COALESCE(gr.max_tot_rev, 0.0), 2) AS grantee_max_rev_usd,
+                    si.grant_years
                 FROM sched_i_agg si
                 INNER JOIN p7a_edges p1 ON si.grantor_ein = p1.ein AND p1.tax_year BETWEEN si.min_yr - 1 AND si.max_yr + 1
                 INNER JOIN p7a_edges p2 ON si.grantee_ein = p2.ein AND p1.person_name_norm = p2.person_name_norm
@@ -402,16 +420,23 @@ def mine_closed_flow_triangles(
                 LEFT JOIN sr_pairs sr ON si.grantor_ein = sr.e1 AND si.grantee_ein = sr.e2
                 LEFT JOIN grantor_tot go ON si.grantor_ein = go.grantor_ein
                 LEFT JOIN grantee_tot gi ON si.grantee_ein = gi.grantee_ein
+                LEFT JOIN grantee_rev gr ON si.grantee_ein = gr.ein
                 WHERE si.grantor_ein <> si.grantee_ein
                   AND sr.e1 IS NULL
-                QUALIFY ROW_NUMBER() OVER (PARTITION BY si.grantor_ein, si.grantee_ein, p1.person_name_norm ORDER BY si.grant_usd DESC) = 1
-                ORDER BY si.grant_usd DESC
+                QUALIFY ROW_NUMBER() OVER (
+                    PARTITION BY si.grantor_ein, si.grantee_ein, p1.person_name_norm
+                    ORDER BY (CASE WHEN p1.comp_org > 0 AND p2.comp_org > 0 AND GREATEST(p1.comp_rltd, p2.comp_rltd) = 0 THEN 1 ELSE 0 END) DESC, si.grant_usd DESC
+                ) = 1
+                ORDER BY (CASE WHEN p1.comp_org > 0 AND p2.comp_org > 0 AND GREATEST(p1.comp_rltd, p2.comp_rltd) = 0 THEN 1 ELSE 0 END) DESC, si.grant_usd DESC
                 LIMIT 250
                 """
             ).fetchall()
 
             for r in m3_meta:
-                g_ein, r_ein, r_nm, person, d_p, d_u, d_w, n_e, min_yr, max_yr, flow, g_out, r_in = r
+                (
+                    g_ein, r_ein, r_nm, person, d_p, d_u, d_w, n_e, min_yr, max_yr, flow, g_out, r_in,
+                    comp_grantor, comp_grantee, comp_col_e, g_max_rev, grant_yrs,
+                ) = r
                 mu, i_bits = compute_typed_chung_lu_surprise(
                     edge_count_1=int(n_e),
                     deg_u_1=int(d_u),
@@ -422,7 +447,13 @@ def mine_closed_flow_triangles(
                 c_fwd = float(flow) / float(g_out) if g_out and float(g_out) > 0 else 0.0
                 c_rev = float(flow) / float(r_in) if r_in and float(r_in) > 0 else 0.0
                 excl = math.sqrt(max(0.0, min(1.0, c_rev)) * max(min(1.0, c_fwd), 0.05))
-                weight = i_bits * (0.5 + 0.5 * excl)
+                unreported_dual_pay = bool(float(comp_grantor or 0.0) > 0 and float(comp_grantee or 0.0) > 0 and float(comp_col_e or 0.0) == 0.0)
+                avg_annual_grant = float(flow) / max(int(grant_yrs or 1), 1)
+                dep_ratio = min(1.0, avg_annual_grant / float(g_max_rev)) if g_max_rev and float(g_max_rev) > 0 else 0.0
+                # High-precision discriminators: dual-salary without Col E disclosure + >=25% grantee funding dependency
+                dual_mult = 1.5 if unreported_dual_pay else 1.0
+                dep_mult = 1.25 if dep_ratio >= 0.25 else 1.0
+                weight = i_bits * (0.5 + 0.5 * excl) * dual_mult * dep_mult
                 triangles.append(
                     {
                         "motif_type": "M3_SHARED_OFFICER_UNDISCLOSED_GRANT_TRIANGLE",
@@ -445,6 +476,11 @@ def mine_closed_flow_triangles(
                         "triangle_weight": round(weight, 4),
                         "min_year": int(min_yr) if min_yr else None,
                         "max_year": int(max_yr) if max_yr else None,
+                        "comp_grantor_usd": float(comp_grantor or 0.0),
+                        "comp_grantee_usd": float(comp_grantee or 0.0),
+                        "related_org_comp_col_e": float(comp_col_e or 0.0),
+                        "unreported_dual_pay_flag": unreported_dual_pay,
+                        "grantee_funding_dependency": round(dep_ratio, 4),
                     }
                 )
 
@@ -606,8 +642,19 @@ def mine_closed_flow_triangles(
             ("triangle_weight", pa.float64()),
             ("min_year", pa.int32()),
             ("max_year", pa.int32()),
+            ("comp_grantor_usd", pa.float64()),
+            ("comp_grantee_usd", pa.float64()),
+            ("related_org_comp_col_e", pa.float64()),
+            ("unreported_dual_pay_flag", pa.bool_()),
+            ("grantee_funding_dependency", pa.float64()),
         ]
     )
+    for t in triangles:
+        t.setdefault("comp_grantor_usd", 0.0)
+        t.setdefault("comp_grantee_usd", 0.0)
+        t.setdefault("related_org_comp_col_e", 0.0)
+        t.setdefault("unreported_dual_pay_flag", False)
+        t.setdefault("grantee_funding_dependency", 0.0)
     tbl = pa.Table.from_pylist(triangles, schema=schema)
     dst = leads_dir / "closed_flow_triangles.parquet"
     write_arrow_sorted_zstd_parquet(
@@ -795,19 +842,30 @@ def compute_wide_net_surprise_rankings(
                 FROM read_parquet('{_esc(sec_p)}')
                 WHERE in_companyfacts = TRUE AND entity_name_norm IS NOT NULL AND LENGTH(entity_name_norm) >= 5
             ),
-            fac_agg AS (
+            fac_yr_sefa AS (
                 SELECT
                     auditee_ein AS ein,
-                    COUNT(DISTINCT audit_year) AS fac_years,
-                    SUM(CASE WHEN TRY_CAST(findings_count_raw AS INTEGER) > 0 THEN TRY_CAST(findings_count_raw AS INTEGER) ELSE 0 END) AS fac_findings
+                    audit_year,
+                    SUM(COALESCE(CAST(award_amount AS DOUBLE), 0.0)) AS yr_sefa_usd,
+                    SUM(CASE WHEN TRY_CAST(findings_count_raw AS INTEGER) > 0 THEN TRY_CAST(findings_count_raw AS INTEGER) ELSE 0 END) AS yr_findings
                 FROM read_parquet('{_esc(fac_p)}')
                 WHERE auditee_ein IS NOT NULL
+                GROUP BY 1, 2
+            ),
+            fac_agg AS (
+                SELECT
+                    ein,
+                    COUNT(DISTINCT audit_year) AS fac_years,
+                    SUM(yr_findings) AS fac_findings,
+                    MAX(yr_sefa_usd) AS max_fac_all_agency_sefa
+                FROM fac_yr_sefa
                 GROUP BY 1
             ),
             irs_agg AS (
                 SELECT
                     ein,
                     COUNT(DISTINCT tax_year) AS irs990_years,
+                    MAX(COALESCE(total_revenue, 0.0)) AS max_990_total_rev,
                     AVG(CASE WHEN total_expenses_part_ix > 0 THEN COALESCE(mgmt_general_expenses, 0.0) / total_expenses_part_ix END) AS avg_mg_ratio,
                     AVG(CASE WHEN total_expenses_part_ix > 0 THEN COALESCE(other_fees_part_ix_11g, 0.0) / total_expenses_part_ix END) AS avg_11g_ratio
                 FROM read_parquet('{_esc(core_glob)}', union_by_name=true)
@@ -821,6 +879,7 @@ def compute_wide_net_surprise_rankings(
                 SELECT
                     spons_dfe_ein AS ein,
                     COUNT(DISTINCT plan_year) AS dol_years,
+                    MAX(COALESCE(us_active_headcount_proxy, 0.0)) AS max_erisa_active,
                     MAX(CASE WHEN has_esop_plan THEN 1 ELSE 0 END) AS has_esop,
                     MAX(CASE WHEN has_party_in_interest_violation OR has_defaulted_loan THEN 1 ELSE 0 END) AS erisa_flag
                 FROM read_parquet('{_esc(dol_p)}')
@@ -894,7 +953,9 @@ def compute_wide_net_surprise_rankings(
                 u.is_sba_8a_anc,
                 COALESCE(fac.fac_years, 0) AS fac_years,
                 COALESCE(fac.fac_findings, 0) AS fac_findings,
+                COALESCE(fac.max_fac_all_agency_sefa, 0.0) AS max_fac_all_agency_sefa,
                 COALESCE(irs.irs990_years, 0) AS irs990_years,
+                COALESCE(irs.max_990_total_rev, 0.0) AS max_990_total_rev,
                 irs.avg_mg_ratio,
                 irs.avg_11g_ratio,
                 (
@@ -905,6 +966,7 @@ def compute_wide_net_surprise_rankings(
                     OR REGEXP_MATCHES(UPPER(COALESCE(u.display_name, '')), '(MOODY''?S ANALYTICS|S&P GLOBAL|BLOOMBERG|THOMSON REUTERS|REED ELSEVIER|LEXISNEXIS|MICROSOFT|ORACLE|SALESFORCE|GOOGLE|AMAZON WEB|CARGILL)')
                 ) AS is_sec_10k,
                 GREATEST(COALESCE(dol.dol_years, 0), COALESCE(dol_par.dol_years, 0)) AS dol_years,
+                GREATEST(COALESCE(dol.max_erisa_active, 0.0), COALESCE(dol_par.max_erisa_active, 0.0)) AS max_erisa_active,
                 COALESCE(dol.erisa_flag, 0) AS erisa_flag,
                 COALESCE(d01.d01_score, 0.0) AS d01_score,
                 COALESCE(d02.d02_var_usd, 0.0) AS d02_var_usd,
@@ -940,13 +1002,24 @@ def compute_wide_net_surprise_rankings(
             """
         ).fetchall()
 
+        # Optional v1.7b Family F7 (IATI + UN-OCHA FTS Multilateral/Foreign transparency metrics)
+        f7_p = leads_dir / "d11_f7_entity_metrics.parquet"
+        f7_by_uei: dict[str, tuple[bool, float]] = {}
+        if f7_p.exists():
+            for u_f7, obs_f7, p_f7 in conn.execute(
+                f"SELECT UPPER(TRIM(uei)), f7_observable, f7_p_value FROM read_parquet('{_esc(f7_p)}')"
+            ).fetchall():
+                if u_f7:
+                    f7_by_uei[str(u_f7)] = (bool(obs_f7), float(p_f7))
+
     # Compute within-archetype empirical upper-tail p-values, CCT family p-values, effective-DOF Fisher,
     # archetype-specific ScrutinyIndex, and per-archetype Benjamini-Hochberg q-values.
     cols = [
         "uei", "canonical_entity_id", "eff_ein", "display_name", "entity_class", "rescued_from_conflict",
         "country_code", "oblig_nom", "oblig_2026", "eff_outlay_usd", "award_count", "distinct_offices",
         "distinct_agencies", "valid_contr_usd", "sole_source_usd", "is_sba_8a_anc", "fac_years",
-        "fac_findings", "irs990_years", "avg_mg_ratio", "avg_11g_ratio", "is_sec_10k", "dol_years",
+        "fac_findings", "max_fac_all_agency_sefa", "irs990_years", "max_990_total_rev", "avg_mg_ratio",
+        "avg_11g_ratio", "is_sec_10k", "dol_years", "max_erisa_active",
         "erisa_flag", "d01_score", "d02_var_usd", "d03_score", "d04_fac_score", "d04_loe_score",
         "d05_score", "d10a_flag", "d10b_score", "max_tri_weight", "tri_count", "is_fa_multilateral",
     ]
@@ -1050,6 +1123,9 @@ def compute_wide_net_surprise_rankings(
             f6_list = [x for x in (p_f6_a[j], p_f6_b[j], p_f6_c[j]) if x is not None]
             if f6_list:
                 fam_p["F6_TOPO_CONTROL"] = cauchy_combine_pvalues(f6_list)
+            f7_hit = f7_by_uei.get(str(r["uei"]).upper())
+            if f7_hit and f7_hit[0]:
+                fam_p["F7_IATI_OCHA"] = float(min(max(f7_hit[1], 1e-12), 1.0))
 
             p_comb, bits_uncap, bits_cap, active_fams = effective_dof_fisher(list(fam_p.values()), b_max=b_max)
             class_p_combs.append(p_comb)
@@ -1078,6 +1154,17 @@ def compute_wide_net_surprise_rankings(
                 )
 
             oblig_26 = float(r["oblig_2026"])
+            # EnterpriseScale prevents multi-billion national-lab/domestic giants with a small FA slice
+            # (e.g. Battelle $58.5M FA slice / multi-billion DOE+990 enterprise) from occupying mid-tier slots!
+            enterprise_scale = max(
+                oblig_26,
+                float(r["max_990_total_rev"] or 0.0),
+                float(r["max_fac_all_agency_sefa"] or 0.0),
+                float(r["max_erisa_active"] or 0.0) * 150_000.0,
+            )
+            if enterprise_scale > oblig_26 * 2.0:
+                scrutiny += 0.5 * math.log1p(enterprise_scale / max(oblig_26, 1_000_000.0))
+
             mat_factor = math.log1p(oblig_26 / 1_000_000.0) ** gamma
             # Use capped leaderboard bits (`B_max = 6.0` per family) for diversity in S(i),
             # while keeping `combined_p_value` & `archetype_bh_q_value` strictly uncapped!
@@ -1088,11 +1175,11 @@ def compute_wide_net_surprise_rankings(
 
             band = (
                 "BAND_GT_500M"
-                if oblig_26 >= 500_000_000.0
+                if enterprise_scale >= 500_000_000.0
                 else "BAND_75M_500M"
-                if oblig_26 >= 75_000_000.0
+                if enterprise_scale >= 75_000_000.0
                 else "BAND_5M_75M"
-                if oblig_26 >= 5_000_000.0
+                if enterprise_scale >= 5_000_000.0
                 else "BAND_1M_5M"
             )
             class_rows.append(
@@ -1107,6 +1194,7 @@ def compute_wide_net_surprise_rankings(
                     "magnitude_band": band,
                     "oblig_nominal_usd": round(float(r["oblig_nom"]), 2),
                     "oblig_const_2026_usd": round(oblig_26, 2),
+                    "enterprise_scale_usd": round(enterprise_scale, 2),
                     "distinct_offices": d_off,
                     "fac_years": fac_y,
                     "irs990_years": irs_y,
@@ -1140,6 +1228,7 @@ def compute_wide_net_surprise_rankings(
             ("magnitude_band", pa.string()),
             ("oblig_nominal_usd", pa.float64()),
             ("oblig_const_2026_usd", pa.float64()),
+            ("enterprise_scale_usd", pa.float64()),
             ("distinct_offices", pa.int32()),
             ("fac_years", pa.int32()),
             ("irs990_years", pa.int32()),

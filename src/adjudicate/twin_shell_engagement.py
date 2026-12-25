@@ -481,10 +481,10 @@ def build_twin_shell_workpaper_binder(
             "fac_single_audits_2018_plus": fac_summary,
         },
         "audit_questions_for_3_labs": [
-            "1. Tax-Boundary Award Routing: Does the cluster systematically route FAR contracts (CONT_AWD) into for-profit John Snow, Inc. (UJEKQ1HZQCW5) while routing cooperative agreements/grants (ASST_NON) into 501(c)(3) twins JSI Research & Training Institute (04-2679824) and World Education (13-1804349), and how do $284.45M in Part VII-B payments and $59.09M in Schedule L transactions reconcile across Schedule R?",
-            "2. Same-Roof Pass-Through Inflation: JSI Research & Training Institute logged $12.65M in FSRS sub-awards to World Education, Inc. at the exact same street address (44 Farnsworth St); verify whether Schedule R properly discloses their shared control and how this affects field pass-through ratios.",
-            "3. Shared Executive Compensation & Combined LOE: Do executives paid across both related organizations report plausible combined weekly hours and properly disclose related-org compensation under IRS Form 990 Part VII / IRC § 4958, or are there undisclosed cost-allocation/PBC gaps (e.g., shared-service cost allocation methodology, intercompany lease/management fee arms-length benchmarks, John Snow Inc. DOL 5500 post-2022 reporting)?",
-            "4. Harmless Accounting Checklist: Explicitly evaluate NICRA / 2 CFR § 200.414 shared-service cost allocation, FASB ASU 2016-14, Schedule R transparency, and standard nonprofit-for-profit sister affiliate structures before reaching DISCREPANCY_CONFIRMED vs BENIGN_ACCOUNTING vs INSUFFICIENT_EVIDENCE.",
+            f"1. Tax-Boundary Award Routing ({phy_addr_norm}): Does the cluster systematically route FAR contracts (CONT_AWD) into for-profit co-tenants while routing cooperative agreements/grants (ASST_NON) into 501(c)(3) co-tenants, and how do Part VII-B payments and Schedule L transactions reconcile across Schedule R?",
+            f"2. Same-Roof Pass-Through Inflation ({phy_addr_norm}): Verify whether any FSRS sub-awards between co-located UEIs at this exact street address are properly disclosed as Schedule R affiliates or represent unrelated consortium partners, and assess the impact on field pass-through ratios.",
+            "3. Shared Executive Compensation, ERISA Plan Continuity & Combined LOE: Do executives paid across multiple co-located entities report plausible combined weekly hours and consistent related-org compensation under Form 990 Part VII / IRC § 4958, and do DOL Form 5500 filings show clean plan-transfer or final-filing trails?",
+            "4. Harmless Accounting Checklist: Explicitly evaluate NICRA / 2 CFR § 200.414 shared-service cost allocation, FASB ASU 2016-14, Schedule R transparency, and standard nonprofit/consortium co-location structures before reaching DISCREPANCY_CONFIRMED vs BENIGN_ACCOUNTING vs INSUFFICIENT_EVIDENCE.",
         ],
     }
     return binder

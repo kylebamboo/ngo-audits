@@ -81,6 +81,8 @@ def parse_990_supplemental_narratives(raw_xml: bytes) -> dict[str, Any]:
     total_employees: int | None = None
     total_revenue: float | None = None
     total_expenses: float | None = None
+    business_relationship_ind: bool | None = None
+    family_relationship_ind: bool | None = None
 
     sched_l_part_v: list[dict[str, str]] = []
     sched_r_part_vii: list[dict[str, str]] = []
@@ -93,6 +95,12 @@ def parse_990_supplemental_narratives(raw_xml: bytes) -> dict[str, Any]:
             emp_raw = _child_text(sec, "TotalEmployeeCnt", "TotalNbrEmployees")
             if emp_raw and emp_raw.lstrip("-").isdigit():
                 total_employees = int(emp_raw)
+            biz_rel_raw = _child_text(sec, "BusinessRelationshipInd", "FamilyOrBusinessRln", "FamilyOrBusinessRlnInd")
+            fam_rel_raw = _child_text(sec, "FamilyRelationshipInd")
+            if biz_rel_raw is not None:
+                business_relationship_ind = biz_rel_raw.strip().lower() in ("1", "true", "x", "yes")
+            if fam_rel_raw is not None:
+                family_relationship_ind = fam_rel_raw.strip().lower() in ("1", "true", "x", "yes")
             rev_raw = _child_text(sec, "CYTotalRevenueAmt", "TotalRevenueCurrentYear")
             exp_raw = _child_text(sec, "CYTotalExpensesAmt", "TotalExpensesCurrentYear")
             if rev_raw:
@@ -141,6 +149,8 @@ def parse_990_supplemental_narratives(raw_xml: bytes) -> dict[str, Any]:
         "total_employee_cnt": total_employees,
         "total_revenue": total_revenue,
         "total_expenses": total_expenses,
+        "business_relationship_ind": business_relationship_ind,
+        "family_relationship_ind": family_relationship_ind,
         "schedule_l_part_v_narratives": sched_l_part_v,
         "schedule_r_part_vii_narratives": sched_r_part_vii,
         "schedule_o_total_entries": sched_o_total_count,
@@ -296,6 +306,7 @@ def check_dol_erisa_plan_migration(
                                         "spons_dfe_pn": (row.get("SPONS_DFE_PN") or "").strip(),
                                         "sponsor_name": (row.get("SPONSOR_DFE_NAME") or "").strip(),
                                         "plan_name": (row.get("PLAN_NAME") or "").strip(),
+                                        "type_plan_entity_cd": (row.get("TYPE_PLAN_ENTITY_CD") or "").strip(),
                                         "final_filing_ind": (row.get("FINAL_FILING_IND") or "").strip(),
                                         "tot_active_partcp_cnt": row.get("TOT_ACTIVE_PARTCP_CNT"),
                                         "tot_partcp_boy_cnt": row.get("TOT_PARTCP_BOY_CNT"),
