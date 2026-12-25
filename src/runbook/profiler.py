@@ -39,6 +39,35 @@ def profile_entity(
     core_glob = parquet_root / "irs990" / "year=*" / "irs990_core.parquet"
     sr_glob = parquet_root / "irs990" / "year=*" / "irs990_schedules_r.parquet"
     dom_sr_p = domestic_dir / "irs990_schedules_r.parquet"
+    sec_ent_p = parquet_root / "sec_edgar" / "sec_prime_entities.parquet"
+    dol_p = parquet_root / "dol_form5500" / "forprofit_erisa_annual.parquet"
+    cw_p = parquet_root / "normalized" / "entity_crosswalk.parquet"
+
+    # Auto-detect FOR_PROFIT commercial / SEC / ERISA prime EINs and mount packs/for_profit_prime.yaml!
+    with memory_duckdb() as _chk:
+        is_fp = False
+        if sec_ent_p.exists():
+            if _chk.execute(
+                f"SELECT 1 FROM read_parquet('{_esc(sec_ent_p)}') WHERE ein = ? LIMIT 1", [clean_ein]
+            ).fetchone():
+                is_fp = True
+        if not is_fp and cw_p.exists():
+            crow = _chk.execute(
+                f"SELECT entity_class FROM read_parquet('{_esc(cw_p)}') WHERE ein = ? LIMIT 1", [clean_ein]
+            ).fetchone()
+            if crow and crow[0] == "FOR_PROFIT":
+                is_fp = True
+        if not is_fp and dol_p.exists() and bmf_p.exists():
+            in_bmf = _chk.execute(
+                f"SELECT 1 FROM read_parquet('{_esc(bmf_p)}') WHERE ein = ? LIMIT 1", [clean_ein]
+            ).fetchone()
+            in_dol = _chk.execute(
+                f"SELECT 1 FROM read_parquet('{_esc(dol_p)}') WHERE spons_dfe_ein = ? LIMIT 1", [clean_ein]
+            ).fetchone()
+            if in_dol and not in_bmf:
+                is_fp = True
+        if is_fp:
+            return profile_forprofit_prime(clean_ein, parquet_root=parquet_root)
 
     bmf_info: dict[str, Any] = {}
     core_stats: dict[str, Any] = {"filing_years": 0, "tier2_hydrated": False, "max_sched_f": 0.0, "max_expenses": 0.0}
@@ -245,6 +274,184 @@ def profile_entity(
         "unmounted_domain_packs": unmounted_packs,
         "slot_bindings": slot_bindings,
         "needs_schedule_hydration": needs_hydration,
+    }
+
+
+def profile_forprofit_prime(
+    identifier: str,
+    *,
+    parquet_root: Path = PARQUET_DIR,
+) -> dict[str, Any]:
+    """Emit a zero-token `entity_profile.json` capability manifest for any FOR_PROFIT prime (UEI, EIN, CIK, or ticker).
+
+    Automatically mounts `packs/for_profit_prime.yaml`, classifies `PUBLIC_SEC_FILER` vs `PRIVATE_ERISA_ESOP_FILER`,
+    and binds the 4-item For-Profit Harmless Accounting Checklist.
+    """
+    raw_id = identifier.strip().upper()
+    digits_id = re.sub(r"[^0-9]", "", raw_id)
+    norm_dir = parquet_root / "normalized"
+    cw_p = norm_dir / "entity_crosswalk.parquet"
+    dol_p = parquet_root / "dol_form5500" / "forprofit_erisa_annual.parquet"
+    sec_ent_p = parquet_root / "sec_edgar" / "sec_prime_entities.parquet"
+    sec_fin_p = parquet_root / "sec_edgar" / "sec_prime_financials.parquet"
+
+    cw_info: dict[str, Any] = {}
+    sec_info: dict[str, Any] = {}
+    dol_info: dict[str, Any] = {}
+
+    with memory_duckdb() as conn:
+        if sec_ent_p.exists():
+            srow = conn.execute(
+                f"""
+                SELECT cik, ein, ticker, entity_name, entity_name_norm, sic, sic_description, latest_10k_date
+                FROM read_parquet('{_esc(sec_ent_p)}')
+                WHERE upper(COALESCE(ticker, '')) = ?
+                   OR cik = ?
+                   OR ein = ?
+                LIMIT 1
+                """,
+                [raw_id, digits_id.zfill(10) if digits_id else "", digits_id.zfill(9) if digits_id else ""],
+            ).fetchone()
+            if srow:
+                sec_info = {
+                    "cik": srow[0],
+                    "ein": srow[1],
+                    "ticker": srow[2],
+                    "entity_name": srow[3],
+                    "entity_name_norm": srow[4],
+                    "sic": srow[5],
+                    "sic_description": srow[6],
+                    "latest_10k_date": srow[7],
+                }
+                if sec_fin_p.exists():
+                    frow = conn.execute(
+                        f"""
+                        SELECT MAX(fiscal_year), MAX(gross_revenue_usd), MAX(federal_fa_revenue_share)
+                        FROM read_parquet('{_esc(sec_fin_p)}')
+                        WHERE cik = ?
+                        """,
+                        [srow[0]],
+                    ).fetchone()
+                    if frow and frow[0]:
+                        sec_info["latest_fy"] = int(frow[0])
+                        sec_info["max_gross_revenue_usd"] = float(frow[1] or 0.0)
+                        sec_info["max_federal_fa_revenue_share"] = float(frow[2] or 0.0)
+
+        if cw_p.exists():
+            crow = conn.execute(
+                f"""
+                SELECT canonical_entity_id, ein, duns, uei, canonical_name_norm, entity_class
+                FROM read_parquet('{_esc(cw_p)}')
+                WHERE upper(COALESCE(uei, '')) = ?
+                   OR ein = ?
+                   OR canonical_name_norm LIKE ?
+                ORDER BY (entity_class = 'FOR_PROFIT') DESC
+                LIMIT 1
+                """,
+                [
+                    raw_id,
+                    (sec_info.get("ein") or (digits_id.zfill(9) if len(digits_id) == 9 else "")),
+                    f"%{raw_id}%" if len(raw_id) >= 4 else "__NO_MATCH__",
+                ],
+            ).fetchone()
+            if crow:
+                cw_info = {
+                    "canonical_entity_id": crow[0],
+                    "ein": crow[1],
+                    "duns": crow[2],
+                    "uei": crow[3],
+                    "canonical_name_norm": crow[4],
+                    "entity_class": crow[5],
+                }
+
+        lookup_ein = sec_info.get("ein") or cw_info.get("ein") or (digits_id.zfill(9) if len(digits_id) == 9 else None)
+        if dol_p.exists():
+            drow = conn.execute(
+                f"""
+                SELECT
+                    spons_dfe_ein,
+                    MAX(sponsor_name_norm) AS nm,
+                    COUNT(DISTINCT plan_year) AS yrs,
+                    MAX(plan_year) AS max_yr,
+                    MAX(CASE WHEN has_esop_plan THEN 1 ELSE 0 END) = 1 AS is_esop,
+                    MAX(us_active_headcount_proxy) AS peak_hc,
+                    MAX(esop_emplr_sec_eoy_usd) AS peak_esop_sec,
+                    MAX(CASE WHEN has_party_in_interest_violation OR has_defaulted_loan THEN 1 ELSE 0 END) = 1 AS comp_flag
+                FROM read_parquet('{_esc(dol_p)}')
+                WHERE spons_dfe_ein = ?
+                   OR upper(COALESCE(match_anchor, '')) = ?
+                   OR sponsor_name_norm LIKE ?
+                GROUP BY spons_dfe_ein
+                ORDER BY peak_hc DESC NULLS LAST
+                LIMIT 1
+                """,
+                [
+                    lookup_ein or "",
+                    raw_id,
+                    f"%{cw_info.get('canonical_name_norm', raw_id)[:18]}%" if len(raw_id) >= 4 else "__NO_MATCH__",
+                ],
+            ).fetchone()
+            if drow:
+                dol_info = {
+                    "spons_dfe_ein": drow[0],
+                    "sponsor_name_norm": drow[1],
+                    "plan_years": int(drow[2] or 0),
+                    "latest_plan_year": int(drow[3]) if drow[3] else None,
+                    "has_esop_plan": bool(drow[4]),
+                    "peak_us_active_headcount_proxy": int(drow[5]) if drow[5] is not None else None,
+                    "peak_esop_emplr_sec_usd": float(drow[6]) if drow[6] is not None else None,
+                    "has_erisa_compliance_flag": bool(drow[7]),
+                }
+
+    is_public = bool(sec_info)
+    forprofit_archetype = (
+        "PUBLIC_SEC_FILER"
+        if is_public
+        else ("PRIVATE_ERISA_ESOP_FILER" if dol_info.get("has_esop_plan") else "PRIVATE_COMMERCIAL_PRIME")
+    )
+    return {
+        "identifier": raw_id,
+        "entity_class": "FOR_PROFIT",
+        "org_name": sec_info.get("entity_name") or cw_info.get("canonical_name_norm") or dol_info.get("sponsor_name_norm") or raw_id,
+        "tax_archetype": forprofit_archetype,
+        "inflow_regimes": ["FEDERAL_CONTRACTS_AND_IDVS"],
+        "delivery_topology": "COMMERCIAL_PRIME_AND_SUBAWARDS",
+        "boundary_topology": "SEC_EXHIBIT21_CORPORATE_GROUP" if is_public else "ERISA_SPONSOR_HOLDING_GROUP",
+        "crosswalk": cw_info,
+        "sec_edgar_summary": sec_info,
+        "dol_erisa_summary": dol_info,
+        "mounted_core_workpapers": [
+            "core/wp_01_entity_cluster_scope.yaml",
+            "core/wp_02_governance_and_loe.yaml",
+        ],
+        "mounted_domain_packs": ["packs/for_profit_prime.yaml"],
+        "unmounted_domain_packs": [
+            "packs/federal_2cfr200.yaml",
+            "packs/cross_border_aid.yaml",
+            "packs/c3_c4_advocacy_boundary.yaml",
+            "packs/state_local_procurement.yaml",
+        ],
+        "slot_bindings": {
+            "External_Inflow_Ledger": "usaspending_prime + v_idv_family_rollup (MATOC shared-pool capped)",
+            "Mission_Outflow_Channel": "unified_subawards (FSRS sub-award pass-through ratio)",
+            "Friction_And_Leakage_Pool": (
+                "SEC 10-K XBRL SG&A + buybacks + DEF 14A CEO comp + DOL Form 5500 ERISA"
+                if is_public
+                else "DOL Form 5500 Schedule H/C admin & ESOP equity + FFATA officers 1..5"
+            ),
+            "Insider_Counterparty_Graph": (
+                "SEC Form 4 (Code 'S' vs 'F', aff10b5One) + Exhibit 21 + FFATA officers"
+                if is_public
+                else "DOL Schedule H Part IV party-in-interest + Schedule C providers + FFATA officers"
+            ),
+            "Harmless_Accounting_Checklist": [
+                "FAR_CONTRACT_TYPE_MIX",
+                "NON_US_LOCAL_NATIONAL_ERISA_EXCLUSION",
+                "PORTFOLIO_DIVERSIFICATION_FA_SHARE",
+                "RULE_10B5_1_AND_ESOP_DIVERSIFICATION",
+            ],
+        },
+        "needs_schedule_hydration": False,
     }
 
 

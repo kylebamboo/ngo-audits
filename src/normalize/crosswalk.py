@@ -136,7 +136,10 @@ def _classify_entity(
     country_code: str | None,
     irs_form_type: str | None,
     in_fac: bool,
+    is_sec_commercial: bool = False,
 ) -> str:
+    if is_sec_commercial:
+        return "FOR_PROFIT"
     if _MULTILAT_RE.search(name_norm):
         return "FOREIGN_OR_MULTILATERAL"
     if country_code and country_code not in ("USA", "US", ""):
@@ -460,6 +463,50 @@ def build_entity_crosswalk(
                     if state and len(str(state)) == 2:
                         irs_name_state_to_eins[(name_s, str(state))].add(str(ein))
 
+        # 4b. Load SEC EDGAR hard CIK<->EIN + Exhibit 21 subsidiaries + DOL Form 5500 ERISA anchors (v1.3b)
+        sec_ent_p = p_root / "sec_edgar" / "sec_prime_entities.parquet"
+        sec_ex21_p = p_root / "sec_edgar" / "sec_exhibit21_subsidiaries.parquet"
+        dol_erisa_p = p_root / "dol_form5500" / "forprofit_erisa_annual.parquet"
+        sec_commercial_eins: set[str] = set()
+        sec_ein_to_cik_ticker: dict[str, tuple[str, str, str]] = {}
+        sec_name_to_cik_ein: dict[str, tuple[str, str | None, str, str, str]] = {}
+        dol_name_zip_to_eins: dict[tuple[str, str], set[str]] = defaultdict(set)
+        dol_name_to_eins: dict[str, set[str]] = defaultdict(set)
+
+        if sec_ent_p.exists():
+            for cik, ein, ticker, ename_norm in conn.execute(
+                f"SELECT cik, ein, ticker, entity_name_norm FROM read_parquet('{str(sec_ent_p).replace(chr(39), chr(39)*2)}')"
+            ).fetchall():
+                if ein:
+                    sec_commercial_eins.add(str(ein))
+                    sec_ein_to_cik_ticker[str(ein)] = (str(cik), str(ticker or ""), str(ename_norm or ""))
+                if ename_norm:
+                    sec_name_to_cik_ein[str(ename_norm)] = (
+                        str(cik),
+                        str(ein) if ein else None,
+                        str(ticker or ""),
+                        str(ename_norm),
+                        "SEC_SUBMISSIONS_PARENT",
+                    )
+        if sec_ex21_p.exists():
+            for pcik, pein, ptkr, pnm, snm in conn.execute(
+                f"SELECT parent_cik, parent_ein, parent_ticker, parent_name_norm, subsidiary_name_norm FROM read_parquet('{str(sec_ex21_p).replace(chr(39), chr(39)*2)}')"
+            ).fetchall():
+                if snm and len(str(snm)) >= 5:
+                    sec_name_to_cik_ein.setdefault(
+                        str(snm),
+                        (str(pcik), str(pein) if pein else None, str(ptkr or ""), str(pnm or ""), "SEC_EXHIBIT21_SUBSIDIARY"),
+                    )
+        if dol_erisa_p.exists():
+            for dein, dnm, dz5 in conn.execute(
+                f"SELECT DISTINCT spons_dfe_ein, sponsor_name_norm, sponsor_zip5 FROM read_parquet('{str(dol_erisa_p).replace(chr(39), chr(39)*2)}') WHERE spons_dfe_ein IS NOT NULL"
+            ).fetchall():
+                dnm_s = str(dnm or "").strip()
+                if dnm_s and len(dnm_s) >= 4:
+                    dol_name_to_eins[dnm_s].add(str(dein))
+                    if dz5 and len(str(dz5)) == 5:
+                        dol_name_zip_to_eins[(dnm_s, str(dz5))].add(str(dein))
+
     # --- Step A: Cardinality Circuit Breaker (quarantine before union-find!) ---
     conflicts: list[dict[str, Any]] = []
     quarantined_eins: set[str] = set()
@@ -619,25 +666,72 @@ def build_entity_crosswalk(
         canonical_name = name_candidates[0] if name_candidates else (primary_ein or primary_uei or primary_duns or "UNKNOWN")
         countries = [id_countries[m] for m in members if m in id_countries]
         country = countries[0] if countries else None
+        zips_comp = [id_zips[m] for m in members if m in id_zips and id_zips[m]]
+        comp_zip5 = zips_comp[0] if zips_comp else None
         sources = sorted({s for m in members for s in id_sources.get(m, set())})
 
+        # Three-way UEI <-> EIN <-> CIK & DOL ERISA bridge for FOR_PROFIT primes (strictly 1-to-1, non-990)
+        sec_match = None
+        if primary_ein and primary_ein in sec_ein_to_cik_ticker:
+            scik, stkr, spnm = sec_ein_to_cik_ticker[primary_ein]
+            sec_match = (scik, primary_ein, stkr, spnm, "SEC_HARD_EIN")
+        else:
+            for cand_nm in name_candidates:
+                if cand_nm in sec_name_to_cik_ein:
+                    sec_match = sec_name_to_cik_ein[cand_nm]
+                    break
+        dol_ein_match: str | None = None
+        if primary_ein is None and (country in (None, "USA", "US", "")):
+            for cand_nm in name_candidates:
+                if comp_zip5 and len(dol_name_zip_to_eins.get((cand_nm, comp_zip5), set())) == 1:
+                    cand_e = next(iter(dol_name_zip_to_eins[(cand_nm, comp_zip5)]))
+                    if cand_e not in irs_ein_form_type and cand_e not in used_eins:
+                        dol_ein_match = cand_e
+                        break
+                elif len(dol_name_to_eins.get(cand_nm, set())) == 1:
+                    cand_e = next(iter(dol_name_to_eins[cand_nm]))
+                    if cand_e not in irs_ein_form_type and cand_e not in used_eins:
+                        dol_ein_match = cand_e
+                        break
+            if dol_ein_match:
+                primary_ein = dol_ein_match
+                used_eins.add(primary_ein)
+                sources = sorted(set(sources) | {"DOL_FORM5500_BRIDGE"})
+            elif sec_match and sec_match[1] and sec_match[1] not in irs_ein_form_type and sec_match[1] not in used_eins:
+                if sec_match[4] == "SEC_SUBMISSIONS_PARENT":
+                    primary_ein = sec_match[1]
+                    used_eins.add(primary_ein)
+                    sources = sorted(set(sources) | {"SEC_SUBMISSIONS_EIN_BRIDGE"})
+
+        is_sec_comm = bool(
+            (primary_ein and primary_ein in sec_commercial_eins)
+            or sec_match is not None
+        )
         e_class = _classify_entity(
             ein=primary_ein,
             name_norm=canonical_name,
             country_code=country,
             irs_form_type=irs_ein_form_type.get(primary_ein) if primary_ein else None,
             in_fac=(primary_ein in fac_eins_all) if primary_ein else False,
+            is_sec_commercial=is_sec_comm,
         )
         class_counts[e_class] += 1
 
         anchor = f"ein:{primary_ein}" if primary_ein else (f"uei:{primary_uei}" if primary_uei else f"duns:{primary_duns}")
         entity_id = str(uuid.uuid5(_ENTITY_NS, anchor))
-        evidence = {
+        evidence: dict[str, Any] = {
             "sources": sources,
             "all_ueis": ueis,
             "all_duns": duns_list,
             "country": country,
         }
+        if sec_match is not None:
+            evidence["sec_cik"] = sec_match[0]
+            evidence["sec_ticker"] = sec_match[2]
+            evidence["sec_parent_name"] = sec_match[3]
+            evidence["sec_bridge_method"] = sec_match[4]
+        if dol_ein_match is not None:
+            evidence["dol_erisa_ein"] = dol_ein_match
         crosswalk_rows.append(
             {
                 "canonical_entity_id": entity_id,

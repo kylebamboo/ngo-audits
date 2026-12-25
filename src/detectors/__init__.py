@@ -12,6 +12,7 @@ from detectors.d03_award_reincarnation import AwardReincarnationDetector
 from detectors.d04_capacity_and_notch_bunching import CapacityAndNotchBunchingDetector
 from detectors.d05_table_clone_and_entropy import TableCloneAndEntropyDetector
 from detectors.d08_redaction_share_drift import RedactionShareDriftDetector
+from detectors.d09_forprofit_retention_and_insider import ForProfitRetentionAndInsiderDetector
 
 ALL_DETECTORS: tuple[type[DetectorPlugin], ...] = (
     VanishingFieldDollarDetector,
@@ -20,6 +21,7 @@ ALL_DETECTORS: tuple[type[DetectorPlugin], ...] = (
     CapacityAndNotchBunchingDetector,
     TableCloneAndEntropyDetector,
     RedactionShareDriftDetector,
+    ForProfitRetentionAndInsiderDetector,
 )
 
 __all__ = [
@@ -34,4 +36,5 @@ __all__ = [
     "CapacityAndNotchBunchingDetector",
     "TableCloneAndEntropyDetector",
     "RedactionShareDriftDetector",
+    "ForProfitRetentionAndInsiderDetector",
 ]

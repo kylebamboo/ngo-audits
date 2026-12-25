@@ -13,6 +13,7 @@ from common.parquet_io import memory_duckdb, write_arrow_sorted_zstd_parquet
 from detectors import (
     AwardReincarnationDetector,
     CapacityAndNotchBunchingDetector,
+    ForProfitRetentionAndInsiderDetector,
     RedactionShareDriftDetector,
     TableCloneAndEntropyDetector,
     TerminationLedgerMismatchDetector,
@@ -543,6 +544,188 @@ def run_live_m3_tournament(
             """
         )
 
+        # ---- d09 views: Beltway FOR_PROFIT prime retention/ESOP drift (d09a) & pre-termination Form 4 cluster (d09b) ----
+        dol_erisa_p = p_root / "dol_form5500" / "forprofit_erisa_annual.parquet"
+        sec_fin_p = p_root / "sec_edgar" / "sec_prime_financials.parquet"
+        sec_ex21_p = p_root / "sec_edgar" / "sec_exhibit21_subsidiaries.parquet"
+        sec_f4_p = p_root / "sec_edgar" / "sec_form4_insider_trades.parquet"
+        sec_ent_p = p_root / "sec_edgar" / "sec_prime_entities.parquet"
+        unif_sub_p = norm_dir / "unified_subawards.parquet"
+
+        if dol_erisa_p.exists() or sec_fin_p.exists():
+            esc_dol = str(dol_erisa_p).replace("'", "''")
+            esc_sfin = str(sec_fin_p).replace("'", "''")
+            esc_sub = str(unif_sub_p).replace("'", "''")
+            dol_cte = (
+                f"""
+                SELECT
+                    spons_dfe_ein AS ein,
+                    plan_year AS fiscal_year,
+                    MAX(sponsor_name_norm) AS sponsor_name_norm,
+                    MAX(CASE WHEN has_party_in_interest_violation OR has_defaulted_loan THEN 1 ELSE 0 END) = 1 AS esop_compliance_flag,
+                    MAX(esop_emplr_sec_eoy_usd) AS esop_emplr_sec_eoy_usd
+                FROM read_parquet('{esc_dol}')
+                GROUP BY 1, 2
+                """
+                if dol_erisa_p.exists()
+                else "SELECT CAST(NULL AS VARCHAR) AS ein, CAST(NULL AS INTEGER) AS fiscal_year, '' AS sponsor_name_norm, FALSE AS esop_compliance_flag, CAST(NULL AS DOUBLE) AS esop_emplr_sec_eoy_usd WHERE FALSE"
+            )
+            sfin_cte = (
+                f"""
+                SELECT
+                    ein,
+                    fiscal_year,
+                    CASE WHEN gross_revenue_usd > 0 AND sga_expense_usd IS NOT NULL THEN sga_expense_usd / gross_revenue_usd ELSE NULL END AS sga_ratio
+                FROM read_parquet('{esc_sfin}')
+                WHERE ein IS NOT NULL
+                """
+                if sec_fin_p.exists()
+                else "SELECT CAST(NULL AS VARCHAR) AS ein, CAST(NULL AS INTEGER) AS fiscal_year, CAST(NULL AS DOUBLE) AS sga_ratio WHERE FALSE"
+            )
+            sub_cte = (
+                f"""
+                SELECT prime_award_unique_key, CAST(fiscal_year AS INTEGER) AS fiscal_year,
+                       SUM(CAST(COALESCE(subaward_amount_nominal, 0.0) AS DOUBLE)) AS sub_usd
+                FROM read_parquet('{esc_sub}')
+                WHERE prime_award_unique_key IS NOT NULL AND fiscal_year IS NOT NULL
+                GROUP BY 1, 2
+                """
+                if unif_sub_p.exists()
+                else "SELECT CAST(NULL AS VARCHAR) AS prime_award_unique_key, CAST(NULL AS INTEGER) AS fiscal_year, 0.0 AS sub_usd WHERE FALSE"
+            )
+            conn.execute(
+                f"""
+                CREATE TEMP VIEW v_d09a_forprofit_panel AS
+                WITH all_a AS (
+                    SELECT generated_unique_award_id, recipient_uei, max_fiscal_year AS fiscal_year,
+                           CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_2026,
+                           CAST(COALESCE(effective_outlay_usd, cumulative_outlays, 0.0) AS DOUBLE) AS eff_outlay
+                    FROM read_parquet('{esc_norm}/awards_standalone.parquet')
+                    UNION ALL
+                    SELECT generated_unique_award_id, recipient_uei, max_fiscal_year AS fiscal_year,
+                           CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_2026,
+                           CAST(COALESCE(effective_outlay_usd, cumulative_outlays, 0.0) AS DOUBLE) AS eff_outlay
+                    FROM read_parquet('{esc_norm}/awards_child_orders.parquet')
+                ),
+                sub_by_awd AS ({sub_cte}),
+                fp_yr AS (
+                    SELECT
+                        COALESCE(cw.ein, cw.uei) AS entity_key,
+                        MAX(cw.canonical_entity_id) AS canonical_entity_id,
+                        MAX(cw.ein) AS ein,
+                        MAX(cw.uei) AS uei,
+                        MAX(cw.canonical_name_norm) AS entity_name_norm,
+                        CAST(a.fiscal_year AS INTEGER) AS fiscal_year,
+                        SUM(a.oblig_2026) AS yr_oblig_2026,
+                        SUM(a.eff_outlay) AS effective_outlay_usd,
+                        SUM(COALESCE(s.sub_usd, 0.0)) AS subawards_issued_usd
+                    FROM all_a a
+                    JOIN v_cw cw ON a.recipient_uei = cw.uei
+                    LEFT JOIN sub_by_awd s ON a.generated_unique_award_id = s.prime_award_unique_key AND a.fiscal_year = s.fiscal_year
+                    WHERE cw.entity_class = 'FOR_PROFIT'
+                      AND a.fiscal_year BETWEEN 2012 AND 2026
+                    GROUP BY 1, 6
+                ),
+                fp_career AS (
+                    SELECT entity_key, SUM(yr_oblig_2026) AS career_inflow_usd
+                    FROM fp_yr
+                    GROUP BY 1
+                ),
+                dol_yr AS ({dol_cte}),
+                sec_yr AS ({sfin_cte})
+                SELECT
+                    f.entity_key,
+                    f.canonical_entity_id,
+                    f.ein,
+                    f.uei,
+                    f.entity_name_norm,
+                    f.fiscal_year,
+                    c.career_inflow_usd,
+                    f.effective_outlay_usd,
+                    f.subawards_issued_usd,
+                    s.sga_ratio,
+                    COALESCE(d.esop_compliance_flag, FALSE) AS esop_compliance_flag,
+                    d.esop_emplr_sec_eoy_usd
+                FROM fp_yr f
+                JOIN fp_career c ON f.entity_key = c.entity_key
+                LEFT JOIN dol_yr d ON f.ein = d.ein AND f.fiscal_year = d.fiscal_year
+                LEFT JOIN sec_yr s ON f.ein = s.ein AND f.fiscal_year = s.fiscal_year
+                """
+            )
+
+        if sec_f4_p.exists() and sec_ent_p.exists():
+            esc_f4 = str(sec_f4_p).replace("'", "''")
+            esc_sent = str(sec_ent_p).replace("'", "''")
+            esc_ex21 = str(sec_ex21_p).replace("'", "''")
+            ex21_union = (
+                f"""
+                UNION
+                SELECT parent_cik AS cik, parent_ticker AS ticker, parent_ein AS ein, subsidiary_name_norm AS match_name
+                FROM read_parquet('{esc_ex21}')
+                WHERE length(COALESCE(subsidiary_name_norm, '')) >= 5
+                """
+                if sec_ex21_p.exists()
+                else ""
+            )
+            conn.execute(
+                f"""
+                CREATE TEMP VIEW v_d09b_form4_sales AS
+                SELECT * FROM read_parquet('{esc_f4}')
+                WHERE transaction_code = 'S' AND is_open_market_sale = TRUE
+                """
+            )
+            conn.execute(
+                f"""
+                CREATE TEMP VIEW v_d09b_termination_events AS
+                WITH sec_names AS (
+                    SELECT cik, ticker, ein, entity_name_norm AS match_name
+                    FROM read_parquet('{esc_sent}')
+                    {ex21_union}
+                ),
+                usasp_deob AS (
+                    SELECT
+                        sn.cik,
+                        sn.ticker,
+                        sn.ein,
+                        p.action_date AS event_date,
+                        p.federal_action_obligation AS event_amount_usd,
+                        'USASPENDING_DEOB_OR_TERM' AS event_source,
+                        p.generated_unique_award_id AS award_id
+                    FROM read_parquet('{esc_prime}', union_by_name=true) p
+                    JOIN sec_names sn ON p.recipient_name_norm = sn.match_name
+                    WHERE p.action_date >= '2021-01-01'
+                      AND (
+                          p.federal_action_obligation <= -5000000.0
+                          OR (upper(COALESCE(p.action_type_code, '')) IN ('E', 'F', 'K', 'X') AND ABS(COALESCE(p.federal_action_obligation, 0.0)) >= 5000000.0)
+                      )
+                ),
+                doge_term AS (
+                    SELECT
+                        sn.cik,
+                        sn.ticker,
+                        sn.ein,
+                        COALESCE(NULLIF(substr(CAST(b.deleted_date AS VARCHAR), 1, 10), ''), '2025-02-15') AS event_date,
+                        CAST(COALESCE(b.claimed_savings, 0.0) AS DOUBLE) AS event_amount_usd,
+                        'DOGE_RECEIPT_TERMINATION' AS event_source,
+                        COALESCE(b.generated_unique_award_id, b.award_identifier) AS award_id
+                    FROM v_bridge_doge b
+                    JOIN (
+                        SELECT generated_unique_award_id, recipient_name_norm FROM read_parquet('{esc_norm}/awards_standalone.parquet')
+                        UNION ALL
+                        SELECT generated_unique_award_id, recipient_name_norm FROM read_parquet('{esc_norm}/awards_child_orders.parquet')
+                        UNION ALL
+                        SELECT generated_unique_award_id, recipient_name_norm FROM read_parquet('{esc_norm}/awards_idv_parents.parquet')
+                    ) a ON b.generated_unique_award_id = a.generated_unique_award_id
+                    JOIN sec_names sn ON a.recipient_name_norm = sn.match_name
+                    WHERE b.join_status IN ('UNIQUE_MATCH', 'UNIQUE_HEURISTIC_GRANT_MATCH')
+                      AND COALESCE(b.claimed_savings, 0.0) >= 5000000.0
+                )
+                SELECT * FROM usasp_deob
+                UNION ALL
+                SELECT * FROM doge_term
+                """
+            )
+
         detectors = [
             VanishingFieldDollarDetector(n_permutations=200),
             TerminationLedgerMismatchDetector(),
@@ -550,6 +733,7 @@ def run_live_m3_tournament(
             CapacityAndNotchBunchingDetector(),
             TableCloneAndEntropyDetector(n_permutations=50),
             RedactionShareDriftDetector(n_permutations=200),
+            ForProfitRetentionAndInsiderDetector(n_permutations=200),
         ]
         for det in detectors:
             leads = det.run(conn)

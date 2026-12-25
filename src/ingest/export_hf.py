@@ -231,7 +231,20 @@ def export_hf_usaid_dataset(
                 row_cnt = int(conn.execute(f"SELECT COUNT(*) FROM read_parquet('{esc}')").fetchone()[0])
                 _record(cfg, dst, row_cnt, "verbatim_normalized")
 
-        # 7. Passing Milestone 3 detector leads (strict public allow-list d01-d05; NEVER stage1c/d06/d07/poi_*)
+        # 6b. Public DOL EFAST2 Form 5500 & SEC EDGAR Beltway For-Profit Prime Pack tables (v1.3b)
+        for sub_folder, prefix in (("dol_form5500", "dol"), ("sec_edgar", "sec")):
+            sdir = src_root / sub_folder
+            if sdir.exists():
+                for pf in sorted(sdir.glob("*.parquet")):
+                    cfg = f"{prefix}_{pf.stem}" if not pf.stem.startswith(prefix) else pf.stem
+                    esc = str(pf).replace("'", "''")
+                    dst = data_root / cfg / pf.name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(pf.read_bytes())
+                    row_cnt = int(conn.execute(f"SELECT COUNT(*) FROM read_parquet('{esc}')").fetchone()[0])
+                    _record(cfg, dst, row_cnt, f"verbatim_{sub_folder}")
+
+        # 7. Passing Milestone 3 detector leads (strict public allow-list d01-d05, d08, d09; NEVER stage1c/d06/d07/poi_*)
         allowed_public_lead_stems = {
             "d01_vanishing_field_dollar_leads",
             "d02_termination_ledger_mismatch_leads",
@@ -239,6 +252,7 @@ def export_hf_usaid_dataset(
             "d04_capacity_and_notch_bunching_leads",
             "d05_table_clone_and_entropy_leads",
             "d08_redaction_share_drift_leads",
+            "d09_forprofit_retention_and_insider_leads",
         }
         leads_dir = src_root / "detector_leads"
         if leads_dir.exists():

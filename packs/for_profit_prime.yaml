@@ -1,0 +1,45 @@
+pack_id: PACK_FOR_PROFIT_PRIME
+version: "1.3b"
+scope: FOR_PROFIT_COMMERCIAL_AND_ESOP_PRIMES
+mount_condition: "entity_class == 'FOR_PROFIT' OR has_dol_form5500 OR has_sec_cik"
+sub_archetypes:
+  - PUBLIC_SEC_FILER
+  - PRIVATE_ERISA_ESOP_FILER
+
+slot_bindings:
+  External_Inflow_Ledger: "usaspending_prime (awards_standalone + awards_child_orders + v_idv_family_rollup MATOC pool caps)"
+  Mission_Outflow_Channel: "unified_subawards (FSRS downstream sub-award pass-through ratio = SUM(subawards_issued) / effective_prime_outlays)"
+  Friction_And_Leakage_Pool: "SEC 10-K XBRL SG&A + buybacks + DEF 14A CEO pay (public) OR DOL Form 5500 Schedule H/C admin & ESOP valuation + FFATA officers 1..5 (private)"
+  Insider_Counterparty_Graph: "SEC Form 4 (Code 'S' vs 'F', aff10b5One) + Exhibit 21 subsidiaries + DOL Schedule H Part IV party-in-interest + Schedule C service providers + FFATA officers"
+
+zero_token_detectors:
+  - d09a_subaward_retention_and_esop_drift
+  - d09b_pre_termination_form4_cluster
+
+mandatory_harmless_accounting_checklist:
+  - code: FAR_CONTRACT_TYPE_MIX
+    title: "FAR Contract-Type Pricing Mix (FFP vs. CPFF vs. T&M)"
+    requirement: >
+      Verify whether elevated prime margin or retained revenue reflects Firm-Fixed-Price (FFP) risk-bearing
+      delivery (e.g., overseas embassy construction, fixed-price logistics, software licenses) versus
+      Cost-Plus-Fixed-Fee (CPFF) or Time-and-Materials (T&M) technical-assistance contracts.
+  - code: NON_US_LOCAL_NATIONAL_ERISA_EXCLUSION
+    title: "Non-U.S. Local-National Staffing Exclusion from ERISA Form 5500"
+    requirement: >
+      U.S. DOL Form 5500 filings cover strictly U.S. ERISA-eligible benefit plan participants and exclude
+      host-country nationals (HCNs) and third-country nationals (TCNs) employed on overseas USAID/State missions.
+      Never infer HQ capture from rising (USAspending $ / ERISA active participant) ratios without controlling
+      for overseas place-of-performance share and FSRS local sub-award pass-throughs.
+  - code: PORTFOLIO_DIVERSIFICATION_FA_SHARE
+    title: "Public-Company Portfolio Diversification (federal_fa_revenue_share)"
+    requirement: >
+      Normalize public-company SG&A, share buybacks, dividends, and CEO compensation by federal_fa_revenue_share
+      (USAID/State/DFC effective outlays divided by SEC 10-K gross revenue). Do not attribute corporate-wide
+      defense, commercial, or infrastructure financial metrics to a minor (<10%) foreign-assistance division.
+  - code: RULE_10B5_1_AND_ESOP_DIVERSIFICATION
+    title: "Rule 10b5-1 Pre-Scheduled Sales, Code 'F' Tax Withholding, & IRC 401(a)(28) ESOP Diversification"
+    requirement: >
+      Exclude statutory tax-withholding dispositions (Form 4 transactionCode == 'F') and explicitly stratify
+      pre-adopted Rule 10b5-1 trading plans (aff10b5One == true) before inferring informed pre-termination selling.
+      On employee-owned ESOP primes, distinguish mandatory statutory age-55/10-year ESOP diversification
+      (IRC Section 401(a)(28)) and scheduled annual appraisals from distressed equity redemptions.
