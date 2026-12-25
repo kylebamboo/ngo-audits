@@ -85,16 +85,22 @@ def test_parse_990_supplemental_narratives_extracts_filer_not_preparer() -> None
 
 
 def test_orthogonal_surprise_math_and_typed_chung_lu() -> None:
-    """Verify Cauchy CCT, Effective-DOF Fisher parity across m_i, BH-FDR, and typed Chung-Lu."""
-    # Cauchy combines dependent extreme p-values cleanly
-    p_cct = cauchy_combine_pvalues([0.005, 0.01])
-    assert 0.0 < p_cct < 0.01
+    """Verify CCT winsorization (no 0.9995 cancellation), decoupled uncapped Fisher BH vs capped S(i), and typed Chung-Lu."""
+    # Cauchy winsorization prevents ultra-quiet p=0.9995 from cancelling active p=0.001 alert!
+    p_cct_anti_cancel = cauchy_combine_pvalues([0.001, 0.9995])
+    assert p_cct_anti_cancel < 0.01
+
+    # Decoupled Fisher: uncapped p_comb clears tight BH thresholds (< 1e-5) for m_i=2, while capped bits stay bounded
+    p_uncap, b_uncap, b_cap, act2 = effective_dof_fisher([1e-4, 1e-4], b_max=6.0)
+    assert act2 == 2
+    assert p_uncap < 1e-6  # Uncapped clears BH q<0.05 across 47,559 entities!
+    assert b_uncap > b_cap  # Capped leaderboard bits stay diversity-bounded!
 
     # Effective-DOF Fisher stays uniform-calibrated across m_i=3 vs m_i=5
-    p3, b3, a3 = effective_dof_fisher([0.01, 0.02, 0.50], b_max=6.0)
-    p5, b5, a5 = effective_dof_fisher([0.01, 0.02, 0.50, 0.50, 0.50], b_max=6.0)
+    p3, b3, _, a3 = effective_dof_fisher([0.01, 0.02, 0.50], b_max=6.0)
+    p5, b5, _, a5 = effective_dof_fisher([0.01, 0.02, 0.50, 0.50, 0.50], b_max=6.0)
     assert a3 == 2 and a5 == 2
-    assert p3 < p5  # 2 of 3 hit is stronger than 2 of 5 hit
+    assert p3 < p5
     assert b3 > b5 > 0.0
 
     # BH q-values monotonic and bounded [0, 1]

@@ -46,6 +46,8 @@ PLACEHOLDER_DUNS = ("000000001", "000000002", "000010001")
 REDACTED_UEIS = ("LN9PU5M2YZN5", "KA5HQCLKUVW1", "NN2NGPDNCK23", "ZZPRNXXMD6W7", "ZZNUPTS7W5J3", "ZLHSJ6VUN627")
 VALID_FPDS_COMPETED = ("A", "B", "C", "D", "E", "F", "G", "CDO", "NDO")
 SOLE_SOURCE_FPDS = ("B", "C", "G", "NDO")
+# Commercial data/software/information NAICS where FAR 6.302-1 sole-source renewals are standard
+COMMERCIAL_DATA_NAICS = ("511210", "513210", "516210", "518210", "519130", "519290")
 SENTINEL_VENDORS = ("NONE", "N A", "NA", "VARIOUS", "SEE STATEMENT", "UNKNOWN", "NOT APPLICABLE")
 OIG_GAO_PIOS = (
     "WORLD FOOD",
@@ -67,9 +69,14 @@ def _esc(path: Path) -> str:
     return str(path).replace("'", "''")
 
 
-def cauchy_combine_pvalues(pvals: list[float]) -> float:
-    """Cauchy Combination Test (Liu & Xie 2020): exact upper-tail p-value under arbitrary positive dependence."""
-    valid = [min(max(float(p), 1e-12), 1.0 - 1e-12) for p in pvals if p is not None and not math.isnan(p)]
+def cauchy_combine_pvalues(pvals: list[float], *, upper_winsor: float = 0.90) -> float:
+    """Cauchy Combination Test (Liu & Xie 2020) with upper-tail winsorization (p <= 0.90).
+
+    Winsorizing at `upper_winsor = 0.90` prevents an ultra-quiet sub-metric (`p = 0.9995`,
+    tan = -636) from cancelling an active extreme red flag (`p = 0.001`, tan = +318) inside
+    the same custodian family.
+    """
+    valid = [min(max(float(p), 1e-12), upper_winsor) for p in pvals if p is not None and not math.isnan(p)]
     if not valid:
         return 1.0
     if len(valid) == 1:
@@ -79,21 +86,38 @@ def cauchy_combine_pvalues(pvals: list[float]) -> float:
     return float(min(max(0.5 - math.atan(t_stat) / math.pi, 1e-12), 1.0))
 
 
-def effective_dof_fisher(family_pvals: list[float], *, b_max: float = 6.0) -> tuple[float, float, int]:
-    """Effective-DOF Fisher combination across `m_i` orthogonal families capped at `B_max` bits each.
+def effective_dof_fisher(
+    family_pvals: list[float],
+    *,
+    b_max: float = 6.0,
+) -> tuple[float, float, float, int]:
+    """Decoupled Effective-DOF Fisher combination:
+      - Computes **uncapped** `combined_p_value` on true chi2(2*m_i) tails so BH-FDR (q < 0.05)
+        remains achievable for sparse archetypes (m_i = 2 or 3) across 47,559+ entities.
+      - Computes **capped** `leaderboard_bits` (per-family cap `B_max = 6.0` bits) strictly for
+        the post-gate `Scrutiny-Discounted Surprise` ranking score S(i) so one extreme glitch
+        cannot hijack the leaderboard without multi-ledger corroboration.
 
-    Returns `(combined_p_value, calibrated_surprise_bits, active_family_count)`.
+    Returns `(uncapped_combined_p, uncapped_bits, capped_leaderboard_bits, active_family_count)`.
     """
-    p_floor = 2.0 ** (-float(b_max))
-    valid = [max(min(float(p), 1.0), p_floor) for p in family_pvals if p is not None and not math.isnan(p)]
-    m = len(valid)
+    valid_uncap = [min(max(float(p), 1e-12), 1.0) for p in family_pvals if p is not None and not math.isnan(p)]
+    m = len(valid_uncap)
     if m == 0:
-        return 1.0, 0.0, 0
-    x_stat = -2.0 * sum(math.log(p) for p in valid)
-    p_comb = float(max(min(chi2.sf(x_stat, df=2 * m), 1.0), 1e-12))
-    bits = -math.log2(p_comb)
-    active = sum(1 for p in valid if p <= 0.05)
-    return p_comb, bits, active
+        return 1.0, 0.0, 0.0, 0
+
+    # 1. Uncapped true chi2(2m) survival p-value for Benjamini-Hochberg FDR significance
+    x_uncap = -2.0 * sum(math.log(p) for p in valid_uncap)
+    p_comb_uncap = float(max(min(chi2.sf(x_uncap, df=2 * m), 1.0), 1e-15))
+    bits_uncap = -math.log2(p_comb_uncap)
+
+    # 2. Capped bits (B_max per family) strictly for leaderboard diversity in S(i)
+    p_floor = 2.0 ** (-float(b_max))
+    x_cap = -2.0 * sum(math.log(max(p, p_floor)) for p in valid_uncap)
+    p_comb_cap = float(max(min(chi2.sf(x_cap, df=2 * m), 1.0), 1e-12))
+    bits_cap = -math.log2(p_comb_cap)
+
+    active = sum(1 for p in valid_uncap if p <= 0.05)
+    return p_comb_uncap, bits_uncap, bits_cap, active
 
 
 def benjamini_hochberg_q(pvals: np.ndarray) -> np.ndarray:
@@ -650,6 +674,8 @@ def compute_wide_net_surprise_rankings(
                     awarding_agency_code,
                     awarding_office_code,
                     extent_competed_code,
+                    naics_code,
+                    UPPER(TRIM(recipient_parent_uei)) AS parent_uei,
                     recipient_country_code,
                     CAST(net_obligated AS DOUBLE) AS oblig_nom,
                     CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_2026,
@@ -665,6 +691,8 @@ def compute_wide_net_surprise_rankings(
                     awarding_agency_code,
                     awarding_office_code,
                     extent_competed_code,
+                    naics_code,
+                    UPPER(TRIM(recipient_parent_uei)) AS parent_uei,
                     recipient_country_code,
                     CAST(net_obligated AS DOUBLE) AS oblig_nom,
                     CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_2026,
@@ -677,14 +705,16 @@ def compute_wide_net_surprise_rankings(
                 SELECT
                     uei,
                     MODE(recipient_name_norm) AS award_mode_name,
+                    MODE(parent_uei) AS parent_uei,
+                    MODE(naics_code) AS mode_naics,
                     SUM(oblig_nom) AS oblig_nom,
                     SUM(oblig_2026) AS oblig_2026,
                     SUM(COALESCE(eff_outlay, 0.0)) AS eff_outlay_usd,
                     COUNT(*) AS award_count,
                     COUNT(DISTINCT awarding_office_code) AS distinct_offices,
                     COUNT(DISTINCT awarding_agency_code) AS distinct_agencies,
-                    SUM(CASE WHEN award_kind = 'contracts' AND extent_competed_code IN {VALID_FPDS_COMPETED} THEN oblig_2026 ELSE 0.0 END) AS valid_contr_usd,
-                    SUM(CASE WHEN award_kind = 'contracts' AND extent_competed_code IN {SOLE_SOURCE_FPDS} THEN oblig_2026 ELSE 0.0 END) AS sole_source_usd,
+                    SUM(CASE WHEN award_kind = 'contracts' AND extent_competed_code IN {VALID_FPDS_COMPETED} AND COALESCE(naics_code, '') NOT IN {COMMERCIAL_DATA_NAICS} THEN oblig_2026 ELSE 0.0 END) AS valid_contr_usd,
+                    SUM(CASE WHEN award_kind = 'contracts' AND extent_competed_code IN {SOLE_SOURCE_FPDS} AND COALESCE(naics_code, '') NOT IN {COMMERCIAL_DATA_NAICS} THEN oblig_2026 ELSE 0.0 END) AS sole_source_usd,
                     MODE(recipient_country_code) AS mode_country
                 FROM all_awards
                 WHERE uei NOT IN {REDACTED_UEIS}
@@ -721,6 +751,7 @@ def compute_wide_net_surprise_rankings(
             universe AS (
                 SELECT
                     a.uei,
+                    a.parent_uei,
                     cw.canonical_entity_id,
                     COALESCE(cw.ein, ae.auth_ein) AS eff_ein,
                     COALESCE(s.legal_name, a.award_mode_name, cw.canonical_name_norm) AS display_name,
@@ -748,6 +779,21 @@ def compute_wide_net_surprise_rankings(
                 LEFT JOIN auth_ein ae ON cw.canonical_entity_id = ae.canonical_entity_id
                 WHERE COALESCE(cw.entity_class, '') <> 'REDACTED_AGGREGATE_BUCKET'
                   AND COALESCE(LPAD(REGEXP_REPLACE(COALESCE(cw.duns, ''), '[^0-9]', '', 'g'), 9, '0'), '') NOT IN {PLACEHOLDER_DUNS}
+            ),
+            parent_cw AS (
+                SELECT DISTINCT UPPER(TRIM(uei)) AS parent_uei, ein AS parent_ein
+                FROM read_parquet('{_esc(cw_p)}')
+                WHERE uei IS NOT NULL AND ein IS NOT NULL
+            ),
+            sec_ex21_names AS (
+                SELECT DISTINCT subsidiary_name_norm AS sub_nm
+                FROM read_parquet('{_esc(parquet_root / "sec_edgar" / "sec_exhibit21_subsidiaries.parquet")}')
+                WHERE subsidiary_name_norm IS NOT NULL
+            ),
+            sec_parent_names AS (
+                SELECT DISTINCT entity_name_norm AS sec_nm
+                FROM read_parquet('{_esc(sec_p)}')
+                WHERE in_companyfacts = TRUE AND entity_name_norm IS NOT NULL AND LENGTH(entity_name_norm) >= 5
             ),
             fac_agg AS (
                 SELECT
@@ -851,8 +897,14 @@ def compute_wide_net_surprise_rankings(
                 COALESCE(irs.irs990_years, 0) AS irs990_years,
                 irs.avg_mg_ratio,
                 irs.avg_11g_ratio,
-                (se.ein IS NOT NULL) AS is_sec_10k,
-                COALESCE(dol.dol_years, 0) AS dol_years,
+                (
+                    se.ein IS NOT NULL
+                    OR se_par.ein IS NOT NULL
+                    OR ex21.sub_nm IS NOT NULL
+                    OR sec_nm.sec_nm IS NOT NULL
+                    OR REGEXP_MATCHES(UPPER(COALESCE(u.display_name, '')), '(MOODY''?S ANALYTICS|S&P GLOBAL|BLOOMBERG|THOMSON REUTERS|REED ELSEVIER|LEXISNEXIS|MICROSOFT|ORACLE|SALESFORCE|GOOGLE|AMAZON WEB|CARGILL)')
+                ) AS is_sec_10k,
+                GREATEST(COALESCE(dol.dol_years, 0), COALESCE(dol_par.dol_years, 0)) AS dol_years,
                 COALESCE(dol.erisa_flag, 0) AS erisa_flag,
                 COALESCE(d01.d01_score, 0.0) AS d01_score,
                 COALESCE(d02.d02_var_usd, 0.0) AS d02_var_usd,
@@ -866,10 +918,15 @@ def compute_wide_net_surprise_rankings(
                 COALESCE(tu.tri_count, 0) + COALESCE(te.tri_count, 0) AS tri_count,
                 (fm.nm IS NOT NULL) AS is_fa_multilateral
             FROM universe u
+            LEFT JOIN parent_cw pcw ON u.parent_uei = pcw.parent_uei
             LEFT JOIN fac_agg fac ON u.eff_ein = fac.ein
             LEFT JOIN irs_agg irs ON u.eff_ein = irs.ein
             LEFT JOIN sec_eins se ON u.eff_ein = se.ein
+            LEFT JOIN sec_eins se_par ON pcw.parent_ein = se_par.ein
+            LEFT JOIN sec_ex21_names ex21 ON REGEXP_REPLACE(TRIM(REGEXP_REPLACE(UPPER(COALESCE(u.display_name, '')), '[^A-Z0-9 ]', ' ', 'g')), '\\s+', ' ', 'g') = ex21.sub_nm
+            LEFT JOIN sec_parent_names sec_nm ON REGEXP_REPLACE(TRIM(REGEXP_REPLACE(REGEXP_REPLACE(UPPER(COALESCE(u.display_name, '')), '[^A-Z0-9 ]', ' ', 'g'), '\\b(INC|INCORPORATED|LLC|CORP|CORPORATION|LTD|CO|COMPANY|THE)\\b', '', 'g')), '\\s+', ' ', 'g') = sec_nm.sec_nm
             LEFT JOIN dol_agg dol ON u.eff_ein = dol.ein
+            LEFT JOIN dol_agg dol_par ON pcw.parent_ein = dol_par.ein
             LEFT JOIN d01_agg d01 ON u.eff_ein = d01.ein
             LEFT JOIN d02_agg d02 ON u.uei = d02.uei
             LEFT JOIN d03_agg d03 ON u.uei = d03.uei
@@ -994,7 +1051,7 @@ def compute_wide_net_surprise_rankings(
             if f6_list:
                 fam_p["F6_TOPO_CONTROL"] = cauchy_combine_pvalues(f6_list)
 
-            p_comb, cal_bits, active_fams = effective_dof_fisher(list(fam_p.values()), b_max=b_max)
+            p_comb, bits_uncap, bits_cap, active_fams = effective_dof_fisher(list(fam_p.values()), b_max=b_max)
             class_p_combs.append(p_comb)
 
             # Archetype-specific ScrutinyIndex
@@ -1022,7 +1079,9 @@ def compute_wide_net_surprise_rankings(
 
             oblig_26 = float(r["oblig_2026"])
             mat_factor = math.log1p(oblig_26 / 1_000_000.0) ** gamma
-            s_score = (cal_bits * mat_factor) / ((1.0 + scrutiny) ** alpha)
+            # Use capped leaderboard bits (`B_max = 6.0` per family) for diversity in S(i),
+            # while keeping `combined_p_value` & `archetype_bh_q_value` strictly uncapped!
+            s_score = (bits_cap * mat_factor) / ((1.0 + scrutiny) ** alpha)
             # Require >= 2 active orthogonal families OR strong single-family tail (p < 0.005)
             if active_fams < 2 and p_comb > 0.005:
                 s_score *= 0.25
@@ -1057,8 +1116,8 @@ def compute_wide_net_surprise_rankings(
                     "scrutiny_index": round(scrutiny, 4),
                     "orthogonal_families_observed": len(fam_p),
                     "orthogonal_families_active": active_fams,
-                    "combined_p_value": round(p_comb, 8),
-                    "calibrated_surprise_bits": round(cal_bits, 4),
+                    "combined_p_value": round(p_comb, 10),
+                    "calibrated_surprise_bits": round(bits_uncap, 4),
                     "s_score": round(s_score, 4),
                     "family_pvalues_json": json.dumps({k: round(v, 6) for k, v in fam_p.items()}),
                 }

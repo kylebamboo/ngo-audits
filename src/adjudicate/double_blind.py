@@ -44,6 +44,8 @@ _MONETARY_KEY_RE = re.compile(
 _EXACT_EIN_RE = re.compile(r"\b\d{2}-\d{7}\b")
 _PIID_FAIN_RE = re.compile(r"\b(?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Z0-9_-]+\b|\b(?:AID-[A-Z0-9-]+|720[A-Z0-9]{6,}|19AQMM[A-Z0-9]+)\b")
 _URL_RE = re.compile(r"https?://[^\s\"']+")
+_DOMAIN_RE = re.compile(r"\b[a-z0-9][a-z0-9-]{2,}\.(?:com|org|net|gov|edu|io)\b", re.IGNORECASE)
+_ACRONYM_PROJECT_RE = re.compile(r"\b(GHSC-PSM|GHFP-II|CEPPS|USAID|PEPFAR|USCCB)\b")
 _CURRENCY_LITERAL_RE = re.compile(r"\$\s*[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?")
 
 
@@ -117,6 +119,8 @@ class _TokenRegistry:
         out = _PIID_FAIN_RE.sub(lambda m: self.register(m.group(0), "AWARD"), out)
         out = _EXACT_EIN_RE.sub(lambda m: self.register(m.group(0), "EIN"), out)
         out = _URL_RE.sub("[REDACTED_URL]", out)
+        out = _DOMAIN_RE.sub("[REDACTED_DOMAIN]", out)
+        out = _ACRONYM_PROJECT_RE.sub(lambda m: self.register(m.group(0), "PROGRAM"), out)
         out = _CURRENCY_LITERAL_RE.sub(
             lambda m: f"INDEX_{scale_decimal_to_index100(m.group(0).replace('$', '').replace(',', '').strip(), anchor):.2f}",
             out,
