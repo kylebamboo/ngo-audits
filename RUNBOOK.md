@@ -225,6 +225,10 @@ To trace private contractors (`Part VII-B`), `Schedule L` counterparties, and `F
 
 # 2. Fenced local 7-state corporate registry traceability (PA, NY, CO, CT, OR, TX Socrata + FL SFTP 1,440-byte parser)
 .venv/bin/python -m ingest.state_registries
+
+# 3. Surgical per-NGO linked-corporation trace (Part VII-B + Schedule R + Schedule L -> SAM/SEC/DOL/Socrata/GLEIF -> warm zero-LLM Browser-Use v4 CDP fallback)
+.venv/bin/usaid-harvest status
+.venv/bin/usaid-harvest trace-ngo --ein 132702768 --allow-cdp-fallback
 ```
 
 **Licensing & Anti-Bot Boundaries (`v1.5`):**

@@ -43,8 +43,9 @@ MAX_HARVESTER_LLM_USD_PER_RUN = 0.00
 _FORBIDDEN_LLM_ENDPOINTS = ("/runs", "/sessions", "/tasks", "/skills", "/agent")
 
 _CAPTCHA_MARKERS = re.compile(
-    r"(cf-turnstile|challenges\.cloudflare\.com|hcaptcha\.com|recaptcha/api\.js|"
-    r"verify you are human|are you a robot|px-captcha|datadome|"
+    r"(cf-turnstile|challenges\.cloudflare\.com|hcaptcha\.com|h-captcha|recaptcha/api\.js|g-recaptcha|"
+    r"verify you are human|are you a robot|px-captcha|perimeterx|datadome|"
+    r"_incapsula_resource|incapsula|ak_bmsc|"
     r"attention required!\s*\|\s*cloudflare|just a moment\.\.\.|"
     r"<title>\s*security check\s*</title>)",
     re.IGNORECASE,

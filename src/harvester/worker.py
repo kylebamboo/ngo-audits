@@ -20,6 +20,7 @@ import psycopg
 
 from common.config import BROWSER_USE_API_KEY, DATABASE_URL
 from harvester.budget import PostgresHarvesterBudget
+from harvester.ngo_corp_tracer import trace_ngo_linked_corporations
 from harvester.transport import (
     BrowserUseBaaSClient,
     FetchResult,
@@ -363,6 +364,12 @@ def main(argv: list[str] | None = None) -> int:
     p_drain.add_argument("--limit", type=int, default=20)
     p_drain.add_argument("--allow-cdp-fallback", action="store_true", help="Enable warm zero-LLM CDP pass for non-CAPTCHA failures")
 
+    p_trace = sub.add_parser("trace-ngo", help="Surgically trace corporations linked inside a single NGO EIN")
+    p_trace.add_argument("--ein", required=True, help="Target NGO 9-digit EIN")
+    p_trace.add_argument("--allow-cdp-fallback", action="store_true", help="Enable single warm zero-LLM Browser-Use v4 CDP pass for open portals & failed corporate URLs")
+    p_trace.add_argument("--max-corps", type=int, default=35)
+    p_trace.add_argument("--max-cdp-targets", type=int, default=10)
+
     args = parser.parse_args(argv)
     if args.cmd == "status":
         print(json.dumps(get_harvester_status(include_live_billing=not args.offline), indent=2))
@@ -379,6 +386,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "drain":
         worker = DarkEdgeHarvesterWorker(allow_cdp_fallback=args.allow_cdp_fallback)
         out = worker.drain_pending_queue(limit=args.limit)
+        print(json.dumps(out, indent=2))
+        return 0
+    if args.cmd == "trace-ngo":
+        out = trace_ngo_linked_corporations(
+            args.ein,
+            allow_cdp_fallback=args.allow_cdp_fallback,
+            max_corps=args.max_corps,
+            max_cdp_targets=args.max_cdp_targets,
+        )
         print(json.dumps(out, indent=2))
         return 0
     return 1

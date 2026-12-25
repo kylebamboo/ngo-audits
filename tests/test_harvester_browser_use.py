@@ -226,3 +226,23 @@ def test_budget_circuit_breaker_blocks_llm_or_overspend() -> None:
     b = HarvesterBudgetState(llm_usd=0.0001)
     with pytest.raises(BudgetCircuitOpen, match="LLM"):
         b.check_before_browser_call()
+
+
+def test_incapsula_and_grecaptcha_detected_as_captcha_gate() -> None:
+    """Imperva Incapsula & g-recaptcha state portals are detected and never bypassed."""
+    from harvester.transport import _has_captcha_gate
+
+    assert _has_captcha_gate(b'<html><script src="/_Incapsula_Resource?SWJIYLWA=123"></script></html>') is True
+    assert _has_captcha_gate(b'<div class="g-recaptcha" data-sitekey="abc"></div>') is True
+
+
+def test_extract_ngo_linked_corporations_live_phdc() -> None:
+    """Extracting linked corporations from PHDC (23-1664406) yields its 5 Part VII-B contractors."""
+    from harvester.ngo_corp_tracer import extract_ngo_linked_corporations
+
+    corps = extract_ngo_linked_corporations("231664406")
+    assert len(corps) == 5
+    names = {c["corp_name_norm"] for c in corps}
+    assert "MC GILLIAN DONNELLY" in names
+    assert "3200 GERMANTOWN ASSOCIATES" in names
+
