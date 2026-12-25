@@ -272,8 +272,27 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
             decimal_shift_overstated_usd: float | None = None
             legacy_decimal_shift_factor: int | None = None
             ceiling_reduction_explains_claim = False
+            fpds_option_ceiling_descope = False
+            outlayed_funds_overclaim = False
+            true_pre_deob_ulo = max(0.0, peak_run_ob - cum_out) if outlay_status != "UNKNOWN_PRE_FILE_C" else peak_run_ob
+            trivial_floor_usd = max(10_000.0, 0.02 * max(net_ob, cum_ceil, peak_run_ob, 0.0))
             if f_over:
-                flags.append("OVERCLAIM_UNFUNDED_OR_OUTLAYED")
+                unliq_for_gate = (
+                    (net_ob + idv_ch_ob - (cum_out if bucket != "IDV_PARENT" else 0.0))
+                    if bucket == "IDV_PARENT"
+                    else ((net_ob - cum_out) if outlay_status != "UNKNOWN_PRE_FILE_C" else net_ob)
+                )
+                raw_overclaim_excess = claimed_sav - max(0.0, unliq_for_gate)
+                # When a post-2025 termination de-obligation occurred and outlays didn't exceed pre-deob ULO,
+                # measure residual unexplained savings against booked de-obligations (so $90k vs -$89k = $1k trivial delta).
+                post_deob_residual = (
+                    max(claimed_sav - true_pre_deob_ulo, claimed_sav - abs(post_2025_neg_deob))
+                    if (post_2025_neg_deob < -1.0 and bucket != "IDV_PARENT")
+                    else raw_overclaim_excess
+                )
+                # v1.9.1 GAGAS materiality floor: suppress <= max($10k, 2%) public dashboard display rounding (e.g. $1k delta on $90k grant)
+                if post_deob_residual >= trivial_floor_usd:
+                    flags.append("OVERCLAIM_UNFUNDED_OR_OUTLAYED")
                 legacy_denom = (
                     max(net_ob, cum_ceil, idv_ch_ob + max(0.0, idv_unex))
                     if bucket == "IDV_PARENT"
@@ -284,6 +303,22 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
                     near_leg = round(log_leg)
                     if near_leg in (1, 2, 3) and abs(log_leg - near_leg) <= 0.05:
                         legacy_decimal_shift_factor = int(10**near_leg)
+
+                # v1.9.1 Generalization: ratio-independent FPDS_OPTION_CEILING_DESCOPE across all CONT_* leads
+                if (
+                    str(uniq_id).startswith("CONT_")
+                    and claimed_sav >= 10_000.0
+                    and abs(post_2025_ceil_red) > 0.0
+                    and abs(claimed_sav - abs(post_2025_ceil_red)) <= max(10_000.0, 0.15 * claimed_sav)
+                    and abs(post_2025_neg_deob) < 0.50 * claimed_sav
+                ):
+                    fpds_option_ceiling_descope = True
+                    flags.append("FPDS_OPTION_CEILING_DESCOPE")
+
+                # v1.9.1 Bucket-A promotion: genuine outlayed-funds overclaim exceeding true_pre_deob_ulo_usd
+                if post_2025_neg_deob < -1.0 and claimed_sav > true_pre_deob_ulo + trivial_floor_usd:
+                    outlayed_funds_overclaim = True
+                    flags.append("OUTLAYED_FUNDS_OVERCLAIM")
 
                 # v1.9 Guardrail: test against GREATEST(peak_running_obligated_usd, cum_ceiling_usd)
                 # so post-termination FABS ASST_NON de-obligations cannot masquerade as 10x/100x typos.
@@ -297,7 +332,7 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
                     and post_2025_ceil_red < -1.0
                     and claimed_sav <= peak_run_ceil * 1.05
                 )
-                if claimed_sav > denom_peak > 0.0:
+                if claimed_sav > denom_peak > 0.0 and (claimed_sav - denom_peak) >= trivial_floor_usd:
                     log_r = math.log10(claimed_sav / denom_peak)
                     nearest_pow = round(log_r)
                     if nearest_pow in (1, 2, 3) and abs(log_r - nearest_pow) <= 0.05:
@@ -308,6 +343,8 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
                 flags.append("EXPIRED_PRE_2025_01_20")
             if f_post:
                 flags.append("POST_TERMINATION_POSITIVE_MOD")
+            if not flags:
+                continue
 
             unliq = (net_ob - cum_out) if outlay_status != "UNKNOWN_PRE_FILE_C" else net_ob
             excess = max(0.0, claimed_sav - max(0.0, unliq)) if f_over else 0.0
@@ -340,6 +377,9 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
                             "post_2025_neg_deob_usd": post_2025_neg_deob,
                             "post_2025_ceiling_reduction_usd": post_2025_ceil_red,
                             "ceiling_reduction_explains_claim": ceiling_reduction_explains_claim,
+                            "fpds_option_ceiling_descope": fpds_option_ceiling_descope,
+                            "outlayed_funds_overclaim": outlayed_funds_overclaim,
+                            "true_pre_deob_ulo_usd": round(true_pre_deob_ulo, 2),
                             "cumulative_outlays": cum_out,
                             "idv_children_obligated": idv_ch_ob,
                             "idv_unexercised_ceiling": idv_unex,

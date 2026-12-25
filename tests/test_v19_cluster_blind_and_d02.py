@@ -20,6 +20,7 @@ from adjudicate.double_blind import (
     BlindingLeakageError,
     assert_zero_leakage,
     blind_cluster_packet,
+    blind_suspect_packet,
     hamilton_scale_rows_to_index100,
     rehydrate_locked_verdicts,
 )
@@ -174,13 +175,9 @@ def test_d02_peak_running_obligated_filters_post2025_deob_trap() -> None:
 
     by_id = {row["award_identifier"]: row for row in leads}
 
-    # Case 1: Filtered out of DECIMAL_SHIFT_OVERCLAIM by peak_running_obligated_usd=$90k!
-    ev1 = json.loads(by_id["ASST_NON_SSF75024CA0004_019"]["evidence_json"])
-    assert "DECIMAL_SHIFT_OVERCLAIM" not in by_id["ASST_NON_SSF75024CA0004_019"]["status_flag"]
-    assert ev1["legacy_decimal_shift_power10"] == 100
-    assert ev1["decimal_shift_power10"] is None
-    assert ev1["peak_running_obligated_usd"] == 90_000.0
-    assert ev1["post_2025_neg_deob_usd"] == -89_000.0
+    # Case 1: $1k post-deob residual ($90k claimed vs -$89k de-ob) is cleanly suppressed by the v1.9.1
+    # GAGAS clearly-trivial materiality floor (max($10k, 2% * peak) = $10,000) — zero false lead emitted!
+    assert "ASST_NON_SSF75024CA0004_019" not in by_id
 
     # Case 2: Survives peak_running_obligated_usd as 10x DECIMAL_SHIFT_OVERCLAIM!
     ev2 = json.loads(by_id["ASST_NON_7200AA24CA00012_072"]["evidence_json"])
@@ -189,8 +186,11 @@ def test_d02_peak_running_obligated_filters_post2025_deob_trap() -> None:
     assert ev2["peak_running_obligated_usd"] == 5_000_000.0
     assert ev2["fabs_left_truncated_risk"] is False
 
-    # Case 3: Captures sibling IDIQ fan-out (2 sibling orders) and ceiling_reduction_explains_claim=True!
+    # Case 3: Captures sibling IDIQ fan-out (2 sibling orders), ceiling_reduction_explains_claim=True,
+    # AND v1.9.1 ratio-independent FPDS_OPTION_CEILING_DESCOPE!
     ev3 = json.loads(by_id["CONT_AWD_19AQMM23F1355_1900_NNG15SC61B_8000"]["evidence_json"])
+    assert "FPDS_OPTION_CEILING_DESCOPE" in by_id["CONT_AWD_19AQMM23F1355_1900_NNG15SC61B_8000"]["status_flag"]
+    assert ev3["fpds_option_ceiling_descope"] is True
     assert ev3["peak_running_ceiling_usd"] == 121_000_000.0
     assert ev3["post_2025_ceiling_reduction_usd"] == -111_061_800.0
     assert ev3["ceiling_reduction_explains_claim"] is True
@@ -482,3 +482,174 @@ def test_double_blind_dict_key_ein_and_pass2_order_independent_scrub(tmp_path: P
     assert "541955545" not in btxt
     assert "SOLARIS MARINE HOLDINGS" not in btxt
     assert "998877665" not in btxt
+
+
+def test_d02_v191_ratio_independent_descope_and_outlayed_funds_overclaim() -> None:
+    """v1.9.1 Regression:
+    1. Ratio-independent FPDS_OPTION_CEILING_DESCOPE fires even when claimed_savings / ceiling != 10x (e.g. $328.29M on $350M).
+    2. OUTLAYED_FUNDS_OVERCLAIM fires when post-2025 de-ob occurred yet claimed_savings exceeds true_pre_deob_ulo_usd.
+    """
+    bridge_rows = [
+        {
+            "doge_row_id": "d-descope-non10x",
+            "kind": "contract",
+            "agency": "State",
+            "award_identifier": "19AQMM23F0360",
+            "generated_unique_award_id": "CONT_AWD_19AQMM23F0360_1900_NNG15SC61B_8000",
+            "award_bucket": "CHILD_ORDER",
+            "deleted_date": "2025-08-26",
+            "claimed_value": 350_000_000.0,
+            "claimed_savings": 328_290_000.0,
+            "net_obligated": 10_000_000.0,
+            "cumulative_outlays": 5_000_000.0,
+            "outlay_status": "FILE_C_KNOWN",
+            "period_of_performance_current_end_date": "2028-05-10",
+            "join_status": "UNIQUE_MATCH",
+        },
+        {
+            "doge_row_id": "d-bucket-a-outlay-excess",
+            "kind": "grant",
+            "agency": "USAID",
+            "award_identifier": "72052023CA00006",
+            "generated_unique_award_id": "ASST_NON_72052023CA00006_072",
+            "award_bucket": "STANDALONE",
+            "deleted_date": "2025-03-01",
+            "claimed_value": 15_800_000.0,
+            "claimed_savings": 15_800_000.0,
+            "net_obligated": 3_620_000.0,
+            "cumulative_outlays": 3_620_000.0,
+            "outlay_status": "FILE_C_KNOWN",
+            "period_of_performance_current_end_date": "2028-03-01",
+            "join_status": "UNIQUE_HEURISTIC_GRANT_MATCH",
+        },
+    ]
+    idv_rows = [
+        {
+            "idv_unique_award_id": "DUMMY_IDV",
+            "children_net_obligated": 0.0,
+            "children_known_outlays": 0.0,
+            "idv_unexercised_ceiling": 0.0,
+        }
+    ]
+    prime_txns = [
+        {
+            "generated_unique_award_id": "CONT_AWD_19AQMM23F0360_1900_NNG15SC61B_8000",
+            "action_date": "2023-05-11",
+            "modification_number": "0",
+            "action_type_code": "A",
+            "federal_action_obligation": 10_000_000.0,
+            "base_and_all_options_value": 350_000_000.0,
+            "parent_award_piid": "NNG15SC61B",
+            "parent_generated_unique_award_id": None,
+        },
+        {
+            "generated_unique_award_id": "CONT_AWD_19AQMM23F0360_1900_NNG15SC61B_8000",
+            "action_date": "2025-08-26",
+            "modification_number": "P00005",
+            "action_type_code": "B",
+            "federal_action_obligation": 0.0,
+            "base_and_all_options_value": -328_290_000.0,
+            "parent_award_piid": "NNG15SC61B",
+            "parent_generated_unique_award_id": None,
+        },
+        {
+            "generated_unique_award_id": "ASST_NON_72052023CA00006_072",
+            "action_date": "2023-06-01",
+            "modification_number": "0",
+            "action_type_code": "A1",
+            "federal_action_obligation": 7_350_000.0,
+            "base_and_all_options_value": 0.0,
+            "parent_award_piid": None,
+            "parent_generated_unique_award_id": None,
+        },
+        {
+            "generated_unique_award_id": "ASST_NON_72052023CA00006_072",
+            "action_date": "2025-06-15",
+            "modification_number": "4",
+            "action_type_code": "OTHER",
+            "federal_action_obligation": -3_730_000.0,
+            "base_and_all_options_value": 0.0,
+            "parent_award_piid": None,
+            "parent_generated_unique_award_id": None,
+        },
+    ]
+
+    with memory_duckdb() as conn:
+        conn.register("v_bridge_doge", pa.Table.from_pylist(bridge_rows))
+        conn.register("v_idv_family", pa.Table.from_pylist(idv_rows))
+        conn.register("v_prime_txns", pa.Table.from_pylist(prime_txns))
+        leads = TerminationLedgerMismatchDetector().run(conn).to_pylist()
+
+    by_id = {row["award_identifier"]: row for row in leads}
+    row_c = by_id["CONT_AWD_19AQMM23F0360_1900_NNG15SC61B_8000"]
+    ev_c = json.loads(row_c["evidence_json"])
+    assert "FPDS_OPTION_CEILING_DESCOPE" in row_c["status_flag"]
+    assert "DECIMAL_SHIFT_OVERCLAIM" not in row_c["status_flag"]
+    assert ev_c["fpds_option_ceiling_descope"] is True
+
+    row_g = by_id["ASST_NON_72052023CA00006_072"]
+    ev_g = json.loads(row_g["evidence_json"])
+    assert "OUTLAYED_FUNDS_OVERCLAIM" in row_g["status_flag"]
+    assert ev_g["outlayed_funds_overclaim"] is True
+    assert ev_g["true_pre_deob_ulo_usd"] == 3_730_000.0
+
+
+def test_double_blind_populates_rounding_1k_in_index_units_for_small_anchors(tmp_path: Path) -> None:
+    """v1.9.1 Regression: anchors < $5M must auto-populate StatisticalPrior.rounding_1k_in_index_units."""
+    art = tmp_path / "award.json"
+    art.write_text(json.dumps({"award_id": "A1", "claimed_savings_usd": 90_000.0}), encoding="utf-8")
+    sql = tmp_path / "q.sql"
+    sql.write_text("SELECT 1;\n", encoding="utf-8")
+    cm = compile_suspect_packet(
+        detector_id="v19_d02_decimal_shift_blind3",
+        ledger_slice={"claimed_savings_usd": 90_000.0},
+        artifact_specs=[(art, "application/json", "d02_slice"), (sql, "text/plain", "reproducible_duckdb_query")],
+        constant_dollars=Decimal("90000.00"),
+        award_identifier="TEST_MICRO_ANCHOR",
+        base_dir=tmp_path,
+    )
+    cmp = tmp_path / "canon.json"
+    cmp.write_text(cm.model_dump_json(), encoding="utf-8")
+    prior = StatisticalPrior(
+        archetype="ASST_NON",
+        magnitude_band="BAND_1M_5M",
+        scrutiny_index=1.0,
+        orthogonal_families_observed=2,
+        orthogonal_families_active=1,
+        calibrated_surprise_bits=8.0,
+        scrutiny_discounted_score=3.5,
+        archetype_bh_q_value=0.01,
+    )
+    bmp_small, _ = blind_suspect_packet(
+        cmp,
+        anchor_usd=Decimal("90000.00"),
+        anchor_label="ANCHOR=100",
+        statistical_prior=prior,
+        blind_stage_root=tmp_path / "bs1",
+        private_maps_root=tmp_path / "pm1",
+    )
+    m_small = json.loads(bmp_small.read_text(encoding="utf-8"))
+    assert m_small["statistical_prior"]["rounding_1k_in_index_units"] == pytest.approx(1.1111, abs=1e-4)
+
+    bmp_large, _ = blind_suspect_packet(
+        cmp,
+        anchor_usd=Decimal("50000000.00"),
+        anchor_label="ANCHOR=100",
+        statistical_prior=prior,
+        blind_stage_root=tmp_path / "bs2",
+        private_maps_root=tmp_path / "pm2",
+    )
+    m_large = json.loads(bmp_large.read_text(encoding="utf-8"))
+    assert m_large["statistical_prior"]["rounding_1k_in_index_units"] is None
+
+    bmp_cl, _ = blind_cluster_packet(
+        cmp,
+        cluster_anchor_usd=Decimal("2000000.00"),
+        cluster_members=[{"uei": "U1", "ein": "541955545", "entity_class": "US_501C3", "sam_legal_name": "ALPHA AID"}],
+        anchor_label="ANCHOR=100",
+        statistical_prior=prior,
+        blind_stage_root=tmp_path / "bs3",
+        private_maps_root=tmp_path / "pm3",
+    )
+    m_cl = json.loads(bmp_cl.read_text(encoding="utf-8"))
+    assert m_cl["statistical_prior"]["rounding_1k_in_index_units"] == pytest.approx(0.05, abs=1e-4)

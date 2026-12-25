@@ -368,13 +368,41 @@ def mine_closed_flow_triangles(
                 ),
                 total_e AS (SELECT COUNT(*) AS n_edges FROM (SELECT DISTINCT ein, person_name_norm FROM p7a_edges)),
                 {sr_cte},
+                grantee_rev_dedup AS (
+                    SELECT
+                        ein,
+                        tax_year,
+                        TRY_CAST(tax_period_end AS DATE) AS period_end_dt,
+                        COALESCE(total_revenue, 0.0) AS tot_rev,
+                        COALESCE(total_expenses_part_ix, 0.0) AS tot_exp,
+                        COALESCE(mgmt_general_expenses, 0.0) AS mg_exp
+                    FROM read_parquet('{_esc(parquet_root / "irs990" / "year=*" / "irs990_core.parquet")}', union_by_name=true)
+                    WHERE ein IS NOT NULL
+                    QUALIFY ROW_NUMBER() OVER (
+                        PARTITION BY ein, tax_year, COALESCE(CAST(tax_period_end AS VARCHAR), '')
+                        ORDER BY COALESCE(total_expenses_part_ix, 0.0) DESC, COALESCE(object_id, '') DESC
+                    ) = 1
+                ),
+                grantee_rev_spaced AS (
+                    SELECT
+                        ein,
+                        tot_rev,
+                        tot_exp,
+                        mg_exp,
+                        CASE
+                            WHEN period_end_dt IS NOT NULL
+                             AND LAG(period_end_dt) OVER (PARTITION BY ein ORDER BY period_end_dt) IS NOT NULL
+                            THEN GREATEST(1, CAST(ROUND(DATEDIFF('day', LAG(period_end_dt) OVER (PARTITION BY ein ORDER BY period_end_dt), period_end_dt) / 30.4375) AS INTEGER))
+                            ELSE 12
+                        END AS period_months
+                    FROM grantee_rev_dedup
+                ),
                 grantee_rev AS (
                     SELECT
                         ein,
-                        MAX(COALESCE(total_revenue, 0.0)) AS max_tot_rev,
-                        MAX(CASE WHEN total_expenses_part_ix > 50000.0 THEN COALESCE(mgmt_general_expenses, 0.0) / total_expenses_part_ix ELSE 0.0 END) AS max_mg_share
-                    FROM read_parquet('{_esc(parquet_root / "irs990" / "year=*" / "irs990_core.parquet")}', union_by_name=true)
-                    WHERE ein IS NOT NULL
+                        MAX(tot_rev) AS max_tot_rev,
+                        MAX(CASE WHEN tot_exp > 50000.0 AND period_months >= 10 THEN mg_exp / tot_exp ELSE 0.0 END) AS max_mg_share
+                    FROM grantee_rev_spaced
                     GROUP BY 1
                 ),
                 sched_i_agg AS (
@@ -517,10 +545,14 @@ def mine_closed_flow_triangles(
                     and umbrella_sponsor
                     and float(g_mg_share or 0.0) < 0.35
                 )
+                # v1.9.1 Tier-1 Mature Grantee Gate: 6/6 newly minted ruling_age <= 1 yr spin-offs
+                # held out of promotion blind (`codex` + `neon`), vs 2/2 mature loops hitting 3/3!
+                young_spinoff_ruling = bool(ruling_age is not None and ruling_age < 2)
                 spinoff_likely = bool(
                     purpose_spinoff
                     or (one_yr_exit and int(grant_yrs or 1) <= 2 and float(g_mg_share or 0.0) < 0.35)
                     or multi_yr_umbrella_grad
+                    or young_spinoff_ruling
                 )
 
                 # High-precision discriminators: ongoing multi-year dual-pay / high M&G (>=35%) ranked ahead of 1-yr graduations!

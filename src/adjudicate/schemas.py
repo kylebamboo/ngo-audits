@@ -73,6 +73,7 @@ class StatisticalPrior(BaseModel):
     chung_lu_surprise_bits: float | None = Field(default=None, ge=0.0)
     reverse_exclusivity: float | None = Field(default=None, ge=0.0, le=1.0)
     temporal_status: Literal["VERIFIED_CONCURRENT", "UNDATED_EDGE_BOUNDED", "NOT_APPLICABLE"] = "NOT_APPLICABLE"
+    rounding_1k_in_index_units: float | None = Field(default=None, ge=0.0)
 
 
 class VerdictJSON(BaseModel):

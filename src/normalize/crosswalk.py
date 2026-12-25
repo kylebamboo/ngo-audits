@@ -340,6 +340,7 @@ def build_entity_crosswalk(
                 SEMI JOIN _foreign_eins f ON i.auditee_ein = f.ein
                 """
             ).fetchall()
+            fac_additional_uei_edges: list[tuple[str, str, str]] = []
             for ein, duns, uei, name_norm, state, zip5, src in rows:
                 if uei in IGNORED_SYNTHETIC_UEIS:
                     uei = None
@@ -357,11 +358,14 @@ def build_entity_crosswalk(
                         id_zips.setdefault(f"ein:{ein}", zip5)
                     id_sources[f"ein:{ein}"].add(f"FAC:{src}")
                 if ein and uei:
-                    ein_to_ueis[ein].add(uei)
-                    uei_to_eins[uei].add(ein)
-                    id_sources[f"uei:{uei}"].add(f"FAC:{src}")
-                    if name_s:
-                        _obs_name(f"uei:{uei}", name_s, weight=5)
+                    if src == "GSA_ADDITIONAL_UEI":
+                        fac_additional_uei_edges.append((str(ein), str(uei), name_s))
+                    else:
+                        ein_to_ueis[ein].add(uei)
+                        uei_to_eins[uei].add(ein)
+                        id_sources[f"uei:{uei}"].add(f"FAC:{src}")
+                        if name_s:
+                            _obs_name(f"uei:{uei}", name_s, weight=5)
                 if ein and duns:
                     ein_to_duns[ein].add(duns)
                     duns_to_eins[duns].add(ein)
@@ -565,6 +569,53 @@ def build_entity_crosswalk(
                         irs_name_zip_to_eins[(name_s, str(zip5))].add(str(ein))
                     if state and len(str(state)) == 2:
                         irs_name_state_to_eins[(name_s, str(state))].add(str(ein))
+
+        # 4a2. Resolve deferred FAC GSA_ADDITIONAL_UEI edges without collapsing spun-out standalone BMF 501(c)(3)s
+        #      (e.g., Aceli Africa Inc UEI GDCKCNEXCWH9 -> own EIN 84-3344516 rather than umbrella GDI 14-1945286!)
+        bmf_p = p_root / "irs_eo_bmf.parquet"
+        bmf_name_state_to_eins: dict[tuple[str, str], set[str]] = defaultdict(set)
+        if bmf_p.exists() and "fac_additional_uei_edges" in locals() and fac_additional_uei_edges:
+            for bein, bnm, bst in conn.execute(
+                f"""
+                SELECT LPAD(REGEXP_REPLACE(COALESCE(ein, ''), '[^0-9]', '', 'g'), 9, '0'),
+                       TRIM(UPPER(COALESCE(name_norm, ''))),
+                       TRIM(UPPER(COALESCE(state, '')))
+                FROM read_parquet('{str(bmf_p).replace(chr(39), chr(39)*2)}')
+                WHERE ein IS NOT NULL AND LENGTH(TRIM(COALESCE(name_norm, ''))) >= 4 AND LENGTH(TRIM(COALESCE(state, ''))) = 2
+                """
+            ).fetchall():
+                bmf_name_state_to_eins[(str(bnm), str(bst))].add(str(bein))
+        if "fac_additional_uei_edges" in locals():
+            for parent_ein, add_uei, fac_nm in fac_additional_uei_edges:
+                u_key = f"uei:{add_uei}"
+                u_names = id_name_weights.get(u_key) or {}
+                dom_u_nm = max(u_names.items(), key=lambda kv: kv[1])[0].upper() if u_names else ""
+                u_st = str(id_states.get(u_key) or "").upper()
+                own_cands = set()
+                if dom_u_nm and u_st:
+                    own_cands |= bmf_name_state_to_eins.get((dom_u_nm, u_st), set())
+                    own_cands |= irs_name_state_to_eins.get((dom_u_nm, u_st), set())
+                    # Also strip trailing INC/INCORPORATED for exact match against BMF name_norm
+                    dom_clean = re.sub(r"\b(INC|INCORPORATED|LLC|CORP|CORPORATION)\b", "", dom_u_nm).strip()
+                    if dom_clean and dom_clean != dom_u_nm:
+                        own_cands |= bmf_name_state_to_eins.get((dom_clean, u_st), set())
+                        own_cands |= bmf_name_state_to_eins.get((f"{dom_clean} INC", u_st), set())
+                        own_cands |= irs_name_state_to_eins.get((dom_clean, u_st), set())
+                distinct_own = [e for e in sorted(own_cands) if e != parent_ein]
+                if len(distinct_own) == 1:
+                    own_ein = distinct_own[0]
+                    ein_to_ueis[own_ein].add(add_uei)
+                    uei_to_eins[add_uei].add(own_ein)
+                    id_sources[u_key].add("BMF_STANDALONE_OVERRIDE_GSA_ADDITIONAL_UEI")
+                    id_sources[f"ein:{own_ein}"].add("BMF_STANDALONE_OVERRIDE_GSA_ADDITIONAL_UEI")
+                    if dom_u_nm:
+                        _obs_name(f"ein:{own_ein}", dom_u_nm, weight=10)
+                else:
+                    ein_to_ueis[parent_ein].add(add_uei)
+                    uei_to_eins[add_uei].add(parent_ein)
+                    id_sources[u_key].add("FAC:GSA_ADDITIONAL_UEI")
+                    if fac_nm:
+                        _obs_name(u_key, fac_nm, weight=5)
 
         # 4b. Load SEC EDGAR hard CIK<->EIN + local Tier-1 index + Exhibit 21 subsidiaries + DOL Form 5500 (v1.3b/v1.4)
         sec_ent_p = p_root / "sec_edgar" / "sec_prime_entities.parquet"

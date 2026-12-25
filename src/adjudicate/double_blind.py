@@ -347,6 +347,10 @@ def blind_suspect_packet(
     private_maps_root: Path = PRIVATE_MAPS_DIR,
 ) -> tuple[Path, Path]:
     """Create an isolated double-blind `Index = 100.00` packet directory and local-only `token_map.json`."""
+    if anchor_usd > 0 and anchor_usd < Decimal("5000000.00") and statistical_prior.rounding_1k_in_index_units is None:
+        statistical_prior = statistical_prior.model_copy(
+            update={"rounding_1k_in_index_units": round(1000.0 * 100.0 / float(anchor_usd), 4)}
+        )
     raw_manifest = json.loads(canonical_manifest_path.read_text(encoding="utf-8"))
     canonical_packet_id = str(raw_manifest["packet_id"])
     blind_packet_id = str(uuid.uuid4())
@@ -485,6 +489,11 @@ def blind_cluster_packet(
     """
     if cluster_anchor_usd <= 0:
         raise ValueError(f"Cluster anchor must be positive, got {cluster_anchor_usd}")
+
+    if cluster_anchor_usd < Decimal("5000000.00") and statistical_prior.rounding_1k_in_index_units is None:
+        statistical_prior = statistical_prior.model_copy(
+            update={"rounding_1k_in_index_units": round(1000.0 * 100.0 / float(cluster_anchor_usd), 4)}
+        )
 
     raw_manifest = json.loads(canonical_manifest_path.read_text(encoding="utf-8"))
     canonical_packet_id = str(raw_manifest["packet_id"])
