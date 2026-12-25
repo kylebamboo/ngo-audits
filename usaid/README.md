@@ -110,6 +110,10 @@ configs:
     data_files:
       - split: train
         path: data/normalized_cross_ledger_reconciliation_summary/*.parquet
+  - config_name: dol_ebsa_all_us_esops_annual
+    data_files:
+      - split: train
+        path: data/dol_ebsa_all_us_esops_annual/*.parquet
   - config_name: detector_leads_d01_vanishing_field_dollar_leads
     data_files:
       - split: train
@@ -205,6 +209,9 @@ ORDER BY 1;
 8. **`v1.4` Zero-Network Full-Market SEC Expansion & FPDS Ceiling-Delta Fix:**
    - **FPDS IDV Ceiling Delta Fix (`awards.py`):** Changed `max_ceiling_value` from `MAX(base_and_all_options_value)` to `SUM(base_and_all_options_value)` (matching FPDS per-modification delta semantics), correcting multi-modification master IDIQs such as `GHSC-PSM` (`CONT_IDV_AIDOAAI1500004_7200`: `$9.50B` Mod 0 + `$3.21B` Mod 13 bridge = `$12.71B` authorized ceiling, `+$1.92B` headroom over `$10.79B` child orders) while holding exact `$0.00` obligation control sums.
    - **Full-Market Two-Tier SEC Index (`sec_cik_ein_index`, `sec_matched_vendor_financials`):** Added `44,262` SEC operating registrants (`33,596` hard `CIK ↔ EIN` links, `8,032` tickers, `1.27 MB` ZSTD) and `3,366` annual XBRL financial rows across `396` matched commercial vendors (`407` NGO `Part VII-B` contractors, `91` federal primes, `39` DOL sponsors, `8` sub-awardees; `0.09 MB` ZSTD), reclassifying `+124` corporate entities into `FOR_PROFIT` (`25,933` total).
+9. **`v1.4b` Nationwide U.S. ESOP Peer Baseline & `d09c` `IRC § 409(o)` Calibration:**
+   - **Nationwide EBSA ESOP Universe (`dol_ebsa_all_us_esops_annual`, `2019–2025`):** Streamed `53,272` plan-year rows across **`9,940` unique U.S. ESOP sponsors** nationwide (`2.01 MB` ZSTD) with `Schedule H` employer securities, net income, distributions, `Line 2l` asset transfers, `Schedule C` fees, and `(asset_decile, participant_decile)` peer strata.
+   - **Size-Matched Peer Permutation Gate (`d09c_esop_peer_stress`):** Across `3,081` eligible U.S. ESOPs (`>= $5M` peak stock, `>= 100` active), the nationwide `IRC § 409(o)` liquidity-cliff base rate is **`1.62%` (`50 / 3,081`)** vs. **`15.0%` (`3 / 20`, `9.25×` base rate)** among foreign-assistance ESOP primes (`FDR = 4.93% < 5%`, `enrichment = 3.00×` vs `5.0×` promotion bar, fail-closed), flagging `Chemonics Holdings`, `DAI ESOP`, and `Highlight Technologies` (`261329304`, `-78.5%` equity, `1.76%` payout).
 
 ---
 

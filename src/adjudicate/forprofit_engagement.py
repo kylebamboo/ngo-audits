@@ -294,21 +294,38 @@ def build_forprofit_engagement_binder(
 
         # ---- TAB 3: DOL Form 5500 ERISA / ESOP Annual Panel & Schedule C Providers ----
         erisa_p = dol_dir / "forprofit_erisa_annual.parquet"
+        esop_univ_p = dol_dir / "ebsa_all_us_esops_annual.parquet"
         sc_p = dol_dir / "dol_form5500_schedule_c.parquet"
         if erisa_p.exists():
-            e_rows = conn.execute(
-                f"""
-                SELECT spons_dfe_ein, plan_year, sponsor_name_norm, plan_count, has_esop_plan,
-                       us_active_headcount_proxy, separated_partcp_fut_proxy, separated_partcp_yoy_delta,
-                       pension_emplr_contrib_usd, esop_emplr_sec_eoy_usd, esop_acquis_indbt_eoy_usd,
-                       pension_tot_assets_eoy_usd, has_defaulted_loan, has_party_in_interest_violation,
-                       party_in_interest_usd, schedule_c_direct_fees_usd
-                FROM read_parquet('{_esc(erisa_p)}')
-                WHERE match_anchor = ? AND plan_year >= 2016
-                ORDER BY spons_dfe_ein, plan_year
-                """,
-                [dol_anchor],
-            ).fetchall()
+            dol_ein_filter = spec.get("dol_ein")
+            if dol_ein_filter:
+                e_rows = conn.execute(
+                    f"""
+                    SELECT spons_dfe_ein, plan_year, sponsor_name_norm, plan_count, has_esop_plan,
+                           us_active_headcount_proxy, separated_partcp_fut_proxy, separated_partcp_yoy_delta,
+                           pension_emplr_contrib_usd, esop_emplr_sec_eoy_usd, esop_acquis_indbt_eoy_usd,
+                           pension_tot_assets_eoy_usd, has_defaulted_loan, has_party_in_interest_violation,
+                           party_in_interest_usd, schedule_c_direct_fees_usd
+                    FROM read_parquet('{_esc(erisa_p)}')
+                    WHERE spons_dfe_ein = ? AND plan_year >= 2014
+                    ORDER BY spons_dfe_ein, plan_year
+                    """,
+                    [str(dol_ein_filter)],
+                ).fetchall()
+            else:
+                e_rows = conn.execute(
+                    f"""
+                    SELECT spons_dfe_ein, plan_year, sponsor_name_norm, plan_count, has_esop_plan,
+                           us_active_headcount_proxy, separated_partcp_fut_proxy, separated_partcp_yoy_delta,
+                           pension_emplr_contrib_usd, esop_emplr_sec_eoy_usd, esop_acquis_indbt_eoy_usd,
+                           pension_tot_assets_eoy_usd, has_defaulted_loan, has_party_in_interest_violation,
+                           party_in_interest_usd, schedule_c_direct_fees_usd
+                    FROM read_parquet('{_esc(erisa_p)}')
+                    WHERE match_anchor = ? AND plan_year >= 2016
+                    ORDER BY spons_dfe_ein, plan_year
+                    """,
+                    [dol_anchor],
+                ).fetchall()
             ecols = [
                 "spons_dfe_ein", "plan_year", "sponsor_name_norm", "plan_count", "has_esop_plan",
                 "us_active_headcount_proxy", "separated_partcp_fut_proxy", "separated_partcp_yoy_delta",
@@ -320,6 +337,31 @@ def build_forprofit_engagement_binder(
             binder["tab3_dol_form5500_erisa_esop"]["erisa_annual_2016_2025"] = e_dicts
             if e_dicts and primary_ein is None:
                 primary_ein = e_dicts[-1]["spons_dfe_ein"]
+
+            # Include full Schedule H Line 2l transfers, net income, & IRC § 409(o) distributions from nationwide ESOP table
+            if esop_univ_p.exists() and e_dicts:
+                eins_list = sorted({d["spons_dfe_ein"] for d in e_dicts})
+                in_lit = ",".join(f"'{e}'" for e in eins_list)
+                u_rows = conn.execute(
+                    f"""
+                    SELECT spons_dfe_ein, spons_dfe_pn, plan_year, tot_active_partcp_cnt, rtd_sep_partcp_fut_cnt,
+                           emplr_sec_boy_amt, emplr_sec_eoy_amt, net_income_amt, tot_distrib_bnft_amt,
+                           tot_transfers_to_amt, tot_transfers_from_amt, schedule_c_direct_fees_usd,
+                           asset_decile, participant_decile
+                    FROM read_parquet('{_esc(esop_univ_p)}')
+                    WHERE spons_dfe_ein IN ({in_lit})
+                    ORDER BY spons_dfe_ein, spons_dfe_pn, plan_year
+                    """
+                ).fetchall()
+                ucols = [
+                    "spons_dfe_ein", "spons_dfe_pn", "plan_year", "active_cnt", "separated_cnt",
+                    "emplr_sec_boy_amt", "emplr_sec_eoy_amt", "net_income_amt", "tot_distrib_bnft_amt",
+                    "tot_transfers_to_amt", "tot_transfers_from_amt", "schedule_c_direct_fees_usd",
+                    "asset_decile", "participant_decile",
+                ]
+                binder["tab3_dol_form5500_erisa_esop"]["schedule_h_esop_409o_decomposition"] = [
+                    dict(zip(ucols, r, strict=True)) for r in u_rows
+                ]
 
             if sc_p.exists() and e_dicts:
                 eins_list = sorted({d["spons_dfe_ein"] for d in e_dicts})
@@ -685,6 +727,46 @@ def run_forprofit_prime_engagement(
     return result
 
 
+WAVE2_ESOP_PRIMES: tuple[dict[str, Any], ...] = (
+    {
+        "slug": "twd_associates",
+        "display_name": "TWD & Associates, Inc. (ESOP)",
+        "profile_key": "541637078",
+        "name_regex": "^TWD ",
+        "dol_anchor": "NAME_ZIP:TWD AND ASSOCIATES",
+        "dol_ein": "541637078",
+        "sec_cik": None,
+    },
+    {
+        "slug": "highlight_technologies",
+        "display_name": "Highlight Technologies, Inc. (ESOP)",
+        "profile_key": "261329304",
+        "name_regex": "^HIGHLIGHT TECHNOLOGIES",
+        "dol_anchor": "NAME_ZIP:HIGHLIGHT TECHNOLOGIES",
+        "dol_ein": "261329304",
+        "sec_cik": None,
+    },
+    {
+        "slug": "westat",
+        "display_name": "Westat, Inc. (ESOP)",
+        "profile_key": "840529566",
+        "name_regex": "^WESTAT",
+        "dol_anchor": "NAME_ZIP:WESTAT",
+        "dol_ein": "840529566",
+        "sec_cik": None,
+    },
+    {
+        "slug": "cdm_smith",
+        "display_name": "CDM Smith Inc. (ESOP)",
+        "profile_key": "042473650",
+        "name_regex": "^(CDM SMITH|CAMP DRESSER)",
+        "dol_anchor": "NAME_ZIP:CDM SMITH",
+        "dol_ein": "042473650",
+        "sec_cik": None,
+    },
+)
+
+
 def run_top5_forprofit_engagements() -> list[dict[str, Any]]:
     """Run full 3-lab Big 4 5-Cs engagements on all 5 flagship Beltway FOR_PROFIT primes."""
     results: list[dict[str, Any]] = []
@@ -697,6 +779,22 @@ def run_top5_forprofit_engagements() -> list[dict[str, Any]]:
         )
         results.append(res)
     summary_p = ENGAGEMENTS_DIR / "top5_forprofit_summary.json"
+    summary_p.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    return results
+
+
+def run_wave2_esop_engagements() -> list[dict[str, Any]]:
+    """Run 3-lab Big 4 ERISA 5-Cs engagements on TWD & Associates + Highlight Technologies + Westat + CDM Smith."""
+    results: list[dict[str, Any]] = []
+    for spec in WAVE2_ESOP_PRIMES:
+        print(f"=== Running Wave-2 ESOP Engagement: {spec['display_name']} ===", flush=True)
+        res = run_forprofit_prime_engagement(spec)
+        print(
+            f"  -> {res['routing_status']} ({res['target_channel']}) | verdicts={res['verdicts']} | dossier={res['dossier_path']}",
+            flush=True,
+        )
+        results.append(res)
+    summary_p = ENGAGEMENTS_DIR / "wave2_esop_summary.json"
     summary_p.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     return results
 

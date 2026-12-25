@@ -387,3 +387,79 @@ def test_local_sec_two_tier_expansion_from_synthetic_companyfacts_zip(tmp_path: 
     assert res["matched_vendor_ciks"] == 1  # Strictly scoped — UNMATCHED RETAIL excluded from Tier-2!
     assert res["tier2_financial_rows"] == 1
 
+
+def test_d09c_nationwide_size_matched_esop_peer_gate_and_line2l_exclusion() -> None:
+    """Verify d09c flags IRC 409(o) cliffs against size-matched U.S. ESOP peers while excluding Line 2l transfers."""
+    from detectors.d09c_esop_peer_stress import EsopPeerStressDetector
+
+    rows = []
+    # 200 healthy U.S. ESOP peers across decile (9, 9)
+    for i in range(200):
+        for py in (2022, 2023, 2024, 2025):
+            rows.append({
+                "spons_dfe_ein": f"500000{i:03d}", "spons_dfe_pn": "002", "plan_year": py,
+                "sponsor_name_norm": f"US PEER ESOP {i}", "asset_decile": 9, "participant_decile": 9,
+                "is_foreign_aid_contractor": False, "fa_anchor_label": None,
+                "tot_active_partcp_cnt": 500, "rtd_sep_partcp_fut_cnt": 80,
+                "emplr_sec_eoy_amt": 80_000_000.0, "net_income_amt": 5_000_000.0,
+                "tot_distrib_bnft_amt": 6_000_000.0, "tot_transfers_to_amt": 0.0, "tot_transfers_from_amt": 0.0,
+                "schedule_c_direct_fees_usd": 100_000.0,
+            })
+    # 5 planted foreign-aid ESOP IRC 409(o) cliffs (-75% equity, -65% active, 2% payout, $0 transfer)
+    for j in range(5):
+        for py in (2022, 2023, 2024, 2025):
+            shock = py == 2025
+            rows.append({
+                "spons_dfe_ein": f"81000000{j}", "spons_dfe_pn": "004", "plan_year": py,
+                "sponsor_name_norm": f"FA ESOP CLIFF {j}", "asset_decile": 9, "participant_decile": 9,
+                "is_foreign_aid_contractor": True, "fa_anchor_label": f"FA_CLIFF_{j}",
+                "tot_active_partcp_cnt": 150 if shock else 600, "rtd_sep_partcp_fut_cnt": 450 if shock else 50,
+                "emplr_sec_eoy_amt": 15_000_000.0 if shock else 80_000_000.0,
+                "net_income_amt": -60_000_000.0 if shock else 4_000_000.0,
+                "tot_distrib_bnft_amt": 1_500_000.0, "tot_transfers_to_amt": 0.0, "tot_transfers_from_amt": 0.0,
+                "schedule_c_direct_fees_usd": 250_000.0 if shock else 100_000.0,
+            })
+    # 1 benign foreign-aid ESOP whose -75% drop is explained by a $65M Line 2l plan spin-off transfer -> MUST NOT TRIGGER!
+    for py in (2022, 2023, 2024, 2025):
+        shock = py == 2025
+        rows.append({
+            "spons_dfe_ein": "899999999", "spons_dfe_pn": "004", "plan_year": py,
+            "sponsor_name_norm": "FA SPINOFF SAFE", "asset_decile": 9, "participant_decile": 9,
+            "is_foreign_aid_contractor": True, "fa_anchor_label": "FA_SPINOFF_SAFE",
+            "tot_active_partcp_cnt": 150 if shock else 600, "rtd_sep_partcp_fut_cnt": 50,
+            "emplr_sec_eoy_amt": 15_000_000.0 if shock else 80_000_000.0,
+            "net_income_amt": 0.0, "tot_distrib_bnft_amt": 0.0,
+            "tot_transfers_to_amt": 0.0, "tot_transfers_from_amt": 65_000_000.0 if shock else 0.0,
+            "schedule_c_direct_fees_usd": 100_000.0,
+        })
+
+    with memory_duckdb() as conn:
+        conn.register("v_d09c_us_esop_universe", pa.Table.from_pylist(rows))
+        det = EsopPeerStressDetector(n_permutations=200, seed=42)
+        leads = det.run(conn)
+        rep = det.validate(conn)
+
+    ids = set(leads.column("award_identifier").to_pylist())
+    assert leads.num_rows == 5
+    assert not any("SPINOFF" in x for x in ids)
+    assert rep.passed is True
+    assert rep.empirical_fdr is not None and rep.empirical_fdr < 0.05
+
+
+def test_forensic_ngo_v2_benchmark_anti_goodhart_gates(tmp_path: Path) -> None:
+    """Verify forensic_ngo_v2 exports 72 balanced 2x2 twins across 9 statutory rules passing all anti-Goodhart gates."""
+    from adjudicate.benchmark_v2 import export_forensic_benchmark_v2
+
+    manifest = export_forensic_benchmark_v2(output_dir=tmp_path, include_postgres=False)
+    tw = manifest["claim_state_flip_2x2"]
+    assert manifest["benchmark_version"] == "forensic_ngo_v2"
+    assert manifest["stage1c_leaks"] == 0
+    assert tw["total_items"] == 72
+    assert tw["rule_family_count"] == 9
+    assert tw["positive_count"] == 36 and tw["non_positive_count"] == 36
+    assert tw["blind_canary_stamped"] is True
+    assert tw["anti_goodhart_gates_passed"] is True
+    assert 0.35 <= tw["surface_length_only_roc_auc"] <= 0.65
+    assert tw["max_single_field_stump"]["accuracy"] <= 0.72
+
+
