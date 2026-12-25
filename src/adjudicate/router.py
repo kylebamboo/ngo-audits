@@ -16,7 +16,7 @@ class CrossExamRoutingDecision:
 
     packet_id: str
     target_channel: RouteTarget
-    status: Literal["PROMOTED_DOSSIER", "VERIFIED_DRIFT_PENDING_PBC", "CROSS_EXAM", "ROUTED_DETECTOR_PR"]
+    status: Literal["PROMOTED_DOSSIER", "VERIFIED_DRIFT_PENDING_PBC", "CROSS_EXAM", "ROUTED_DETECTOR_PR", "CLOSED_GAP"]
     confirming_labs: list[LabChannel]
     dissenting_labs: list[LabChannel]
     arithmetic_verified: bool
@@ -107,6 +107,35 @@ def route_three_lab_verdicts(verdicts: list[VerdictJSON]) -> CrossExamRoutingDec
                 dissenting_labs=dissenting_labs,
                 arithmetic_verified=True,
                 pbc_request_schedule=pbc_schedule,
+            )
+
+        # Case 2b (v1.8 Code-as-Memory): Terminal Post-EQCR PBC_HOLD_LOW_FLOW routing.
+        # When Round-2 EQCR finishes with 2/3 labs converged on INSUFFICIENT_EVIDENCE and only 1 lab
+        # dissenting on $0.00 documented cross-entity outflow, close cleanly into terminal CLOSED_GAP
+        # preserving the PBC request schedule instead of leaving it stuck in an open CROSS_EXAM queue.
+        if (
+            len(confirming) == 1
+            and len(dissenting) == 2
+            and all(v.round_number >= 2 and v.verdict_label == "INSUFFICIENT_EVIDENCE" for v in dissenting)
+            and float(confirming[0].recomputed_outflow_usd) == 0.0
+        ):
+            return CrossExamRoutingDecision(
+                packet_id=packet_id,
+                target_channel="#ngo-usaid-cross-exam",
+                status="CLOSED_GAP",
+                confirming_labs=confirming_labs,
+                dissenting_labs=dissenting_labs,
+                arithmetic_verified=True,
+                cross_exam_payload={
+                    "reason": "POST_EQCR_PBC_HOLD_LOW_FLOW",
+                    "converged_insuff_labs": dissenting_labs,
+                    "lone_confirming_lab": confirming_labs,
+                },
+                pbc_request_schedule=[
+                    "Non-public plan adoption agreements, participating-employer census/rosters, and IRC § 414(b)/(c) controlled-group documentation.",
+                    "Intercompany shared-services, lease, and FAR Part 31 / 2 CFR § 200.414 cost-allocation workpapers.",
+                    "Complete unredacted Form 990 Schedule R Part IV/V XML and raw EFAST2 Form 5500 Schedule C/H filings.",
+                ],
             )
 
         flagged_spans: list[dict[str, Any]] = []

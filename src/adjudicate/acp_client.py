@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import subprocess
 import time
 from dataclasses import dataclass
@@ -120,10 +121,17 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 class ACPSessionClient:
     """Minimal synchronous JSON-RPC 2.0 ACP client over stdio."""
 
-    def __init__(self, spec: ACPLabSpec, cwd: Path = REPO_ROOT, timeout_seconds: float = 180.0) -> None:
+    def __init__(
+        self,
+        spec: ACPLabSpec,
+        cwd: Path = REPO_ROOT,
+        timeout_seconds: float = 300.0,
+        max_total_seconds: float = 900.0,
+    ) -> None:
         self.spec = spec
         self.cwd = cwd
-        self.timeout_seconds = timeout_seconds
+        self.timeout_seconds = timeout_seconds  # Idle-stream watchdog (resets on every JSON-RPC line received)
+        self.max_total_seconds = max(max_total_seconds, timeout_seconds)
         self._req_id = 0
         self._proc: subprocess.Popen[str] | None = None
         self.session_id: str | None = None
@@ -143,12 +151,27 @@ class ACPSessionClient:
         assert self._proc is not None and self._proc.stdout is not None
         chunks: list[str] = []
         usage_meta: dict[str, Any] = {}
-        deadline = time.monotonic() + self.timeout_seconds
+        now = time.monotonic()
+        idle_deadline = now + self.timeout_seconds
+        hard_deadline = now + self.max_total_seconds
+        stdout_fd = self._proc.stdout.fileno()
 
         while True:
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"ACP {self.spec.lab_channel} timed out waiting for id={expected_id}")
+            now = time.monotonic()
+            if now > hard_deadline:
+                raise TimeoutError(
+                    f"ACP {self.spec.lab_channel} exceeded hard ceiling ({self.max_total_seconds:.0f}s) waiting for id={expected_id}"
+                )
+            if now > idle_deadline:
+                raise TimeoutError(
+                    f"ACP {self.spec.lab_channel} idle timeout ({self.timeout_seconds:.0f}s without output) waiting for id={expected_id}"
+                )
+            wait_s = min(idle_deadline - now, hard_deadline - now, 5.0)
+            ready, _, _ = select.select([stdout_fd], [], [], max(0.05, wait_s))
+            if not ready:
+                continue
             line = self._proc.stdout.readline()
+            idle_deadline = time.monotonic() + self.timeout_seconds
             if not line:
                 stderr_tail = ""
                 if self._proc.stderr is not None:
@@ -500,7 +523,7 @@ def run_blind_packet_review(
     spec: ACPLabSpec,
     packet_path: Path,
     *,
-    timeout_seconds: float = 180.0,
+    timeout_seconds: float = 300.0,
 ) -> tuple[VerdictJSON, dict[str, Any]]:
     """Run one fresh isolated ACP session for one packet and return validated VerdictJSON + telemetry."""
     t0 = time.monotonic()
@@ -556,11 +579,16 @@ def run_eqcr_cross_exam_round2(
     packet_path: Path,
     cross_exam_payload: dict[str, Any],
     *,
-    timeout_seconds: float = 180.0,
+    timeout_seconds: float = 300.0,
 ) -> tuple[VerdictJSON, dict[str, Any]]:
     """Run Round 2 adversarial EQCR Cold-Partner cross-examination on a dissenting lab using ONLY flagged spans."""
     t0 = time.monotonic()
     manifest = json.loads(packet_path.read_text(encoding="utf-8"))
+    is_common_size = manifest.get("packet_mode") == "BLIND_COMMON_SIZE_100"
+    artifact_base = packet_path.parent if is_common_size else REPO_ROOT
+    run_cwd = packet_path.parent if is_common_size else REPO_ROOT
+    eff_spec = _isolate_spec_for_sandbox(spec, run_cwd) if is_common_size else spec
+
     # Include only the artifacts explicitly cited in flagged_document_spans.
     cited_hashes = {
         c["artifact_sha256"]
@@ -573,25 +601,55 @@ def run_eqcr_cross_exam_round2(
         if cited_hashes and art["sha256"] not in cited_hashes:
             continue
         rel = art["relative_path"]
-        p = REPO_ROOT / rel if not Path(rel).is_absolute() else Path(rel)
+        p = artifact_base / rel if not Path(rel).is_absolute() else Path(rel)
+        if not p.exists() and not is_common_size:
+            p = packet_path.parent / rel
         if p.exists():
+            raw = p.read_text(encoding="utf-8", errors="ignore")
+            excerpt = raw if len(raw) <= 40_000 else raw[:40_000] + "\n... [TRUNCATED AT 40000 CHARS]"
             docs.append(
-                f"--- CITED ARTIFACT role={art['role']} sha256={art['sha256']} ---\n"
-                f"{p.read_text(encoding='utf-8', errors='ignore')[:12_000]}\n"
+                f"--- CITED ARTIFACT role={art['role']} sha256={art['sha256']} ---\n{excerpt}\n"
             )
 
+    blind_rule = (
+        'You are in BLIND_COMMON_SIZE_100 mode: set `value_unit: "INDEX_100"`, compute inflow/outflow/delta in '
+        "Index = 100.00 units exact to 0.01, and do NOT guess entity names or raw USD magnitudes.\n"
+        if is_common_size
+        else ""
+    )
+    value_unit_field = '  "value_unit": "INDEX_100",\n' if is_common_size else '  "value_unit": "USD",\n'
     prompt = (
         f"You are the EQCR ('Cold Partner') executing Round 2 targeted cross-examination in {spec.lab_channel}.\n"
         "You MUST inspect ONLY the flagging lab's cited document spans and referenced SHA-256 artifacts below.\n"
+        f"{blind_rule}"
         "Determine strictly whether the cited span proves a documentary discrepancy (DISCREPANCY_CONFIRMED) OR "
         "reflects a parser misread / harmless federal accounting rule (BENIGN_ACCOUNTING / INSUFFICIENT_EVIDENCE).\n"
-        "Format `summary_note` in GAGAS 5-Cs. Emit ONLY valid VerdictJSON with `round_number: 2`, "
-        f'packet_id="{manifest["packet_id"]}", and lab_channel="{spec.lab_channel}".\n\n'
+        "Format `summary_note` in GAGAS 5-Cs (<=2500 chars, single-line escaped \\n). Keep citations concise (2-6 entries).\n"
+        "Return ONLY a single valid JSON object (no prose outside JSON) matching this exact schema:\n"
+        "{\n"
+        f'  "packet_id": "{manifest["packet_id"]}",\n'
+        f'  "lab_channel": "{spec.lab_channel}",\n'
+        '  "round_number": 2,\n'
+        '  "verdict_label": "DISCREPANCY_CONFIRMED | BENIGN_ACCOUNTING | ENTITY_HOMONYM_MISMATCH | INSUFFICIENT_EVIDENCE",\n'
+        f"{value_unit_field}"
+        '  "recomputed_inflow_usd": "0.00",\n'
+        '  "recomputed_outflow_usd": "0.00",\n'
+        '  "recomputed_delta_usd": "0.00",\n'
+        '  "entity_identity_confidence": 0.95,\n'
+        '  "citations": [{"source_type": "XML_XPATH", "locator": "...", "artifact_sha256": "<64-hex>", "excerpt": "..."}],\n'
+        '  "harmless_checklist": {\n'
+        '    "nicra_ruled_out": true, "nicra_rationale": "...",\n'
+        '    "forward_funding_ruled_out": true, "forward_funding_rationale": "...",\n'
+        '    "commodities_in_kind_ruled_out": true, "commodities_in_kind_rationale": "...",\n'
+        '    "group_exemption_or_fiscal_sponsor_ruled_out": true, "group_exemption_rationale": "..."\n'
+        "  },\n"
+        '  "summary_note": "..."\n'
+        "}\n\n"
         f"=== CROSS-EXAM FLAGGED SPANS ===\n{json.dumps(cross_exam_payload, indent=2)}\n\n"
         f"=== REFERENCED SHA-256 ARTIFACTS ===\n{''.join(docs)}"
     )
 
-    client = ACPSessionClient(spec, cwd=REPO_ROOT, timeout_seconds=timeout_seconds)
+    client = ACPSessionClient(eff_spec, cwd=run_cwd, timeout_seconds=timeout_seconds)
     try:
         client.start()
         last_err: Exception | None = None
@@ -609,6 +667,8 @@ def run_eqcr_cross_exam_round2(
                 obj["packet_id"] = manifest["packet_id"]
                 obj["lab_channel"] = spec.lab_channel
                 obj["round_number"] = 2
+                if is_common_size:
+                    obj["value_unit"] = "INDEX_100"
                 verdict = VerdictJSON.model_validate(obj)
                 break
             except Exception as exc:

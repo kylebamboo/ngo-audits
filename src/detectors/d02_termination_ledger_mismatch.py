@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 
 import duckdb
 import pyarrow as pa
@@ -29,8 +30,29 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
 
     def run(self, duckdb_conn: duckdb.DuckDBPyConnection) -> pa.Table:
         """Expects registered views: v_bridge_doge, v_idv_family, v_prime_txns."""
+        txn_cols = {str(r[0]).lower() for r in duckdb_conn.execute("DESCRIBE v_prime_txns").fetchall()}
+        ceil_expr = (
+            "CAST(ROUND(SUM(COALESCE(base_and_all_options_value, 0.0)), 2) AS DECIMAL(18, 2))"
+            if "base_and_all_options_value" in txn_cols
+            else "CAST(0.00 AS DECIMAL(18, 2))"
+        )
+        base_mod_expr = (
+            "BOOL_OR(modification_number IS NULL OR TRIM(CAST(modification_number AS VARCHAR)) IN ('', '0', '0000', '00', 'P00000') "
+            "OR UPPER(TRIM(COALESCE(CAST(action_type_code AS VARCHAR), ''))) = 'A')"
+            if ("modification_number" in txn_cols and "action_type_code" in txn_cols)
+            else "TRUE"
+        )
         q = f"""
-            WITH post_term_mods AS (
+            WITH award_ceilings AS (
+                SELECT
+                    generated_unique_award_id,
+                    {ceil_expr} AS cum_ceiling_usd,
+                    COALESCE({base_mod_expr}, TRUE) AS has_base_mod_0
+                FROM v_prime_txns
+                WHERE generated_unique_award_id IS NOT NULL
+                GROUP BY generated_unique_award_id
+            ),
+            post_term_mods AS (
                 SELECT
                     b.doge_row_id,
                     COALESCE(
@@ -72,12 +94,15 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
                     CAST(ROUND(COALESCE(f.children_known_outlays, 0.0), 2) AS DECIMAL(18, 2)) AS idv_children_outlay,
                     CAST(ROUND(COALESCE(f.idv_unexercised_ceiling, 0.0), 2) AS DECIMAL(18, 2)) AS idv_unexercised_ceiling,
                     COALESCE(pm.post_term_net_ob, CAST(0.00 AS DECIMAL(18, 2))) AS post_term_net_ob,
-                    COALESCE(pm.post_cutoff_ob, CAST(0.00 AS DECIMAL(18, 2))) AS post_cutoff_ob
+                    COALESCE(pm.post_cutoff_ob, CAST(0.00 AS DECIMAL(18, 2))) AS post_cutoff_ob,
+                    COALESCE(ac.cum_ceiling_usd, CAST(0.00 AS DECIMAL(18, 2))) AS cum_ceiling_usd,
+                    COALESCE(ac.has_base_mod_0, TRUE) AS has_base_mod_0
                 FROM v_bridge_doge b
                 LEFT JOIN v_idv_family f
                     ON b.award_bucket = 'IDV_PARENT'
                    AND b.generated_unique_award_id = f.idv_unique_award_id
                 LEFT JOIN post_term_mods pm ON b.doge_row_id = pm.doge_row_id
+                LEFT JOIN award_ceilings ac ON b.generated_unique_award_id = ac.generated_unique_award_id
                 WHERE b.join_status IN ('UNIQUE_MATCH', 'UNIQUE_HEURISTIC_GRANT_MATCH')
             ),
             evaluated AS (
@@ -110,6 +135,8 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
                 CAST(idv_children_ob AS DOUBLE) AS idv_children_ob,
                 CAST(idv_unexercised_ceiling AS DOUBLE) AS idv_unexercised_ceiling,
                 CAST(post_term_net_ob AS DOUBLE) AS post_term_net_ob,
+                CAST(cum_ceiling_usd AS DOUBLE) AS cum_ceiling_usd,
+                has_base_mod_0,
                 flag_overclaim,
                 flag_pre_cutoff_expired,
                 flag_post_term_pos_mod
@@ -136,13 +163,31 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
                 idv_ch_ob,
                 idv_unex,
                 post_mod,
+                cum_ceil,
+                has_base_mod_0,
                 f_over,
                 f_exp,
                 f_post,
             ) = r
+            outlays_exceed_fabs = bool(outlay_status != "UNKNOWN_PRE_FILE_C" and cum_out > net_ob + 1.0)
+            fabs_left_truncated = bool((not bool(has_base_mod_0)) or outlays_exceed_fabs)
             flags = []
+            decimal_shift_factor: int | None = None
+            decimal_shift_overstated_usd: float | None = None
             if f_over:
                 flags.append("OVERCLAIM_UNFUNDED_OR_OUTLAYED")
+                denom_base = (
+                    max(net_ob, cum_ceil, idv_ch_ob + max(0.0, idv_unex))
+                    if bucket == "IDV_PARENT"
+                    else max(net_ob, cum_ceil)
+                )
+                if claimed_sav > denom_base > 0.0:
+                    log_r = math.log10(claimed_sav / denom_base)
+                    nearest_pow = round(log_r)
+                    if nearest_pow in (1, 2, 3) and abs(log_r - nearest_pow) <= 0.05:
+                        decimal_shift_factor = int(10**nearest_pow)
+                        decimal_shift_overstated_usd = round(claimed_sav - denom_base, 2)
+                        flags.append("DECIMAL_SHIFT_OVERCLAIM")
             if f_exp:
                 flags.append("EXPIRED_PRE_2025_01_20")
             if f_post:
@@ -172,10 +217,16 @@ class TerminationLedgerMismatchDetector(DetectorPlugin):
                             "pop_end": pop_end,
                             "claimed_savings": claimed_sav,
                             "net_obligated": net_ob,
+                            "cumulative_ceiling_usd": cum_ceil,
                             "cumulative_outlays": cum_out,
                             "idv_children_obligated": idv_ch_ob,
                             "idv_unexercised_ceiling": idv_unex,
                             "post_term_net_obligation": post_mod,
+                            "decimal_shift_power10": decimal_shift_factor,
+                            "decimal_shift_overstated_usd": decimal_shift_overstated_usd,
+                            "has_base_mod_0": bool(has_base_mod_0),
+                            "outlays_exceed_fabs": outlays_exceed_fabs,
+                            "fabs_left_truncated_risk": fabs_left_truncated,
                         }
                     ),
                 }

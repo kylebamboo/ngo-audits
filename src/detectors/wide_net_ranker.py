@@ -369,7 +369,10 @@ def mine_closed_flow_triangles(
                 total_e AS (SELECT COUNT(*) AS n_edges FROM (SELECT DISTINCT ein, person_name_norm FROM p7a_edges)),
                 {sr_cte},
                 grantee_rev AS (
-                    SELECT ein, MAX(COALESCE(total_revenue, 0.0)) AS max_tot_rev
+                    SELECT
+                        ein,
+                        MAX(COALESCE(total_revenue, 0.0)) AS max_tot_rev,
+                        MAX(CASE WHEN total_expenses_part_ix > 50000.0 THEN COALESCE(mgmt_general_expenses, 0.0) / total_expenses_part_ix ELSE 0.0 END) AS max_mg_share
                     FROM read_parquet('{_esc(parquet_root / "irs990" / "year=*" / "irs990_core.parquet")}', union_by_name=true)
                     WHERE ein IS NOT NULL
                     GROUP BY 1
@@ -382,19 +385,49 @@ def mine_closed_flow_triangles(
                         MIN(tax_year) AS min_yr,
                         MAX(tax_year) AS max_yr,
                         COUNT(DISTINCT tax_year) AS grant_years,
-                        SUM(COALESCE(cash_grant_amt, 0.0) + COALESCE(noncash_assist_amt, 0.0)) AS grant_usd
+                        SUM(COALESCE(cash_grant_amt, 0.0) + COALESCE(noncash_assist_amt, 0.0)) AS grant_usd,
+                        STRING_AGG(DISTINCT COALESCE(purpose_txt, ''), ' | ') AS purpose_concat
                     FROM read_parquet([{si_sql}], union_by_name=true)
                     WHERE recipient_ein IS NOT NULL AND LENGTH(REGEXP_REPLACE(recipient_ein, '[^0-9]', '', 'g')) = 9
                     GROUP BY 1, 2
                     HAVING SUM(COALESCE(cash_grant_amt, 0.0) + COALESCE(noncash_assist_amt, 0.0)) >= 100000.0
                 ),
                 grantor_tot AS (SELECT grantor_ein, SUM(grant_usd) AS tot_out FROM sched_i_agg GROUP BY 1),
-                grantee_tot AS (SELECT grantee_ein, SUM(grant_usd) AS tot_in FROM sched_i_agg GROUP BY 1)
+                grantee_tot AS (SELECT grantee_ein, SUM(grant_usd) AS tot_in FROM sched_i_agg GROUP BY 1),
+                dual_overlap AS (
+                    SELECT
+                        si.grantor_ein,
+                        si.grantee_ein,
+                        p1.person_name_norm,
+                        COUNT(DISTINCT p1.tax_year) AS overlap_years,
+                        MAX(p1.tax_year) AS max_overlap_yr,
+                        MAX(p1.comp_org) AS max_comp_grantor,
+                        MAX(p2.comp_org) AS max_comp_grantee,
+                        MAX(GREATEST(p1.comp_rltd, p2.comp_rltd)) AS max_comp_col_e
+                    FROM sched_i_agg si
+                    INNER JOIN p7a_edges p1 ON si.grantor_ein = p1.ein AND p1.tax_year BETWEEN si.min_yr - 1 AND si.max_yr + 1
+                    INNER JOIN p7a_edges p2 ON si.grantee_ein = p2.ein AND p1.person_name_norm = p2.person_name_norm
+                                           AND ABS(p1.tax_year - p2.tax_year) <= 1
+                    WHERE si.grantor_ein <> si.grantee_ein
+                    GROUP BY 1, 2, 3
+                ),
+                grantor_next_yr AS (
+                    SELECT
+                        d.grantor_ein,
+                        d.grantee_ein,
+                        d.person_name_norm,
+                        MAX(CASE WHEN pnext.tax_year > d.max_overlap_yr THEN pnext.comp_org END) AS post_overlap_grantor_comp,
+                        COUNT(CASE WHEN pnext.tax_year > d.max_overlap_yr THEN 1 END) AS post_overlap_rows
+                    FROM dual_overlap d
+                    LEFT JOIN p7a_edges pnext
+                      ON d.grantor_ein = pnext.ein AND d.person_name_norm = pnext.person_name_norm
+                    GROUP BY 1, 2, 3
+                )
                 SELECT
                     si.grantor_ein,
                     si.grantee_ein,
                     si.grantee_name,
-                    p1.person_name_norm,
+                    d.person_name_norm,
                     pd.d_person,
                     ed1.d_org AS d_u,
                     ed2.d_org AS d_w,
@@ -404,16 +437,19 @@ def mine_closed_flow_triangles(
                     ROUND(si.grant_usd, 2) AS flow_usd,
                     ROUND(go.tot_out, 2) AS grantor_tot_out,
                     ROUND(gi.tot_in, 2) AS grantee_tot_in,
-                    ROUND(p1.comp_org, 2) AS comp_grantor_usd,
-                    ROUND(p2.comp_org, 2) AS comp_grantee_usd,
-                    ROUND(GREATEST(p1.comp_rltd, p2.comp_rltd), 2) AS related_org_comp_col_e,
+                    ROUND(d.max_comp_grantor, 2) AS comp_grantor_usd,
+                    ROUND(d.max_comp_grantee, 2) AS comp_grantee_usd,
+                    ROUND(d.max_comp_col_e, 2) AS related_org_comp_col_e,
                     ROUND(COALESCE(gr.max_tot_rev, 0.0), 2) AS grantee_max_rev_usd,
-                    si.grant_years
+                    si.grant_years,
+                    d.overlap_years,
+                    COALESCE(gn.post_overlap_grantor_comp, -1.0) AS post_overlap_grantor_comp,
+                    COALESCE(gn.post_overlap_rows, 0) AS post_overlap_rows,
+                    ROUND(COALESCE(gr.max_mg_share, 0.0), 4) AS grantee_mg_share,
+                    SUBSTR(COALESCE(si.purpose_concat, ''), 1, 300) AS purpose_txt
                 FROM sched_i_agg si
-                INNER JOIN p7a_edges p1 ON si.grantor_ein = p1.ein AND p1.tax_year BETWEEN si.min_yr - 1 AND si.max_yr + 1
-                INNER JOIN p7a_edges p2 ON si.grantee_ein = p2.ein AND p1.person_name_norm = p2.person_name_norm
-                                       AND ABS(p1.tax_year - p2.tax_year) <= 1
-                INNER JOIN p_deg pd ON p1.person_name_norm = pd.person_name_norm AND pd.d_person BETWEEN 2 AND 5
+                INNER JOIN dual_overlap d ON si.grantor_ein = d.grantor_ein AND si.grantee_ein = d.grantee_ein
+                INNER JOIN p_deg pd ON d.person_name_norm = pd.person_name_norm AND pd.d_person BETWEEN 2 AND 5
                 INNER JOIN e_deg ed1 ON si.grantor_ein = ed1.ein
                 INNER JOIN e_deg ed2 ON si.grantee_ein = ed2.ein
                 CROSS JOIN total_e te
@@ -421,21 +457,28 @@ def mine_closed_flow_triangles(
                 LEFT JOIN grantor_tot go ON si.grantor_ein = go.grantor_ein
                 LEFT JOIN grantee_tot gi ON si.grantee_ein = gi.grantee_ein
                 LEFT JOIN grantee_rev gr ON si.grantee_ein = gr.ein
+                LEFT JOIN grantor_next_yr gn ON d.grantor_ein = gn.grantor_ein AND d.grantee_ein = gn.grantee_ein AND d.person_name_norm = gn.person_name_norm
                 WHERE si.grantor_ein <> si.grantee_ein
                   AND sr.e1 IS NULL
-                QUALIFY ROW_NUMBER() OVER (
-                    PARTITION BY si.grantor_ein, si.grantee_ein, p1.person_name_norm
-                    ORDER BY (CASE WHEN p1.comp_org > 0 AND p2.comp_org > 0 AND GREATEST(p1.comp_rltd, p2.comp_rltd) = 0 THEN 1 ELSE 0 END) DESC, si.grant_usd DESC
-                ) = 1
-                ORDER BY (CASE WHEN p1.comp_org > 0 AND p2.comp_org > 0 AND GREATEST(p1.comp_rltd, p2.comp_rltd) = 0 THEN 1 ELSE 0 END) DESC, si.grant_usd DESC
+                ORDER BY
+                    (CASE WHEN d.max_comp_grantor > 0 AND d.max_comp_grantee > 0 AND d.max_comp_col_e = 0 THEN 1 ELSE 0 END) DESC,
+                    (CASE WHEN REGEXP_MATCHES(UPPER(COALESCE(si.purpose_concat, '')), '(ASSET|LIABILIT|SPIN.?OFF|FISCAL SPONSOR|TRANSFER OF)')
+                               OR (d.overlap_years = 1 AND (COALESCE(gn.post_overlap_rows, 0) = 0 OR COALESCE(gn.post_overlap_grantor_comp, 0.0) = 0.0))
+                          THEN 1 ELSE 0 END) ASC,
+                    (CASE WHEN COALESCE(gr.max_mg_share, 0.0) >= 0.35 THEN 1 ELSE 0 END) DESC,
+                    si.grant_usd DESC
                 LIMIT 250
                 """
             ).fetchall()
 
+            import re as _re
+
+            _spinoff_purpose_re = _re.compile(r"(ASSET|LIABILIT|SPIN.?OFF|FISCAL SPONSOR|TRANSFER OF)", _re.IGNORECASE)
             for r in m3_meta:
                 (
                     g_ein, r_ein, r_nm, person, d_p, d_u, d_w, n_e, min_yr, max_yr, flow, g_out, r_in,
                     comp_grantor, comp_grantee, comp_col_e, g_max_rev, grant_yrs,
+                    overlap_yrs, post_g_comp, post_g_rows, g_mg_share, purpose_txt,
                 ) = r
                 mu, i_bits = compute_typed_chung_lu_surprise(
                     edge_count_1=int(n_e),
@@ -450,10 +493,16 @@ def mine_closed_flow_triangles(
                 unreported_dual_pay = bool(float(comp_grantor or 0.0) > 0 and float(comp_grantee or 0.0) > 0 and float(comp_col_e or 0.0) == 0.0)
                 avg_annual_grant = float(flow) / max(int(grant_yrs or 1), 1)
                 dep_ratio = min(1.0, avg_annual_grant / float(g_max_rev)) if g_max_rev and float(g_max_rev) > 0 else 0.0
-                # High-precision discriminators: dual-salary without Col E disclosure + >=25% grantee funding dependency
+                purpose_spinoff = bool(_spinoff_purpose_re.search(str(purpose_txt or "")))
+                one_yr_exit = bool(int(overlap_yrs or 0) == 1 and (int(post_g_rows or 0) == 0 or float(post_g_comp or 0.0) == 0.0))
+                spinoff_likely = bool(purpose_spinoff or (one_yr_exit and int(grant_yrs or 1) <= 2 and float(g_mg_share or 0.0) < 0.35))
+
+                # High-precision discriminators: ongoing multi-year dual-pay / high M&G (>=35%) ranked ahead of 1-yr graduations!
                 dual_mult = 1.5 if unreported_dual_pay else 1.0
                 dep_mult = 1.25 if dep_ratio >= 0.25 else 1.0
-                weight = i_bits * (0.5 + 0.5 * excl) * dual_mult * dep_mult
+                mg_mult = 1.35 if float(g_mg_share or 0.0) >= 0.35 else 1.0
+                spinoff_disc = 0.55 if spinoff_likely else 1.0
+                weight = i_bits * (0.5 + 0.5 * excl) * dual_mult * dep_mult * mg_mult * spinoff_disc
                 triangles.append(
                     {
                         "motif_type": "M3_SHARED_OFFICER_UNDISCLOSED_GRANT_TRIANGLE",
@@ -481,6 +530,9 @@ def mine_closed_flow_triangles(
                         "related_org_comp_col_e": float(comp_col_e or 0.0),
                         "unreported_dual_pay_flag": unreported_dual_pay,
                         "grantee_funding_dependency": round(dep_ratio, 4),
+                        "overlap_years": int(overlap_yrs or 0),
+                        "grantee_mg_share": round(float(g_mg_share or 0.0), 4),
+                        "fiscal_sponsor_spinoff_likely": spinoff_likely,
                     }
                 )
 
@@ -647,6 +699,9 @@ def mine_closed_flow_triangles(
             ("related_org_comp_col_e", pa.float64()),
             ("unreported_dual_pay_flag", pa.bool_()),
             ("grantee_funding_dependency", pa.float64()),
+            ("overlap_years", pa.int32()),
+            ("grantee_mg_share", pa.float64()),
+            ("fiscal_sponsor_spinoff_likely", pa.bool_()),
         ]
     )
     for t in triangles:
@@ -655,6 +710,9 @@ def mine_closed_flow_triangles(
         t.setdefault("related_org_comp_col_e", 0.0)
         t.setdefault("unreported_dual_pay_flag", False)
         t.setdefault("grantee_funding_dependency", 0.0)
+        t.setdefault("overlap_years", 0)
+        t.setdefault("grantee_mg_share", 0.0)
+        t.setdefault("fiscal_sponsor_spinoff_likely", False)
     tbl = pa.Table.from_pylist(triangles, schema=schema)
     dst = leads_dir / "closed_flow_triangles.parquet"
     write_arrow_sorted_zstd_parquet(

@@ -192,6 +192,28 @@ class CoLocatedHybridsAndVendorDetector(DetectorPlugin):
                             ).fetchone()[0]
                             cross_sl_usd += float(val or 0.0)
 
+            # v1.8 Code-as-Memory: stratify Active Hybrid Bridges vs Dormant Legacy Affiliates
+            c3_recent_rev_usd = 0.0
+            core_files = sorted((self.parquet_root / "irs990").glob("year=*/irs990_core.parquet"))
+            if c3_eins and core_files:
+                core_paths = ", ".join(f"'{_esc(p)}'" for p in core_files)
+                ein_placeholders = ", ".join("?" for _ in c3_eins)
+                rev_val = conn.execute(
+                    f"""
+                    SELECT COALESCE(MAX(total_revenue), 0.0)
+                    FROM read_parquet([{core_paths}], union_by_name=true)
+                    WHERE ein IN ({ein_placeholders}) AND tax_year >= 2022
+                    """,
+                    c3_eins,
+                ).fetchone()[0]
+                c3_recent_rev_usd = float(rev_val or 0.0)
+
+            cross_total = cross_p7b_usd + cross_sl_usd
+            is_dormant_legacy = bool(cross_total == 0.0 and c3_recent_rev_usd < 50_000.0 and len(c3_eins) > 0)
+            d10a_tier = "DORMANT_LEGACY_AFFILIATE" if is_dormant_legacy else "ACTIVE_HYBRID_BRIDGE"
+            raw_score = float(oblig_usd or 0.0) / 1e6
+            adj_score = round(raw_score * (0.1 if is_dormant_legacy else 1.0), 3)
+
             status_flag = (
                 "D10A_UNDISCLOSED_C3_FORPROFIT_TWIN_SHELL"
                 if not sched_r_disclosed
@@ -207,11 +229,13 @@ class CoLocatedHybridsAndVendorDetector(DetectorPlugin):
                     "award_identifier": f"D10A_HYBRID:{addr}",
                     "fiscal_year": None,
                     "constant_dollars": round(float(oblig_usd or 0.0), 2),
-                    "score": round(float(oblig_usd or 0.0) / 1e6, 3),
+                    "score": adj_score,
                     "status_flag": status_flag,
                     "evidence_json": json.dumps(
                         {
                             "arm": "d10a_c3_forprofit_twin_shell",
+                            "d10a_tier": d10a_tier,
+                            "c3_recent_rev_2022_plus_usd": round(c3_recent_rev_usd, 2),
                             "phy_addr_norm": addr,
                             "distinct_uei_count": int(uei_cnt),
                             "distinct_legal_name_count": int(name_cnt),

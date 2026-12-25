@@ -79,6 +79,14 @@ _TREATY_CAMPUS_ADDRS = (
     "DAVID ATTENBOROUGH",
 )
 _VIRTUAL_OFFICE_HUBS = ("71 75 SHELTON STREET", "20 22 WENLOCK ROAD", "27 OLD GLOUCESTER STREET")
+# Specialized UN/PIO bulk commodity & vaccine procurement arms operating on negotiated ~1.5%-4.5% handling
+# schedules (distinguished from general 7%-13% administrative PSC pass-through layers in d11a).
+_POOLED_PROCUREMENT_RECEIVER_SQL = (
+    "(UPPER(COALESCE(receiver_org_name, '')) LIKE '%SUPPLY DIVISION%' "
+    "OR UPPER(COALESCE(receiver_org_name, '')) LIKE '%REVOLVING FUND%' "
+    "OR UPPER(COALESCE(receiver_org_name, '')) LIKE '%GLOBAL DRUG FACILITY%' "
+    "OR UPPER(COALESCE(receiver_org_name, '')) LIKE '%PROCUREMENT SERVICES%')"
+)
 
 
 _FX_TO_USD_SQL = """
@@ -232,6 +240,7 @@ def run_d11_pio_transparency(
                 SELECT generated_unique_award_id, recipient_uei, recipient_name_norm, award_kind,
                        CAST(net_obligated AS DOUBLE) AS oblig_nom,
                        CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_c26,
+                       CASE WHEN COALESCE(max_fiscal_year, 2020) >= 2016 THEN CAST(net_obligated_const_2026 AS DOUBLE) ELSE 0.0 END AS post_2016_c26,
                        CAST(COALESCE(effective_outlay_usd, 0.0) AS DOUBLE) AS eff_outlay,
                        UPPER(TRIM(COALESCE(extent_competed_code, ''))) AS ext_comp,
                        TRIM(COALESCE(naics_code, '')) AS naics_code
@@ -241,6 +250,7 @@ def run_d11_pio_transparency(
                 SELECT generated_unique_award_id, recipient_uei, recipient_name_norm, award_kind,
                        CAST(net_obligated AS DOUBLE) AS oblig_nom,
                        CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_c26,
+                       CASE WHEN COALESCE(max_fiscal_year, 2020) >= 2016 THEN CAST(net_obligated_const_2026 AS DOUBLE) ELSE 0.0 END AS post_2016_c26,
                        CAST(COALESCE(effective_outlay_usd, 0.0) AS DOUBLE) AS eff_outlay,
                        UPPER(TRIM(COALESCE(extent_competed_code, ''))) AS ext_comp,
                        TRIM(COALESCE(naics_code, '')) AS naics_code
@@ -264,6 +274,7 @@ def run_d11_pio_transparency(
                 COUNT(DISTINCT a.generated_unique_award_id) AS award_cnt,
                 ROUND(SUM(a.oblig_nom), 2) AS oblig_nom,
                 ROUND(SUM(a.oblig_c26), 2) AS oblig_c26,
+                ROUND(SUM(a.post_2016_c26), 2) AS post_2016_c26,
                 ROUND(SUM(a.eff_outlay), 2) AS eff_outlay,
                 ROUND(SUM(CASE WHEN a.award_kind = 'contracts' AND a.ext_comp IN {VALID_FPDS_COMPETED}
                                AND a.naics_code NOT IN {COMMERCIAL_DATA_NAICS} THEN GREATEST(a.oblig_nom, 0) ELSE 0 END), 2) AS valid_contr_usd,
@@ -286,6 +297,7 @@ def run_d11_pio_transparency(
                 SELECT generated_unique_award_id, recipient_uei, recipient_name_norm, award_kind,
                        CAST(net_obligated AS DOUBLE) AS oblig_nom,
                        CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_c26,
+                       CASE WHEN COALESCE(max_fiscal_year, 2020) >= 2016 THEN CAST(net_obligated_const_2026 AS DOUBLE) ELSE 0.0 END AS post_2016_c26,
                        CAST(COALESCE(effective_outlay_usd, 0.0) AS DOUBLE) AS eff_outlay,
                        UPPER(TRIM(COALESCE(extent_competed_code, ''))) AS ext_comp,
                        TRIM(COALESCE(naics_code, '')) AS naics_code
@@ -295,6 +307,7 @@ def run_d11_pio_transparency(
                 SELECT generated_unique_award_id, recipient_uei, recipient_name_norm, award_kind,
                        CAST(net_obligated AS DOUBLE) AS oblig_nom,
                        CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_c26,
+                       CASE WHEN COALESCE(max_fiscal_year, 2020) >= 2016 THEN CAST(net_obligated_const_2026 AS DOUBLE) ELSE 0.0 END AS post_2016_c26,
                        CAST(COALESCE(effective_outlay_usd, 0.0) AS DOUBLE) AS eff_outlay,
                        UPPER(TRIM(COALESCE(extent_competed_code, ''))) AS ext_comp,
                        TRIM(COALESCE(naics_code, '')) AS naics_code
@@ -318,6 +331,7 @@ def run_d11_pio_transparency(
                 COUNT(DISTINCT a.generated_unique_award_id) AS award_cnt,
                 ROUND(SUM(a.oblig_nom), 2) AS oblig_nom,
                 ROUND(SUM(a.oblig_c26), 2) AS oblig_c26,
+                ROUND(SUM(a.post_2016_c26), 2) AS post_2016_c26,
                 ROUND(SUM(a.eff_outlay), 2) AS eff_outlay,
                 ROUND(SUM(CASE WHEN a.award_kind = 'contracts' AND a.ext_comp IN {VALID_FPDS_COMPETED}
                                AND a.naics_code NOT IN {COMMERCIAL_DATA_NAICS} THEN GREATEST(a.oblig_nom, 0) ELSE 0 END), 2) AS valid_contr_usd,
@@ -407,6 +421,10 @@ def run_d11_pio_transparency(
                     ROUND(SUM(CASE WHEN txn_type_code = '3' AND receiver_org_canon_ref IN {pio_tuple}
                                     AND receiver_org_canon_ref <> reporting_org_canon_ref
                                    THEN GREATEST(value_amount, 0) * ({_FX_TO_USD_SQL}) ELSE 0 END), 2) AS pio_to_pio_usd,
+                    ROUND(SUM(CASE WHEN txn_type_code = '3' AND receiver_org_canon_ref IN {pio_tuple}
+                                    AND receiver_org_canon_ref <> reporting_org_canon_ref
+                                    AND {_POOLED_PROCUREMENT_RECEIVER_SQL}
+                                   THEN GREATEST(value_amount, 0) * ({_FX_TO_USD_SQL}) ELSE 0 END), 2) AS pooled_proc_usd,
                     ROUND(SUM(CASE WHEN txn_type_code = '3' AND (receiver_org_canon_ref IS NULL OR TRIM(receiver_org_canon_ref) = '')
                                     AND (receiver_org_name IS NULL OR TRIM(receiver_org_name) = '')
                                    THEN GREATEST(value_amount, 0) * ({_FX_TO_USD_SQL}) ELSE 0 END), 2) AS unattrib_out_usd,
@@ -419,11 +437,12 @@ def run_d11_pio_transparency(
                 GROUP BY 1
                 """
             ).fetchall()
-            for oref, tot_out, p2p, unattrib, dexp, tcnt in out_rows:
+            for oref, tot_out, p2p, pooled_proc, unattrib, dexp, tcnt in out_rows:
                 iati_stats_by_ref.setdefault(str(oref), {}).update(
                     {
                         "iati_tot_out_usd": float(tot_out or 0.0),
                         "iati_pio_to_pio_usd": float(p2p or 0.0),
+                        "iati_pooled_proc_usd": float(pooled_proc or 0.0),
                         "iati_unattrib_out_usd": float(unattrib or 0.0),
                         "iati_direct_exp_usd": float(dexp or 0.0),
                         "iati_txn_cnt": float(tcnt or 0),
@@ -495,6 +514,7 @@ def run_d11_pio_transparency(
             awd_cnt,
             oblig_nom,
             oblig_c26,
+            post_2016_c26,
             eff_outlay,
             valid_contr,
             sole_src,
@@ -505,6 +525,7 @@ def run_d11_pio_transparency(
         iati_ref = match_pio_iati_ref(dname)
         fa_disb = fa_by_iati_ref.get(iati_ref, 0.0) if iati_ref else 0.0
         us_inflow_floor = max(float(eff_outlay or 0.0), float(oblig_c26 or 0.0), fa_disb)
+        post_2016_floor = max(float(post_2016_c26 or 0.0), fa_disb if iati_ref else 0.0)
         ist = iati_stats_by_ref.get(iati_ref, {}) if iati_ref else {}
         if ist.get("iati_txn_cnt", 0.0) > 0:
             pio_iati_matched += 1
@@ -515,18 +536,24 @@ def run_d11_pio_transparency(
 
         tot_out = float(ist.get("iati_tot_out_usd", 0.0))
         p2p_usd = float(ist.get("iati_pio_to_pio_usd", 0.0))
+        pooled_proc_usd = float(ist.get("iati_pooled_proc_usd", 0.0))
+        net_p2p_usd = max(0.0, p2p_usd - pooled_proc_usd)
         unattrib_usd = float(ist.get("iati_unattrib_out_usd", 0.0))
         iati_us_in = float(ist.get("iati_us_inflow_usd", 0.0))
         recip_usd = float(reciprocal_loop_by_ref.get(iati_ref, 0.0)) if iati_ref else 0.0
 
-        onion_share = (p2p_usd / tot_out) if tot_out > 0 else 0.0
+        raw_onion_share = (p2p_usd / tot_out) if tot_out > 0 else 0.0
+        pooled_proc_share = (pooled_proc_usd / tot_out) if tot_out > 0 else 0.0
+        onion_share = (net_p2p_usd / tot_out) if tot_out > 0 else 0.0
         unattrib_share = (unattrib_usd / tot_out) if tot_out > 0 else 0.0
         fts_in = float(ocha_st.get("fts_in", 0.0))
         parked_ratio = (residual_parked / max(fts_in + residual_parked, 1.0)) if residual_parked > 0 else 0.0
 
-        # d11b: U.S. Disbursements vs IATI reporting gap (KEEP F7 observable for ALL >= $5M non-reporters!)
+        # d11b: U.S. Disbursements vs IATI reporting gap (v1.8 era gate: require >= $5M in POST-2016
+        # obligations before penalizing a 0-IATI non-reporter so pre-IATI 2007 construction JVs like
+        # SSANGYONG HUTAMA do not take anachronistic IATI penalties!)
         has_iati = bool(ist.get("iati_txn_cnt", 0.0) > 0 or iati_us_in > 0)
-        f7_observable = bool(us_inflow_floor >= 5_000_000.0 or has_iati)
+        f7_observable = bool(post_2016_floor >= 5_000_000.0 or has_iati)
         non_reporter_flag = bool(f7_observable and (not has_iati) and int(fsrs_cnt or 0) == 0)
         if has_iati and us_inflow_floor > 0:
             reporting_gap_ratio = max(0.0, (us_inflow_floor - iati_us_in) / us_inflow_floor)
@@ -568,8 +595,11 @@ def run_d11_pio_transparency(
                 "iati_us_inflow_usd": round(iati_us_in, 2),
                 "iati_tot_out_usd": round(tot_out, 2),
                 "iati_pio_to_pio_usd": round(p2p_usd, 2),
+                "iati_pooled_proc_usd": round(pooled_proc_usd, 2),
                 "reciprocal_pio_loop_usd": round(recip_usd, 2),
                 "ocha_residual_parked_usd": round(residual_parked, 2),
+                "raw_onion_share": round(raw_onion_share, 4),
+                "pooled_proc_share": round(pooled_proc_share, 4),
                 "onion_share": round(onion_share, 4),
                 "unattrib_share": round(unattrib_share, 4),
                 "parked_ratio": round(parked_ratio, 4),
@@ -634,6 +664,8 @@ def run_d11_pio_transparency(
                 "d11a_p_value": round(float(d11a_pvals[i]), 8),
                 "d11b_p_value": round(float(d11b_pvals[i]), 8),
                 "d11c_p_value": round(float(d11c_pvals[i]), 8),
+                "raw_onion_share": rec["raw_onion_share"],
+                "pooled_proc_share": rec["pooled_proc_share"],
                 "onion_share": rec["onion_share"],
                 "ocha_residual_parked_usd": rec["ocha_residual_parked_usd"],
                 "reporting_gap_ratio": rec["reporting_gap_ratio"],
@@ -657,6 +689,8 @@ def run_d11_pio_transparency(
                 "d11a_p_value": pa.array([], pa.float64()),
                 "d11b_p_value": pa.array([], pa.float64()),
                 "d11c_p_value": pa.array([], pa.float64()),
+                "raw_onion_share": pa.array([], pa.float64()),
+                "pooled_proc_share": pa.array([], pa.float64()),
                 "onion_share": pa.array([], pa.float64()),
                 "ocha_residual_parked_usd": pa.array([], pa.float64()),
                 "reporting_gap_ratio": pa.array([], pa.float64()),

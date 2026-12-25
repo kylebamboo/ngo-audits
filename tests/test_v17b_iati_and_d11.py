@@ -111,16 +111,18 @@ def test_d11_dedups_dual_iati_and_keeps_non_reporters_observable_in_f7(tmp_path:
                 {"canonical_entity_id": "e2", "ein": None, "duns": None, "uei": "NONREP000001", "canonical_name_norm": "SILENT FOREIGN FOUNDATION", "entity_class": "FOREIGN_OR_MULTILATERAL", "source_evidence_json": json.dumps({"country": "KEN"})},
                 {"canonical_entity_id": "e3", "ein": None, "duns": None, "uei": "SOLESRC00001", "canonical_name_norm": "OVERSEAS LOGISTICS LTD", "entity_class": "FOREIGN_OR_MULTILATERAL", "source_evidence_json": json.dumps({"country": "GBR"})},
                 {"canonical_entity_id": "e4", "ein": None, "duns": None, "uei": "ICRC00000001", "canonical_name_norm": "INTERNATIONAL COMMITTEE OF THE RED CROSS", "entity_class": "FOREIGN_OR_MULTILATERAL", "source_evidence_json": json.dumps({"country": "CHE"})},
+                {"canonical_entity_id": "e5", "ein": None, "duns": None, "uei": "OLDJV0000001", "canonical_name_norm": "SSANGYONG HUTAMA JOINT ASSOCIATION", "entity_class": "FOREIGN_OR_MULTILATERAL", "source_evidence_json": json.dumps({"country": "IDN"})},
             ]
         ),
         norm_dir / "entity_crosswalk.parquet",
         order_by="uei",
     )
     awards = [
-        {"generated_unique_award_id": "A1", "recipient_uei": "WFP000000001", "recipient_name_norm": "WORLD FOOD PROGRAMME", "award_kind": "assistance", "net_obligated": 100_000_000.0, "net_obligated_const_2026": 100_000_000.0, "effective_outlay_usd": 100_000_000.0, "extent_competed_code": "", "naics_code": ""},
-        {"generated_unique_award_id": "A2", "recipient_uei": "NONREP000001", "recipient_name_norm": "SILENT FOREIGN FOUNDATION", "award_kind": "assistance", "net_obligated": 30_000_000.0, "net_obligated_const_2026": 30_000_000.0, "effective_outlay_usd": 30_000_000.0, "extent_competed_code": "", "naics_code": ""},
-        {"generated_unique_award_id": "A3", "recipient_uei": "SOLESRC00001", "recipient_name_norm": "OVERSEAS LOGISTICS LTD", "award_kind": "contracts", "net_obligated": 20_000_000.0, "net_obligated_const_2026": 20_000_000.0, "effective_outlay_usd": 20_000_000.0, "extent_competed_code": "C", "naics_code": "484110"},
-        {"generated_unique_award_id": "A4", "recipient_uei": "ICRC00000001", "recipient_name_norm": "INTERNATIONAL COMMITTEE OF THE RED CROSS", "award_kind": "assistance", "net_obligated": 11_200_000.0, "net_obligated_const_2026": 11_200_000.0, "effective_outlay_usd": 11_200_000.0, "extent_competed_code": "", "naics_code": ""},
+        {"generated_unique_award_id": "A1", "recipient_uei": "WFP000000001", "recipient_name_norm": "WORLD FOOD PROGRAMME", "award_kind": "assistance", "max_fiscal_year": 2024, "net_obligated": 100_000_000.0, "net_obligated_const_2026": 100_000_000.0, "effective_outlay_usd": 100_000_000.0, "extent_competed_code": "", "naics_code": ""},
+        {"generated_unique_award_id": "A2", "recipient_uei": "NONREP000001", "recipient_name_norm": "SILENT FOREIGN FOUNDATION", "award_kind": "assistance", "max_fiscal_year": 2023, "net_obligated": 30_000_000.0, "net_obligated_const_2026": 30_000_000.0, "effective_outlay_usd": 30_000_000.0, "extent_competed_code": "", "naics_code": ""},
+        {"generated_unique_award_id": "A3", "recipient_uei": "SOLESRC00001", "recipient_name_norm": "OVERSEAS LOGISTICS LTD", "award_kind": "contracts", "max_fiscal_year": 2022, "net_obligated": 20_000_000.0, "net_obligated_const_2026": 20_000_000.0, "effective_outlay_usd": 20_000_000.0, "extent_competed_code": "C", "naics_code": "484110"},
+        {"generated_unique_award_id": "A4", "recipient_uei": "ICRC00000001", "recipient_name_norm": "INTERNATIONAL COMMITTEE OF THE RED CROSS", "award_kind": "assistance", "max_fiscal_year": 2023, "net_obligated": 11_200_000.0, "net_obligated_const_2026": 11_200_000.0, "effective_outlay_usd": 11_200_000.0, "extent_competed_code": "", "naics_code": ""},
+        {"generated_unique_award_id": "A5", "recipient_uei": "OLDJV0000001", "recipient_name_norm": "SSANGYONG HUTAMA JOINT ASSOCIATION", "award_kind": "contracts", "max_fiscal_year": 2011, "net_obligated": 170_000_000.0, "net_obligated_const_2026": 170_000_000.0, "effective_outlay_usd": 170_000_000.0, "extent_competed_code": "A", "naics_code": "237310"},
     ]
     write_arrow_sorted_zstd_parquet(pa.Table.from_pylist(awards), norm_dir / "awards_standalone.parquet", order_by="recipient_uei")
     write_arrow_sorted_zstd_parquet(
@@ -144,7 +146,7 @@ def test_d11_dedups_dual_iati_and_keeps_non_reporters_observable_in_f7(tmp_path:
     write_arrow_sorted_zstd_parquet(pa.Table.from_pylist([], schema=OCHA_FTS_SCHEMA), iati_dir / "ocha_fts_flows.parquet", order_by="flow_id")
 
     res = run_d11_pio_transparency(parquet_root=tmp_path, permutations=20)
-    assert res.f7_entities_scored == 4
+    assert res.f7_entities_scored == 5
     assert res.pio_iati_matched == 2
     with memory_duckdb() as conn:
         f7 = {
@@ -158,8 +160,52 @@ def test_d11_dedups_dual_iati_and_keeps_non_reporters_observable_in_f7(tmp_path:
         assert f7["WFP000000001"] == (True, True, False, 0.25, 0.2)
         # ICRC 10M CHF * 1.12 = $11.2M matches $11.2M US award -> 0.0 reporting gap (proves non-USD FX conversion!)
         assert f7["ICRC00000001"] == (True, True, False, 0.0, 0.0)
-        # Non-reporter $30M foreign NGO MUST remain observable in F7 (anti-selection-bias!)
+        # Non-reporter $30M post-2016 foreign NGO MUST remain observable in F7 (anti-selection-bias!)
         assert f7["NONREP000001"][0] is True
         assert f7["NONREP000001"][1] is False
         assert f7["NONREP000001"][2] is True
         assert f7["NONREP000001"][4] == 1.0
+        # Pre-2016 construction JV ($170M, max_fy=2011) MUST NOT be penalized as an F7 dark non-reporter!
+        assert f7["OLDJV0000001"][0] is False
+        assert f7["OLDJV0000001"][2] is False
+
+
+def test_d11a_pooled_procurement_division_carveout(tmp_path: Path) -> None:
+    """v1.8 Code-as-Memory: UNICEF Supply Division / PAHO Revolving Fund bulk procurement splits out of onion_share."""
+    norm_dir = tmp_path / "normalized"
+    iati_dir = tmp_path / "iati"
+    norm_dir.mkdir(parents=True)
+    iati_dir.mkdir(parents=True)
+
+    write_arrow_sorted_zstd_parquet(
+        pa.Table.from_pylist(
+            [
+                {"canonical_entity_id": "g1", "ein": "980593375", "duns": None, "uei": "GAVI00000001", "canonical_name_norm": "GAVI ALLIANCE", "entity_class": "FOREIGN_OR_MULTILATERAL", "source_evidence_json": json.dumps({"country": "CHE"})},
+            ]
+        ),
+        norm_dir / "entity_crosswalk.parquet",
+        order_by="uei",
+    )
+    awards = [
+        {"generated_unique_award_id": "G1", "recipient_uei": "GAVI00000001", "recipient_name_norm": "GAVI ALLIANCE", "award_kind": "assistance", "max_fiscal_year": 2024, "net_obligated": 500_000_000.0, "net_obligated_const_2026": 500_000_000.0, "effective_outlay_usd": 500_000_000.0, "extent_competed_code": "", "naics_code": ""},
+    ]
+    write_arrow_sorted_zstd_parquet(pa.Table.from_pylist(awards), norm_dir / "awards_standalone.parquet", order_by="recipient_uei")
+    write_arrow_sorted_zstd_parquet(pa.Table.from_pylist([], schema=pa.Table.from_pylist(awards).schema), norm_dir / "awards_child_orders.parquet", order_by="recipient_uei")
+
+    iati_txns = [
+        # $60M to UNICEF Supply Division (pooled vaccine procurement) + $20M to WHO (general PIO) + $20M to host ministry
+        {"iati_identifier": "GAVI-1", "publisher_slug": "gavi", "reporting_org_canon_ref": "XM-DAC-47122", "txn_type_code": "3", "txn_date": "2023-05-01", "txn_year": 2023, "value_amount": 60_000_000.0, "currency": "USD", "provider_org_ref": "XM-DAC-47122", "provider_org_canon_ref": "XM-DAC-47122", "provider_org_name": "GAVI", "provider_activity_id": None, "receiver_org_ref": "XM-DAC-41122", "receiver_org_canon_ref": "XM-DAC-41122", "receiver_org_name": "UNICEF Supply Division", "receiver_activity_id": None, "receiver_org_type_code": "40", "humanitarian": False, "source_license": "cc-by"},
+        {"iati_identifier": "GAVI-2", "publisher_slug": "gavi", "reporting_org_canon_ref": "XM-DAC-47122", "txn_type_code": "3", "txn_date": "2023-05-02", "txn_year": 2023, "value_amount": 20_000_000.0, "currency": "USD", "provider_org_ref": "XM-DAC-47122", "provider_org_canon_ref": "XM-DAC-47122", "provider_org_name": "GAVI", "provider_activity_id": None, "receiver_org_ref": "XM-DAC-928", "receiver_org_canon_ref": "XM-DAC-928", "receiver_org_name": "World Health Organisation (WHO)", "receiver_activity_id": None, "receiver_org_type_code": "40", "humanitarian": False, "source_license": "cc-by"},
+        {"iati_identifier": "GAVI-3", "publisher_slug": "gavi", "reporting_org_canon_ref": "XM-DAC-47122", "txn_type_code": "3", "txn_date": "2023-05-03", "txn_year": 2023, "value_amount": 20_000_000.0, "currency": "USD", "provider_org_ref": "XM-DAC-47122", "provider_org_canon_ref": "XM-DAC-47122", "provider_org_name": "GAVI", "provider_activity_id": None, "receiver_org_ref": None, "receiver_org_canon_ref": None, "receiver_org_name": "Ministry of Health, Kenya", "receiver_activity_id": None, "receiver_org_type_code": "10", "humanitarian": False, "source_license": "cc-by"},
+    ]
+    write_arrow_sorted_zstd_parquet(pa.Table.from_pylist(iati_txns, schema=IATI_TRANSACTIONS_SCHEMA), iati_dir / "iati_transactions.parquet", order_by="iati_identifier")
+    write_arrow_sorted_zstd_parquet(pa.Table.from_pylist([], schema=OCHA_FTS_SCHEMA), iati_dir / "ocha_fts_flows.parquet", order_by="flow_id")
+
+    res = run_d11_pio_transparency(parquet_root=tmp_path, permutations=10)
+    with memory_duckdb() as conn:
+        raw_o, proc_o, net_o = conn.execute(
+            f"SELECT raw_onion_share, pooled_proc_share, onion_share FROM read_parquet('{res.f7_metrics_path}') WHERE uei = 'GAVI00000001'"
+        ).fetchone()
+        assert raw_o == 0.8
+        assert proc_o == 0.6
+        assert net_o == 0.2

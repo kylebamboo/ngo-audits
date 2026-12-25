@@ -39,7 +39,7 @@ BLIND_STAGE_DIR = ARTIFACTS_DIR / "blind_stage"
 PRIVATE_MAPS_DIR = ARTIFACTS_DIR / "private_maps"
 
 _MONETARY_KEY_RE = re.compile(
-    r"(usd|amt|amount|oblig|outlay|revenue|expense|grant|comp|fee|asset|liab|ceiling|savings|delta|inflow|outflow|sched_f|line_11g|mgmt_general|paid|balance)",
+    r"(usd|amt|amount|oblig|outlay|revenue|expense|grant|comp|fee|asset|liab|ceiling|savings|claimed_value|delta|inflow|outflow|sched_f|line_11g|mgmt_general|paid|balance|unliquidated)",
     re.IGNORECASE,
 )
 _EXACT_EIN_RE = re.compile(r"\b\d{2}-\d{7}\b")
@@ -48,6 +48,15 @@ _URL_RE = re.compile(r"https?://[^\s\"']+")
 _DOMAIN_RE = re.compile(r"\b[a-z0-9][a-z0-9-]{2,}\.(?:com|org|net|gov|edu|io)\b", re.IGNORECASE)
 _ACRONYM_PROJECT_RE = re.compile(r"\b(GHSC-PSM|GHFP-II|CEPPS|USAID|PEPFAR|USCCB)\b")
 _CURRENCY_LITERAL_RE = re.compile(r"\$\s*[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?")
+_RAW_LARGE_USD_IN_STR_RE = re.compile(
+    r"(?:claimed_savings|net_obligated|cumulative_outlays|claimed_value|unliquidated)[^0-9\-]{1,12}([0-9]{6,}(?:\.[0-9]+)?)",
+    re.IGNORECASE,
+)
+_PROSE_MAGNITUDE_WORD_RE = re.compile(
+    r"\$?\s*\b([0-9]+(?:\.[0-9]+)?)\s*(million|billion|trillion)\b",
+    re.IGNORECASE,
+)
+_PROSE_MAGNITUDE_SUFFIX_RE = re.compile(r"\$\s*([0-9]+(?:\.[0-9]+)?)\s*([MBK])\b")
 
 
 class BlindingLeakageError(RuntimeError):
@@ -122,6 +131,23 @@ class _TokenRegistry:
             lambda m: f"INDEX_{scale_decimal_to_index100(m.group(0).replace('$', '').replace(',', '').strip(), anchor):.2f}",
             out,
         )
+        out = _RAW_LARGE_USD_IN_STR_RE.sub(
+            lambda m: m.group(0).replace(
+                m.group(1),
+                f"{scale_decimal_to_index100(m.group(1), anchor):.2f}",
+            ),
+            out,
+        )
+        _mult_word = {"million": 1e6, "billion": 1e9, "trillion": 1e12}
+        out = _PROSE_MAGNITUDE_WORD_RE.sub(
+            lambda m: f"INDEX_{scale_decimal_to_index100(float(m.group(1)) * _mult_word[m.group(2).lower()], anchor):.2f}",
+            out,
+        )
+        _mult_suf = {"K": 1e3, "M": 1e6, "B": 1e9}
+        out = _PROSE_MAGNITUDE_SUFFIX_RE.sub(
+            lambda m: f"INDEX_{scale_decimal_to_index100(float(m.group(1)) * _mult_suf[m.group(2)], anchor):.2f}",
+            out,
+        )
         return out
 
 
@@ -162,6 +188,14 @@ def _transform_obj(
             return scale_decimal_to_index100(obj, anchor)
         return obj
     if isinstance(obj, str):
+        s_strip = obj.strip()
+        if s_strip.startswith("{") and s_strip.endswith("}"):
+            try:
+                nested = json.loads(s_strip)
+                if isinstance(nested, dict):
+                    return _transform_obj(nested, reg, anchor, key_hint=key_hint)
+            except json.JSONDecodeError:
+                pass
         return reg.scrub_text(obj, anchor)
     return obj
 
@@ -181,6 +215,10 @@ def assert_zero_leakage(blind_dir: Path, forbidden_literals: list[str]) -> None:
         for lit in checked:
             if lit.lower() in low:
                 leaks.append(f"{fp.name}:{lit[:24]}")
+        if _RAW_LARGE_USD_IN_STR_RE.search(text):
+            leaks.append(f"{fp.name}:UNSCALED_RAW_USD_LITERAL")
+        if _PROSE_MAGNITUDE_WORD_RE.search(text) or _PROSE_MAGNITUDE_SUFFIX_RE.search(text):
+            leaks.append(f"{fp.name}:UNSCALED_PROSE_MAGNITUDE")
     if leaks:
         raise BlindingLeakageError(f"Blinding leakage guard failed ({len(leaks)} hits): {leaks[:8]}")
 

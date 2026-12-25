@@ -111,6 +111,11 @@ def _persist_packet_and_verdicts(
                         verdict_id, packet_id, lab_channel, round_number, verdict_label,
                         recomputed_math_json, citations_json, harmless_checklist_json, llm_cost_usd
                     ) VALUES (%s::uuid, %s::uuid, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, 0.0000)
+                    ON CONFLICT (packet_id, lab_channel, round_number) DO UPDATE SET
+                        verdict_label = EXCLUDED.verdict_label,
+                        recomputed_math_json = EXCLUDED.recomputed_math_json,
+                        citations_json = EXCLUDED.citations_json,
+                        harmless_checklist_json = EXCLUDED.harmless_checklist_json
                     """,
                     (
                         str(uuid.uuid4()),
@@ -327,17 +332,17 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
             atomic_awds = conn.execute(
                 f"""
                 SELECT generated_unique_award_id, award_kind, awarding_agency_code,
-                       first_action_date, last_action_date, extent_competed_code, outlay_status,
+                       first_action_date, latest_action_date, extent_competed_code, outlay_status,
                        ROUND(CAST(net_obligated_const_2026 AS DOUBLE), 2) AS oblig_2026,
                        ROUND(CAST(COALESCE(effective_outlay_usd, 0.0) AS DOUBLE), 2) AS outlay_usd
                 FROM (
                     SELECT generated_unique_award_id, recipient_uei, award_kind, awarding_agency_code,
-                           first_action_date, last_action_date, extent_competed_code, outlay_status,
+                           first_action_date, latest_action_date, extent_competed_code, outlay_status,
                            net_obligated_const_2026, effective_outlay_usd
                     FROM read_parquet('{str(as_p).replace("'", "''")}') WHERE UPPER(TRIM(recipient_uei)) = ?
                     UNION ALL
                     SELECT generated_unique_award_id, recipient_uei, award_kind, awarding_agency_code,
-                           first_action_date, last_action_date, extent_competed_code, outlay_status,
+                           first_action_date, latest_action_date, extent_competed_code, outlay_status,
                            net_obligated_const_2026, effective_outlay_usd
                     FROM read_parquet('{str(ac_p).replace("'", "''")}') WHERE UPPER(TRIM(recipient_uei)) = ?
                 )
@@ -372,7 +377,7 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
                     f"""
                     SELECT tax_year, ROUND(MAX(total_revenue), 2), ROUND(MAX(total_expenses_part_ix), 2),
                            ROUND(MAX(mgmt_general_expenses), 2), ROUND(MAX(other_fees_part_ix_11g), 2),
-                           ROUND(MAX(GREATEST(COALESCE(sched_f_part1_foreign_grants, 0.0), COALESCE(sched_f_part2_foreign_grants, 0.0))), 2)
+                           ROUND(MAX(GREATEST(COALESCE(sched_f_part1_exp, 0.0), COALESCE(sched_f_part2_grants, 0.0))), 2)
                     FROM read_parquet('{str(core_glob).replace("'", "''")}', union_by_name=true)
                     WHERE ein = ? AND tax_year >= 2016
                     GROUP BY 1 ORDER BY 1 DESC LIMIT 10
@@ -415,7 +420,8 @@ def run_double_blind_midtier_sweep(*, limit: int = 9, timeout_sec: float = 150.0
         if abs(rem_oblig) > 0.01 or abs(rem_outlay) > 0.01:
             atomic_awards_list.append(
                 {
-                    "generated_unique_award_id": "OTHER_AGGREGATE_REMAINDER",
+                    "row_id": "OTHER_AGGREGATE_REMAINDER",
+                    "generated_unique_award_id": None,
                     "kind": "remainder",
                     "agency": "ALL",
                     "first_action_date": "",

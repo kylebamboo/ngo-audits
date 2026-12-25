@@ -1,5 +1,5 @@
 pack_id: PACK_MULTILATERAL_PIO_AND_FOREIGN
-version: "1.7b"
+version: "1.8"
 scope: FOREIGN_OR_MULTILATERAL_UN_PIO_AND_BILATERAL_FOREIGN_RECIPIENTS
 mount_condition: "entity_class == 'FOREIGN_OR_MULTILATERAL' AND NOT is_redacted_placeholder AND NOT is_csv_shifted_us_domestic"
 sub_archetypes:
@@ -43,8 +43,10 @@ mandatory_harmless_accounting_checklist:
     title: "In-Kind Food & Pooled Medical Commodity Procurement (CFDA 98.007 / WFP / Global Fund)"
     requirement: >
       Distinguish direct commodity procurement and ocean freight (Title II Food for Peace 98.007, WFP food
-      baskets, GAVI vaccines, Global Fund ARVs/bednets, KEMSA/RMS parastatal medical supply chains) from
-      cash pass-through grants; high direct expenditure (IATI type=4) and zero FSRS are normal for commodities.
+      baskets, GAVI vaccines, Global Fund ARVs/bednets, KEMSA/RMS parastatal medical supply chains) and
+      specialized bulk UN procurement arms (UNICEF Supply Division, PAHO Revolving Fund, Global Drug Facility,
+      operating on ~1.5%-4.5% negotiated commodity handling schedules) from general 7%-13% administrative
+      PSC pass-through grants; `d11a` separates `pooled_proc_share` from `onion_share`.
   - code: STATUTORY_UN_PSC_AND_ICR_CHARTERS
     title: "Standard UN 7%-13% Program Support Cost (PSC) / Indirect Cost Recovery (ICR) Charters"
     requirement: >

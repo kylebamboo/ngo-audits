@@ -136,6 +136,7 @@ def test_double_blind_packetizer_zero_leakage_footing_and_rehydration(tmp_path: 
                 "phy_addr_norm": "44 FARNSWORTH ST|BOSTON|MA|02210",
                 "total_revenue": 20_000_000.0,
                 "mgmt_general_usd": 5_000_000.0,
+                "nested_doge_json_str": json.dumps({"claimed_savings": 50_000_000.0, "net_obligated": 5_000_000.0}),
                 "note": "Paid $2,500,000 under ASST_NON_7200AA22CA00009_072 at https://example.org/secret",
             },
             indent=2,
@@ -254,3 +255,128 @@ def test_double_blind_packetizer_zero_leakage_footing_and_rehydration(tmp_path: 
     assert rehydrated[0]["rehydrated_usd_math"]["delta_usd"] == "5000000.00"
     assert "SENSITIVE ALPHA FOUNDATION" in rehydrated[0]["summary_note_unmasked"]
     assert rehydrated[0]["citations"][0]["artifact_sha256"] == canon_manifest.artifacts[0].sha256
+
+
+def test_double_blind_nested_json_and_prose_magnitude_scrubber(tmp_path: Path) -> None:
+    """v1.8 Guard: nested JSON strings, claimed_value, and prose '$50 million'/'$5.2B' must never leak."""
+    art = tmp_path / "doge_evidence.json"
+    art.write_text(
+        json.dumps(
+            {
+                "org_name": "ALPHA TELECOM LLC",
+                "award_identifier": "ASST_NON_7200AA24CA00012_072",
+                "receipt_detail": {
+                    "claimed_savings": 50_000_000.0,
+                    "claimed_value": 5_000_000.0,
+                    "net_obligated": 5_000_000.0,
+                },
+                "legacy_evidence_json": json.dumps({"claimed_savings": 50_000_000.0, "net_obligated": 5_000_000.0}),
+                "prose_note": "Claimed $50 million savings ($50M) against $5.0 million obligation.",
+            }
+        ),
+        encoding="utf-8",
+    )
+    sql_art = tmp_path / "verify.sql"
+    sql_art.write_text("SELECT 1;\n", encoding="utf-8")
+    canon_manifest = compile_suspect_packet(
+        detector_id="d02_termination_ledger_mismatch",
+        ledger_slice={"org_name": "ALPHA TELECOM LLC", "oblig_2026_usd": 5_000_000.0},
+        artifact_specs=[
+            (art, "application/json", "doge_evidence"),
+            (sql_art, "text/plain", "reproducible_duckdb_query"),
+        ],
+        constant_dollars=Decimal("5000000.00"),
+        award_identifier="TEST_BLIND_PROSE",
+        base_dir=tmp_path,
+    )
+    canon_mp = tmp_path / "canon_manifest.json"
+    canon_mp.write_text(canon_manifest.model_dump_json(indent=2), encoding="utf-8")
+
+    blind_mp, _ = blind_suspect_packet(
+        canon_mp,
+        anchor_usd=Decimal("5000000.00"),
+        anchor_label="TOTAL_OBLIG = 100.00",
+        statistical_prior=StatisticalPrior(
+            archetype="FOR_PROFIT",
+            magnitude_band="BAND_5M_75M",
+            scrutiny_index=0.5,
+            orthogonal_families_observed=2,
+            orthogonal_families_active=1,
+            calibrated_surprise_bits=7.0,
+            scrutiny_discounted_score=3.2,
+            archetype_bh_q_value=0.05,
+        ),
+        sensitive_literals=["ALPHA TELECOM LLC"],
+        blind_stage_root=tmp_path / "blind_stage",
+        private_maps_root=tmp_path / "private_maps",
+    )
+    blind_art = (blind_mp.parent / "artifact_01.json").read_text(encoding="utf-8")
+    parsed = json.loads(blind_art)
+    assert parsed["receipt_detail"]["claimed_savings"] == 1000.0
+    assert parsed["receipt_detail"]["claimed_value"] == 100.0
+    assert parsed["legacy_evidence_json"]["claimed_savings"] == 1000.0
+    assert "50000000" not in blind_art
+    assert "million" not in blind_art.lower()
+    assert "$50M" not in blind_art
+
+
+def test_router_terminal_post_eqcr_pbc_hold_low_flow() -> None:
+    """v1.8 Code-as-Memory: 2/3 INSUFFICIENT_EVIDENCE post-R2 on $0.00 cross-flow routes to terminal CLOSED_GAP."""
+    chk = HarmlessAccountingChecklist(
+        nicra_ruled_out=False,
+        nicra_rationale="Requires non-public PBC workpapers.",
+        forward_funding_ruled_out=True,
+        forward_funding_rationale="Checked.",
+        commodities_in_kind_ruled_out=True,
+        commodities_in_kind_rationale="Checked.",
+        group_exemption_or_fiscal_sponsor_ruled_out=True,
+        group_exemption_rationale="Checked.",
+    )
+    cit = DocumentCitation(source_type="FAC_ROW", locator="PN_509", artifact_sha256="a" * 64, excerpt="0.00 cross flow")
+    verdicts = [
+        VerdictJSON(
+            packet_id="pkt-lowflow",
+            lab_channel="#ngo-usaid-codex",
+            round_number=2,
+            verdict_label="INSUFFICIENT_EVIDENCE",
+            value_unit="USD",
+            recomputed_inflow_usd=Decimal("0.00"),
+            recomputed_outflow_usd=Decimal("0.00"),
+            recomputed_delta_usd=Decimal("0.00"),
+            entity_identity_confidence=0.99,
+            citations=[cit],
+            harmless_checklist=chk,
+            summary_note="Converged on PBC hold.",
+        ),
+        VerdictJSON(
+            packet_id="pkt-lowflow",
+            lab_channel="#ngo-usaid-neon",
+            round_number=2,
+            verdict_label="INSUFFICIENT_EVIDENCE",
+            value_unit="USD",
+            recomputed_inflow_usd=Decimal("0.00"),
+            recomputed_outflow_usd=Decimal("0.00"),
+            recomputed_delta_usd=Decimal("0.00"),
+            entity_identity_confidence=0.92,
+            citations=[cit],
+            harmless_checklist=chk,
+            summary_note="Converged on PBC hold.",
+        ),
+        VerdictJSON(
+            packet_id="pkt-lowflow",
+            lab_channel="#ngo-usaid-deepseek",
+            round_number=1,
+            verdict_label="DISCREPANCY_CONFIRMED",
+            value_unit="USD",
+            recomputed_inflow_usd=Decimal("100.00"),
+            recomputed_outflow_usd=Decimal("0.00"),
+            recomputed_delta_usd=Decimal("100.00"),
+            entity_identity_confidence=0.80,
+            citations=[cit],
+            harmless_checklist=chk,
+            summary_note="Confirmed governance gap despite $0 documented outflow.",
+        ),
+    ]
+    decision = route_three_lab_verdicts(verdicts)
+    assert decision.status == "CLOSED_GAP"
+    assert decision.pbc_request_schedule is not None and len(decision.pbc_request_schedule) >= 1
