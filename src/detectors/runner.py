@@ -597,12 +597,12 @@ def run_live_m3_tournament(
                 f"""
                 CREATE TEMP VIEW v_d09a_forprofit_panel AS
                 WITH all_a AS (
-                    SELECT generated_unique_award_id, recipient_uei, max_fiscal_year AS fiscal_year,
+                    SELECT generated_unique_award_id, recipient_uei, recipient_parent_uei, max_fiscal_year AS fiscal_year,
                            CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_2026,
                            CAST(COALESCE(effective_outlay_usd, cumulative_outlays, 0.0) AS DOUBLE) AS eff_outlay
                     FROM read_parquet('{esc_norm}/awards_standalone.parquet')
                     UNION ALL
-                    SELECT generated_unique_award_id, recipient_uei, max_fiscal_year AS fiscal_year,
+                    SELECT generated_unique_award_id, recipient_uei, recipient_parent_uei, max_fiscal_year AS fiscal_year,
                            CAST(net_obligated_const_2026 AS DOUBLE) AS oblig_2026,
                            CAST(COALESCE(effective_outlay_usd, cumulative_outlays, 0.0) AS DOUBLE) AS eff_outlay
                     FROM read_parquet('{esc_norm}/awards_child_orders.parquet')
@@ -610,7 +610,7 @@ def run_live_m3_tournament(
                 sub_by_awd AS ({sub_cte}),
                 fp_yr AS (
                     SELECT
-                        COALESCE(cw.ein, cw.uei) AS entity_key,
+                        COALESCE(NULLIF(trim(a.recipient_parent_uei), ''), cw.ein, cw.uei) AS entity_key,
                         MAX(cw.canonical_entity_id) AS canonical_entity_id,
                         MAX(cw.ein) AS ein,
                         MAX(cw.uei) AS uei,
@@ -720,9 +720,21 @@ def run_live_m3_tournament(
                     WHERE b.join_status IN ('UNIQUE_MATCH', 'UNIQUE_HEURISTIC_GRANT_MATCH')
                       AND COALESCE(b.claimed_savings, 0.0) >= 5000000.0
                 )
-                SELECT * FROM usasp_deob
-                UNION ALL
-                SELECT * FROM doge_term
+                combined_events AS (
+                    SELECT * FROM usasp_deob
+                    UNION ALL
+                    SELECT * FROM doge_term
+                )
+                SELECT
+                    cik,
+                    MAX(ticker) AS ticker,
+                    MAX(ein) AS ein,
+                    MIN(event_date) AS event_date,
+                    MAX(ABS(event_amount_usd)) AS event_amount_usd,
+                    string_agg(DISTINCT event_source, '+') AS event_source,
+                    award_id
+                FROM combined_events
+                GROUP BY cik, award_id
                 """
             )
 

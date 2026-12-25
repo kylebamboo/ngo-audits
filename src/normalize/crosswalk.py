@@ -463,8 +463,9 @@ def build_entity_crosswalk(
                     if state and len(str(state)) == 2:
                         irs_name_state_to_eins[(name_s, str(state))].add(str(ein))
 
-        # 4b. Load SEC EDGAR hard CIK<->EIN + Exhibit 21 subsidiaries + DOL Form 5500 ERISA anchors (v1.3b)
+        # 4b. Load SEC EDGAR hard CIK<->EIN + local Tier-1 index + Exhibit 21 subsidiaries + DOL Form 5500 (v1.3b/v1.4)
         sec_ent_p = p_root / "sec_edgar" / "sec_prime_entities.parquet"
+        sec_idx_p = p_root / "sec_edgar" / "sec_cik_ein_index.parquet"
         sec_ex21_p = p_root / "sec_edgar" / "sec_exhibit21_subsidiaries.parquet"
         dol_erisa_p = p_root / "dol_form5500" / "forprofit_erisa_annual.parquet"
         sec_commercial_eins: set[str] = set()
@@ -487,6 +488,29 @@ def build_entity_crosswalk(
                         str(ticker or ""),
                         str(ename_norm),
                         "SEC_SUBMISSIONS_PARENT",
+                    )
+        if sec_idx_p.exists():
+            # Full-market Tier-1 CIK<->EIN index (44k+ operating SEC registrants); strictly exclude IRS 990 EINs!
+            for cik, ein, ticker, ename_norm in conn.execute(
+                f"""
+                SELECT cik, ein, primary_ticker, entity_name_norm
+                FROM read_parquet('{str(sec_idx_p).replace(chr(39), chr(39)*2)}')
+                WHERE length(COALESCE(entity_name_norm, '')) >= 6
+                """
+            ).fetchall():
+                if ein and str(ein) not in irs_ein_form_type:
+                    sec_commercial_eins.add(str(ein))
+                    sec_ein_to_cik_ticker.setdefault(str(ein), (str(cik), str(ticker or ""), str(ename_norm or "")))
+                if ename_norm:
+                    sec_name_to_cik_ein.setdefault(
+                        str(ename_norm),
+                        (
+                            str(cik),
+                            str(ein) if (ein and str(ein) not in irs_ein_form_type) else None,
+                            str(ticker or ""),
+                            str(ename_norm),
+                            "SEC_LOCAL_CIK_EIN_INDEX",
+                        ),
                     )
         if sec_ex21_p.exists():
             for pcik, pein, ptkr, pnm, snm in conn.execute(

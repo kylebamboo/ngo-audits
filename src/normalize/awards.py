@@ -213,7 +213,11 @@ def build_award_rollups_and_doge_bridge(
                     MAX(period_of_performance_current_end_date) AS period_of_performance_current_end_date,
                     SUM(CAST(ROUND(COALESCE(federal_action_obligation, 0.0), 2) AS DECIMAL(18, 2))) AS net_obligated,
                     CAST(ROUND(SUM(COALESCE(federal_action_obligation, 0.0) * deflator_to_const_2026), 2) AS DECIMAL(18, 2)) AS net_obligated_const_2026,
-                    MAX(CAST(ROUND(base_and_all_options_value, 2) AS DECIMAL(18, 2))) AS max_ceiling_value,
+                    CASE
+                        WHEN COUNT(base_and_all_options_value) > 0
+                        THEN SUM(CAST(ROUND(COALESCE(base_and_all_options_value, 0.0), 2) AS DECIMAL(18, 2)))
+                        ELSE CAST(NULL AS DECIMAL(18, 2))
+                    END AS max_ceiling_value,
                     MAX(CAST(ROUND(total_outlayed_amount, 2) AS DECIMAL(18, 2))) AS cumulative_outlays
                 FROM _prime_with_def
                 GROUP BY generated_unique_award_id,

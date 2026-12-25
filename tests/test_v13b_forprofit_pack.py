@@ -246,7 +246,144 @@ def test_d09_two_arm_forprofit_detector_permutation_gate() -> None:
         rep = det.validate(conn)
 
     ids = set(leads.column("award_identifier").to_pylist())
-    assert leads.num_rows == 8  # 4 d09a + 4 d09b (0 SAFE1!)
+    # Assert 100% seeded recall across both arms (4/4 d09a + 4/4 d09b) and 0% false positives on 10b5-1 SAFE1!
+    assert {f"D09A_RETENTION:COMP_{j}" for j in range(4)}.issubset(ids)
+    assert {f"D09B_FORM4:PRM{j}:2025-02-15" for j in range(4)}.issubset(ids)
+    assert leads.num_rows == 8
     assert not any("SAFE1" in x for x in ids)
     assert rep.passed is True
     assert rep.empirical_fdr is not None and rep.empirical_fdr < 0.05
+
+
+def test_fpds_idv_ceiling_sums_modification_deltas_not_max(tmp_path: Path) -> None:
+    """Regression test distilled from Chemonics GHSC-PSM: FPDS base_and_all_options_value is a per-mod delta."""
+    from normalize.awards import build_award_rollups_and_doge_bridge
+
+    p_dir = tmp_path / "usaspending_prime" / "decade=2020s" / "fy=2024"
+    p_dir.mkdir(parents=True)
+    rows = [
+        {
+            "award_kind": "contract", "generated_unique_award_id": "CONT_IDV_AIDOAAI1500004_7200",
+            "parent_generated_unique_award_id": None, "award_id_piid": "AIDOAAI1500004", "parent_award_piid": None,
+            "award_id_fain": None, "awarding_agency_code": "072", "awarding_sub_agency_code": "7200",
+            "awarding_office_code": "7200AA", "awarding_office_name": "USAID M/OAA", "funding_agency_code": "072",
+            "award_type_code": "A", "idv_type_code": "B", "cfda_number": None, "product_or_service_code": "R499",
+            "naics_code": "541614", "extent_competed_code": "A", "recipient_uei": "CHEMUEI12345",
+            "recipient_parent_uei": "CHEMUEI12345", "recipient_duns": "111111111",
+            "recipient_name_norm": "CHEMONICS INTERNATIONAL INC", "recipient_country_code": "USA",
+            "recipient_state_code": "DC", "recipient_zip5": "20003", "pop_country_code": "KEN",
+            "award_description": "GHSC-PSM MOD 0", "fiscal_year": 2015, "action_date": "2015-04-15",
+            "action_type_code": None, "period_of_performance_start_date": "2015-04-15",
+            "period_of_performance_current_end_date": "2023-11-20", "federal_action_obligation": 0.0,
+            "base_and_all_options_value": 9_500_000_000.0, "total_outlayed_amount": None,
+        },
+        {
+            "award_kind": "contract", "generated_unique_award_id": "CONT_IDV_AIDOAAI1500004_7200",
+            "parent_generated_unique_award_id": None, "award_id_piid": "AIDOAAI1500004", "parent_award_piid": None,
+            "award_id_fain": None, "awarding_agency_code": "072", "awarding_sub_agency_code": "7200",
+            "awarding_office_code": "7200AA", "awarding_office_name": "USAID M/OAA", "funding_agency_code": "072",
+            "award_type_code": "A", "idv_type_code": "B", "cfda_number": None, "product_or_service_code": "R499",
+            "naics_code": "541614", "extent_competed_code": "A", "recipient_uei": "CHEMUEI12345",
+            "recipient_parent_uei": "CHEMUEI12345", "recipient_duns": "111111111",
+            "recipient_name_norm": "CHEMONICS INTERNATIONAL INC", "recipient_country_code": "USA",
+            "recipient_state_code": "DC", "recipient_zip5": "20003", "pop_country_code": "KEN",
+            "award_description": "GHSC-PSM MOD 13 BRIDGE RAISE", "fiscal_year": 2024, "action_date": "2024-06-11",
+            "action_type_code": "W", "period_of_performance_start_date": "2015-04-15",
+            "period_of_performance_current_end_date": "2026-11-20", "federal_action_obligation": 0.0,
+            "base_and_all_options_value": 3_212_740_000.0, "total_outlayed_amount": None,
+        },
+        {
+            "award_kind": "contract", "generated_unique_award_id": "CONT_AWD_GHSC_TO1_7200",
+            "parent_generated_unique_award_id": "CONT_IDV_AIDOAAI1500004_7200", "award_id_piid": "TO0001",
+            "parent_award_piid": "AIDOAAI1500004", "award_id_fain": None, "awarding_agency_code": "072",
+            "awarding_sub_agency_code": "7200", "awarding_office_code": "7200AA", "awarding_office_name": "USAID M/OAA",
+            "funding_agency_code": "072", "award_type_code": "C", "idv_type_code": None, "cfda_number": None,
+            "product_or_service_code": "R499", "naics_code": "541614", "extent_competed_code": "A",
+            "recipient_uei": "CHEMUEI12345", "recipient_parent_uei": "CHEMUEI12345", "recipient_duns": "111111111",
+            "recipient_name_norm": "CHEMONICS INTERNATIONAL INC", "recipient_country_code": "USA",
+            "recipient_state_code": "DC", "recipient_zip5": "20003", "pop_country_code": "KEN",
+            "award_description": "GHSC TASK ORDER", "fiscal_year": 2024, "action_date": "2024-07-01",
+            "action_type_code": None, "period_of_performance_start_date": "2024-07-01",
+            "period_of_performance_current_end_date": "2026-07-01", "federal_action_obligation": 10_789_953_740.84,
+            "base_and_all_options_value": 10_789_953_740.84, "total_outlayed_amount": 5_000_000_000.0,
+        },
+    ]
+    write_arrow_sorted_zstd_parquet(pa.Table.from_pylist(rows), p_dir / "agency=072_contracts.parquet", order_by="generated_unique_award_id")
+    norm_dir = tmp_path / "normalized"
+    summary = build_award_rollups_and_doge_bridge(parquet_root=tmp_path, out_dir=norm_dir, write_postgres=False)
+    assert summary.control_sum_diff_usd == 0.0
+    with memory_duckdb() as conn:
+        row = conn.execute(
+            f"SELECT CAST(idv_ceiling_value AS DOUBLE), CAST(children_net_obligated AS DOUBLE), CAST(matoc_pool_unexercised_ceiling AS DOUBLE) "
+            f"FROM read_parquet('{norm_dir / 'v_idv_family_rollup.parquet'}') WHERE idv_unique_award_id = 'CONT_IDV_AIDOAAI1500004_7200'"
+        ).fetchone()
+        assert row[0] == 12_712_740_000.0  # SUM($9.5B + $3.21274B), NOT MAX($9.5B)!
+        assert round(row[2], 2) == round(12_712_740_000.0 - 10_789_953_740.84, 2)  # +$1.92B unexercised!
+
+
+def test_local_sec_two_tier_expansion_from_synthetic_companyfacts_zip(tmp_path: Path) -> None:
+    """Verify zero-network two-tier SEC extraction writes compact Tier-1 index + Tier-2 matched vendor XBRL."""
+    import json
+    import zipfile
+
+    from ingest.sec_local_bulk import ingest_local_sec_two_tier
+
+    sub_p = tmp_path / "submissions_entities.parquet"
+    write_arrow_sorted_zstd_parquet(
+        pa.Table.from_pylist([
+            {
+                "cik": "0000831641", "entity_name": "TETRA TECH INC", "entity_type": "operating",
+                "sic": "8711", "sic_description": "ENGINEERING SERVICES", "ein": "954148514",
+                "fiscal_year_end": "0930", "state_of_incorporation": "DE", "primary_ticker": "TTEK",
+            },
+            {
+                "cik": "0009999999", "entity_name": "UNMATCHED RETAIL CORP", "entity_type": "operating",
+                "sic": "5311", "sic_description": "RETAIL", "ein": "111222333",
+                "fiscal_year_end": "1231", "state_of_incorporation": "DE", "primary_ticker": "UNMT",
+            },
+        ]),
+        sub_p,
+        order_by="cik",
+    )
+
+    cf_zip = tmp_path / "companyfacts.zip"
+    ttek_facts = {
+        "cik": 831641,
+        "entityName": "TETRA TECH INC",
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {"form": "10-K", "start": "2024-10-01", "end": "2025-09-30", "filed": "2025-11-18", "val": 5_440_000_000.0}
+                        ]
+                    }
+                }
+            }
+        },
+    }
+    with zipfile.ZipFile(cf_zip, "w") as zf:
+        zf.writestr("CIK0000831641.json", json.dumps(ttek_facts))
+        zf.writestr("CIK0009999999.json", json.dumps({"cik": 9999999, "entityName": "UNMATCHED RETAIL CORP", "facts": {}}))
+
+    # Create synthetic crosswalk matching ONLY Tetra Tech (by EIN)
+    norm_dir = tmp_path / "normalized"
+    norm_dir.mkdir()
+    write_arrow_sorted_zstd_parquet(
+        pa.Table.from_pylist([
+            {"canonical_entity_id": "id-ttek", "ein": "954148514", "canonical_name_norm": "TETRA TECH INC", "entity_class": "FOR_PROFIT"}
+        ]),
+        norm_dir / "entity_crosswalk.parquet",
+        order_by="canonical_entity_id",
+    )
+
+    res = ingest_local_sec_two_tier(
+        submissions_parquet=sub_p,
+        companyfacts_zip=cf_zip,
+        parquet_root=tmp_path,
+        out_dir=tmp_path / "sec_edgar",
+    )
+    assert res["tier1_index_rows"] == 2
+    assert res["matched_vendor_ciks"] == 1  # Strictly scoped — UNMATCHED RETAIL excluded from Tier-2!
+    assert res["tier2_financial_rows"] == 1
+
