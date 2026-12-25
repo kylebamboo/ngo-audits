@@ -125,9 +125,17 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return
                 if path == "/api/poi/family-network":
                     nid = (qs.get("id") or [""])[0]
-                    max_fam = self._parse_int_param(qs, "max_family", 7, 1, 7)
+                    max_depth = self._parse_int_param(qs, "max_depth", 5, 1, 7)
+                    max_people = self._parse_int_param(qs, "max_people", 60, 2, 120)
                     enrich_sec = (qs.get("enrich_sec") or ["0"])[0].lower() in ("1", "true", "yes")
-                    self._send_json(get_poi_family_network(nid, max_family=max_fam, enrich_sec=enrich_sec))
+                    self._send_json(
+                        get_poi_family_network(
+                            nid,
+                            max_depth=max_depth,
+                            max_people=max_people,
+                            enrich_sec=enrich_sec,
+                        )
+                    )
                     return
             self._send_json({"error": "not_found", "path": path}, status=HTTPStatus.NOT_FOUND)
         except ValueError as exc:

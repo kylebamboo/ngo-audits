@@ -53,7 +53,7 @@
         <div class="tabs">
           <input id="poi-q" placeholder="POI name / QID (e.g. Tim Kaine)" style="width:155px;padding:3px 7px;" />
           <button class="sec" onclick="doPoiSearch()">POI</button>
-          <button class="sec" onclick="doPoiFamilySearch()" title="Graph root + up to 7 family members' own graphs, deduped with political/NGO/company ties">Family (7)</button>
+          <button class="sec" onclick="doPoiFamilySearch()" title="5-level BFS family tree (L0->L5), deduped with shared NGO/company overlap loops & political ties">Family (5L)</button>
           <label style="display:flex;align-items:center;gap:3px;font-size:11px;color:var(--muted);"><input id="sec-enrich" type="checkbox" style="margin:0;" />SEC</label>
           <span id="graph-title" style="color:var(--accent)">EIN 521943638</span>
         </div>
@@ -182,9 +182,10 @@ async function loadPoiGraph(nodeId) {
 
 async function loadPoiFamilyNetwork(nodeId) {
   const sec = document.getElementById('sec-enrich').checked ? '1' : '0';
-  const data = await (await fetch('/api/poi/family-network?id=' + encodeURIComponent(nodeId) + '&max_family=7&enrich_sec=' + sec)).json();
+  const data = await (await fetch('/api/poi/family-network?id=' + encodeURIComponent(nodeId) + '&max_depth=5&max_people=60&enrich_sec=' + sec)).json();
   const titleEl = document.getElementById('graph-title');
-  titleEl.textContent = `Family (${data.unique_people_count || 0}): ${data.label || nodeId}`;
+  const loops = (data.kinship_ngo_overlap_loops || []).length;
+  titleEl.textContent = `5L Family (${data.unique_people_count || 0} ppl, L0-L${data.max_level_reached || 0}, ${loops} shared NGO/corp loops): ${data.label || nodeId}`;
   const wikiUrl = typeof data.wikipedia_url === 'string' ? data.wikipedia_url : '';
   if (wikiUrl.startsWith('https://en.wikipedia.org/')) {
     titleEl.appendChild(document.createTextNode(' '));

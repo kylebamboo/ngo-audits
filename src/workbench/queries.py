@@ -667,11 +667,12 @@ def get_poi_ego_graph(
 def get_poi_family_network(
     node_id: str,
     *,
-    max_family: int = 7,
+    max_depth: int = 5,
+    max_people: int = 60,
     enrich_sec: bool = False,
     parquet_root: Path = PARQUET_DIR,
 ) -> dict[str, Any]:
-    """Expand a person + up to `max_family` (default 7) relatives' OWN graphs, deduplicated, with political, NGO & corp ties."""
+    """Expand a 5-level BFS kinship family tree (L0->L5), pull each unique person's own graph, dedupe overlaps, and flag shared NGO/corp loops."""
     nodes_p = parquet_root / "stage1c" / "poi_nodes.parquet"
     edges_p = parquet_root / "stage1c" / "poi_edges.parquet"
     if not (nodes_p.exists() and edges_p.exists()):
@@ -679,15 +680,19 @@ def get_poi_family_network(
             "elements": [],
             "center_id": node_id,
             "label": node_id,
+            "max_depth": max_depth,
+            "max_level_reached": 0,
             "unique_people_count": 0,
             "family_members_expanded": 0,
             "people_profiles": [],
             "shared_bridge_nodes": [],
+            "kinship_ngo_overlap_loops": [],
         }
 
     kin_rels = ("SPOUSE", "CHILD", "FATHER", "MOTHER", "SIBLING", "RELATIVE")
     kin_sql = ",".join(f"'{r}'" for r in kin_rels)
-    max_fam = max(1, min(int(max_family), 7))
+    depth_cap = max(1, min(int(max_depth), 7))
+    people_cap = max(2, min(int(max_people), 120))
 
     with memory_duckdb() as conn:
         target_row = conn.execute(
@@ -708,16 +713,21 @@ def get_poi_family_network(
                 "elements": [],
                 "center_id": node_id,
                 "label": node_id,
+                "max_depth": depth_cap,
+                "max_level_reached": 0,
                 "unique_people_count": 0,
                 "family_members_expanded": 0,
                 "people_profiles": [],
                 "shared_bridge_nodes": [],
+                "kinship_ngo_overlap_loops": [],
             }
         root_id, root_label, root_wiki, _root_type = target_row
 
-        # 1. Discover up to `max_family` (<= 7) distinct family members (Hop-1 direct, then Hop-2 extended if < max_family)
-        rel_to_root: dict[str, str] = {root_id: "ROOT"}
+        # 1. Bounded 5-level BFS over kinship edges (L0 -> L1 -> L2 -> L3 -> L4 -> L5), strictly deduping people by shortest level
+        level_by_person: dict[str, int] = {root_id: 0}
+        rel_to_root: dict[str, str] = {root_id: "L0:ROOT"}
         fam_order: list[str] = []
+        frontier: list[str] = [root_id]
 
         def _fetch_kin_neighbors(seeds: list[str]) -> list[tuple[str, str, str]]:
             if not seeds:
@@ -741,25 +751,27 @@ def get_poi_family_network(
                 seeds + seeds,
             ).fetchall()
 
-        # Hop-1 direct relatives
-        for src, dst, rtype in _fetch_kin_neighbors([root_id]):
-            other = dst if src == root_id else src
-            if other not in rel_to_root and len(fam_order) < max_fam:
-                rel_to_root[other] = rtype
-                fam_order.append(other)
-
-        # Hop-2 extended family if fewer than max_fam direct relatives
-        if len(fam_order) < max_fam and fam_order:
-            hop1_copy = list(fam_order)
-            for src, dst, rtype in _fetch_kin_neighbors(hop1_copy):
-                for cand, anchor in ((dst, src), (src, dst)):
-                    if anchor in rel_to_root and cand not in rel_to_root and len(fam_order) < max_fam:
-                        rel_to_root[cand] = f"{rel_to_root[anchor]}->{rtype}"
+        for lvl in range(1, depth_cap + 1):
+            if not frontier or len(level_by_person) >= people_cap:
+                break
+            next_frontier: list[str] = []
+            for src, dst, rtype in _fetch_kin_neighbors(frontier):
+                for anchor, cand in ((src, dst), (dst, src)):
+                    if anchor in level_by_person and level_by_person[anchor] == lvl - 1 and cand not in level_by_person:
+                        if len(level_by_person) >= people_cap:
+                            break
+                        level_by_person[cand] = lvl
+                        parent_chain = rel_to_root[anchor].split(":", 1)[-1]
+                        chain = rtype if parent_chain == "ROOT" else f"{parent_chain}->{rtype}"
+                        rel_to_root[cand] = f"L{lvl}:{chain}"
                         fam_order.append(cand)
+                        next_frontier.append(cand)
+            frontier = next_frontier
 
         cluster_people = [root_id] + fam_order
+        max_level_reached = max(level_by_person.values()) if level_by_person else 0
 
-        # 2. Expand EACH family member's OWN graph from poi_edges.parquet (deduplicated)
+        # 2. Expand EACH unique person's OWN graph from poi_edges.parquet (deduplicated)
         ph_p = ",".join(["?"] * len(cluster_people))
         raw_edges = conn.execute(
             f"""
@@ -767,7 +779,7 @@ def get_poi_family_network(
             FROM read_parquet('{_esc(edges_p)}')
             WHERE src_id IN ({ph_p}) OR dst_id IN ({ph_p})
             ORDER BY compensation_usd DESC NULLS LAST, relation_type ASC, src_id ASC, dst_id ASC
-            LIMIT 450
+            LIMIT 800
             """,
             cluster_people + cluster_people,
         ).fetchall()
@@ -928,7 +940,7 @@ def get_poi_family_network(
             elif rel == "OPM_PLUM_APPOINTEE" or dtype == "AGENCY":
                 person_has_plum[src] = True
                 person_positions[src].append(f"OPM_PLUM_APPOINTEE {dname}")
-            elif rel.startswith("IRS990_PART7:") or dst.startswith("EIN:") or float(dst_nd.get("usaid_exposure_const_2026") or 0.0) > 0:
+            elif rel != "EDUCATED_AT" and (rel.startswith("IRS990_PART7:") or dst.startswith("EIN:") or float(dst_nd.get("usaid_exposure_const_2026") or 0.0) > 0):
                 person_ngo_ties[src].append(
                     {
                         "org_id": dst,
@@ -1020,7 +1032,8 @@ def get_poi_family_network(
             {
                 "node_id": pid,
                 "name": str(pnd.get("name_raw") or pid),
-                "relation_to_root": rel_to_root.get(pid, "RELATIVE"),
+                "family_level": level_by_person.get(pid, 0),
+                "relation_to_root": rel_to_root.get(pid, "L?:RELATIVE"),
                 "birth_year": pnd.get("birth_year"),
                 "wikipedia_url": str(pnd.get("wikipedia_url") or ""),
                 "party": pol["party"],
@@ -1029,6 +1042,58 @@ def get_poi_family_network(
                 "corporate_ties": person_corp_ties[pid][:10],
             }
         )
+
+    # Detect circular Kinship -> NGO / Company overlap loops (e.g., Uncle at L3 runs an NGO that hires Wife at L1!)
+    org_to_family_roles: dict[str, list[dict[str, Any]]] = {}
+    for prof in people_profiles:
+        for t in prof["ngo_ties"]:
+            org_to_family_roles.setdefault(t["org_id"], []).append(
+                {
+                    "org_id": t["org_id"],
+                    "org_name": t["org_name"],
+                    "org_kind": "NGO",
+                    "person_id": prof["node_id"],
+                    "person_name": prof["name"],
+                    "family_level": prof["family_level"],
+                    "relation_to_root": prof["relation_to_root"],
+                    "role": t["relation"],
+                    "source": t["source"],
+                    "compensation_usd": t["compensation_usd"],
+                }
+            )
+        for c in prof["corporate_ties"]:
+            ckey = "CORP:" + re.sub(r"[^A-Z0-9]+", "_", str(c["company_name"]).upper()).strip("_")[:48]
+            org_to_family_roles.setdefault(ckey, []).append(
+                {
+                    "org_id": ckey,
+                    "org_name": c["company_name"],
+                    "org_kind": "COMPANY_OR_ORG",
+                    "person_id": prof["node_id"],
+                    "person_name": prof["name"],
+                    "family_level": prof["family_level"],
+                    "relation_to_root": prof["relation_to_root"],
+                    "role": c.get("relation") or c.get("form_type") or "EMPLOYER",
+                    "source": c.get("source") or "WIKIDATA",
+                    "compensation_usd": 0.0,
+                }
+            )
+
+    kinship_ngo_overlap_loops: list[dict[str, Any]] = []
+    for oid, roles in org_to_family_roles.items():
+        uniq_people = {r["person_id"]: r for r in roles}
+        if len(uniq_people) >= 2:
+            members = sorted(uniq_people.values(), key=lambda x: (x["family_level"], -x["compensation_usd"]))
+            kinship_ngo_overlap_loops.append(
+                {
+                    "org_id": oid,
+                    "org_name": members[0]["org_name"],
+                    "org_kind": members[0]["org_kind"],
+                    "overlapping_family_count": len(members),
+                    "total_family_comp_usd": round(sum(m["compensation_usd"] for m in members), 2),
+                    "members": members,
+                }
+            )
+    kinship_ngo_overlap_loops.sort(key=lambda x: (-x["overlapping_family_count"], -x["total_family_comp_usd"]))
 
     # Build deduplicated Cytoscape elements (color-coding people by party & highlighting multi-member bridge nodes!)
     used_node_ids = set(cluster_people) | {e["data"]["source"] for e in dedup_edges.values()} | {e["data"]["target"] for e in dedup_edges.values()}
@@ -1081,6 +1146,7 @@ def get_poi_family_network(
                     "label": str(nd.get("name_raw") or nid)[:34],
                     "kind": kind,
                     "node_type": ntype,
+                    "family_level": level_by_person.get(nid),
                     "party": party_by_person.get(nid),
                     "relation_to_root": rel_to_root.get(nid),
                     "shared_by_count": len(touched),
@@ -1095,10 +1161,12 @@ def get_poi_family_network(
         "center_id": root_id,
         "label": root_label,
         "wikipedia_url": root_wiki,
-        "max_family": max_fam,
+        "max_depth": depth_cap,
+        "max_level_reached": max_level_reached,
         "unique_people_count": len(cluster_people),
         "family_members_expanded": len(fam_order),
         "shared_bridge_nodes": shared_bridge_nodes,
+        "kinship_ngo_overlap_loops": kinship_ngo_overlap_loops,
         "people_profiles": people_profiles,
         "elements": cy_nodes + list(dedup_edges.values()),
     }

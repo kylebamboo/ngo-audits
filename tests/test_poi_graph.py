@@ -170,8 +170,8 @@ def test_poi_workbench_queries_on_synthetic_stage1c_graph(tmp_path: Path) -> Non
     assert len(p_rows) == 1 and p_rows[0]["ein"] == "540536100"
 
 
-def test_poi_family_network_caps_at_7_dedupes_and_classifies_political_and_cohort_ngos(tmp_path: Path) -> None:
-    """Verify up-to-7 family member own-graph expansion, bridge deduplication, political tiers, and cross-cohort NGO linking."""
+def test_poi_family_network_5_level_bfs_dedupes_uncle_hires_wife_ngo_loop(tmp_path: Path) -> None:
+    """Verify 5-level BFS (L0->L5), deduped cross-level NGO overlap (Uncle at L3 hires Wife at L1), political tiers & domestic cohort."""
     pol_sen = classify_political_ties(
         party_labels=["Democratic Party"],
         position_labels=["United States senator", "Mayor of Richmond", "Governor of Virginia"],
@@ -192,54 +192,50 @@ def test_poi_family_network_caps_at_7_dedupes_and_classifies_political_and_cohor
     s1c.mkdir(parents=True)
     dom.mkdir(parents=True)
 
+    # 6-hop chain L0 -> L1 -> L2 -> L3 -> L4 -> L5 -> L6 (max_depth=5 must reach L5 and stop BEFORE L6!)
+    chain_people = [
+        ("WD:Q0", "Root Official", "ROOT OFFICIAL", {"congress": {"party": "Republican", "chamber": "sen"}}),
+        ("WD:Q1", "Alice Wife", "ALICE WIFE", {}),
+        ("WD:Q2", "Robert Parent", "ROBERT PARENT", {}),
+        ("WD:Q3", "Carl Uncle", "CARL UNCLE", {}),
+        ("WD:Q4", "Dana Cousin", "DANA COUSIN", {}),
+        ("WD:Q5", "Evan Inlaw", "EVAN INLAW", {}),
+        ("WD:Q6", "Far Beyond", "FAR BEYOND", {}),
+    ]
     nodes = [
         {
-            "node_id": "WD:Q1", "node_type": "PERSON", "wikidata_qid": "Q1", "name_raw": "Root Senator",
-            "name_norm": "ROOT SENATOR", "birth_year": 1960, "death_year": None, "wikipedia_title": "Root Senator",
-            "wikipedia_revid": 111, "wikipedia_url": "https://en.wikipedia.org/w/index.php?oldid=111",
-            "seed_sources_csv": "CONGRESS_OVERSIGHT", "usaid_exposure_const_2026": 0.0,
-            "metadata_json": json.dumps({"congress": {"party": "Republican", "chamber": "sen"}}),
-        },
-        {
-            "node_id": "WD:Q_GOP", "node_type": "POLITICAL_PARTY", "wikidata_qid": "Q29468", "name_raw": "Republican Party",
-            "name_norm": "REPUBLICAN PARTY", "birth_year": None, "death_year": None, "wikipedia_title": "",
-            "wikipedia_revid": None, "wikipedia_url": "", "seed_sources_csv": "", "usaid_exposure_const_2026": 0.0, "metadata_json": "{}",
-        },
-        {
-            "node_id": "WD:Q_CORP", "node_type": "ORG", "wikidata_qid": "Q999", "name_raw": "Acme Logistics Corp",
-            "name_norm": "ACME LOGISTICS CORP", "birth_year": None, "death_year": None, "wikipedia_title": "",
-            "wikipedia_revid": None, "wikipedia_url": "", "seed_sources_csv": "", "usaid_exposure_const_2026": 0.0, "metadata_json": "{}",
-        },
+            "node_id": nid, "node_type": "PERSON", "wikidata_qid": nid.split(":")[1], "name_raw": raw,
+            "name_norm": norm, "birth_year": 1965, "death_year": None, "wikipedia_title": "",
+            "wikipedia_revid": None, "wikipedia_url": "", "seed_sources_csv": "CONGRESS_OVERSIGHT" if nid == "WD:Q0" else "WIKIDATA_HOP2_RELATIVE",
+            "usaid_exposure_const_2026": 0.0, "metadata_json": json.dumps(meta),
+        }
+        for nid, raw, norm, meta in chain_people
     ]
     edges = [
-        {"edge_id": "ep", "src_id": "WD:Q1", "dst_id": "WD:Q_GOP", "relation_type": "POLITICAL_PARTY", "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"},
-        {"edge_id": "ec1", "src_id": "WD:Q1", "dst_id": "WD:Q_CORP", "relation_type": "EMPLOYER", "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"},
+        {"edge_id": "k1", "src_id": "WD:Q0", "dst_id": "WD:Q1", "relation_type": "SPOUSE", "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"},
+        {"edge_id": "k2", "src_id": "WD:Q1", "dst_id": "WD:Q2", "relation_type": "FATHER", "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"},
+        {"edge_id": "k3", "src_id": "WD:Q2", "dst_id": "WD:Q3", "relation_type": "SIBLING", "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"},
+        {"edge_id": "k4", "src_id": "WD:Q3", "dst_id": "WD:Q4", "relation_type": "CHILD", "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"},
+        {"edge_id": "k5", "src_id": "WD:Q4", "dst_id": "WD:Q5", "relation_type": "SPOUSE", "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"},
+        {"edge_id": "k6", "src_id": "WD:Q5", "dst_id": "WD:Q6", "relation_type": "CHILD", "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"},
     ]
-    first_names = ["Alice", "Brian", "Clara", "David", "Elena", "Frank", "Grace", "Henry", "Irene"]
-    for i, fn in enumerate(first_names, start=1):
-        nid = f"WD:Q10{i}"
-        nodes.append(
-            {
-                "node_id": nid, "node_type": "PERSON", "wikidata_qid": f"Q10{i}", "name_raw": f"{fn} Senator",
-                "name_norm": f"{fn.upper()} SENATOR", "birth_year": 1965 + i, "death_year": None, "wikipedia_title": "",
-                "wikipedia_revid": None, "wikipedia_url": "", "seed_sources_csv": "WIKIDATA_HOP2_RELATIVE",
-                "usaid_exposure_const_2026": 0.0, "metadata_json": "{}",
-            }
-        )
-        rel = "SPOUSE" if i == 1 else "CHILD" if i <= 4 else "SIBLING"
-        edges.append({"edge_id": f"ek{i}", "src_id": "WD:Q1", "dst_id": nid, "relation_type": rel, "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"})
-        if i == 1:
-            edges.append({"edge_id": "ec2", "src_id": nid, "dst_id": "WD:Q_CORP", "relation_type": "EMPLOYER", "start_year": None, "end_year": None, "source_ledger": "WIKIDATA_SPARQL", "compensation_usd": 0.0, "provenance_url": "", "wikipedia_revid": None, "evidence_json": "{}"})
 
+    # Uncle (L3) runs NGO EIN:999111222 as CEO AND hires Alice Wife (L1) on the EXACT same NGO -> must dedupe & flag loop!
     write_arrow_sorted_zstd_parquet(
         pa.Table.from_pylist(
             [
                 {
                     "ein": "999111222", "tax_period_end": "2024-12-31", "tax_year": 2024, "object_id": "o1",
-                    "person_name": "Alice Senator", "person_name_norm": "ALICE SENATOR", "title": "BOARD CHAIR",
-                    "avg_hours_per_week": 10.0, "avg_hours_related": 0.0,
-                    "reportable_comp_org": 120_000.0, "reportable_comp_related": 0.0, "other_comp": 0.0,
-                }
+                    "person_name": "Carl Uncle", "person_name_norm": "CARL UNCLE", "title": "CEO",
+                    "avg_hours_per_week": 40.0, "avg_hours_related": 0.0,
+                    "reportable_comp_org": 280_000.0, "reportable_comp_related": 0.0, "other_comp": 0.0,
+                },
+                {
+                    "ein": "999111222", "tax_period_end": "2024-12-31", "tax_year": 2024, "object_id": "o1",
+                    "person_name": "Alice Wife", "person_name_norm": "ALICE WIFE", "title": "VP PROGRAMS",
+                    "avg_hours_per_week": 40.0, "avg_hours_related": 0.0,
+                    "reportable_comp_org": 165_000.0, "reportable_comp_related": 0.0, "other_comp": 0.0,
+                },
             ]
         ),
         dest_path=dom / "irs990_schedules_part7.parquet",
@@ -248,13 +244,17 @@ def test_poi_family_network_caps_at_7_dedupes_and_classifies_political_and_cohor
     write_arrow_sorted_zstd_parquet(pa.Table.from_pylist(nodes), dest_path=s1c / "poi_nodes.parquet", order_by="node_id")
     write_arrow_sorted_zstd_parquet(pa.Table.from_pylist(edges), dest_path=s1c / "poi_edges.parquet", order_by="edge_id")
 
-    fam = get_poi_family_network("WD:Q1", max_family=7, enrich_sec=False, parquet_root=tmp_path)
-    assert fam["family_members_expanded"] == 7
-    assert fam["unique_people_count"] == 8
-    bridge_ids = {b["node_id"] for b in fam["shared_bridge_nodes"]}
-    assert "WD:Q_CORP" in bridge_ids
-    kin1_prof = next(p for p in fam["people_profiles"] if p["node_id"] == "WD:Q101")
-    assert any(t["org_id"] == "EIN:999111222" and t["source"] == "DOMESTIC_COHORT" for t in kin1_prof["ngo_ties"])
-    root_prof = next(p for p in fam["people_profiles"] if p["node_id"] == "WD:Q1")
-    assert root_prof["party"] == "REPUBLICAN"
-    assert "US_SENATE" in root_prof["office_tiers"]
+    fam = get_poi_family_network("WD:Q0", max_depth=5, max_people=60, enrich_sec=False, parquet_root=tmp_path)
+    assert fam["max_level_reached"] == 5
+    assert fam["unique_people_count"] == 6  # L0..L5 included; L6 WD:Q6 excluded!
+    assert {p["node_id"] for p in fam["people_profiles"]} == {"WD:Q0", "WD:Q1", "WD:Q2", "WD:Q3", "WD:Q4", "WD:Q5"}
+
+    # Verify EIN:999111222 appears ONCE (deduped) and triggers kinship_ngo_overlap_loops!
+    ngo_nodes = [e for e in fam["elements"] if e["data"].get("id") == "EIN:999111222"]
+    assert len(ngo_nodes) == 1
+    assert len(fam["kinship_ngo_overlap_loops"]) == 1
+    loop = fam["kinship_ngo_overlap_loops"][0]
+    assert loop["org_id"] == "EIN:999111222"
+    assert loop["overlapping_family_count"] == 2
+    assert loop["total_family_comp_usd"] == 445_000.0
+    assert {m["person_id"] for m in loop["members"]} == {"WD:Q1", "WD:Q3"}
