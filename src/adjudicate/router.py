@@ -16,12 +16,13 @@ class CrossExamRoutingDecision:
 
     packet_id: str
     target_channel: RouteTarget
-    status: Literal["PROMOTED_DOSSIER", "CROSS_EXAM", "ROUTED_DETECTOR_PR"]
+    status: Literal["PROMOTED_DOSSIER", "VERIFIED_DRIFT_PENDING_PBC", "CROSS_EXAM", "ROUTED_DETECTOR_PR"]
     confirming_labs: list[LabChannel]
     dissenting_labs: list[LabChannel]
     arithmetic_verified: bool
     cross_exam_payload: dict[str, Any] | None = None
     detector_pr_payload: dict[str, Any] | None = None
+    pbc_request_schedule: list[str] | None = None
 
 
 def route_three_lab_verdicts(verdicts: list[VerdictJSON]) -> CrossExamRoutingDecision:
@@ -77,8 +78,37 @@ def route_three_lab_verdicts(verdicts: list[VerdictJSON]) -> CrossExamRoutingDec
             arithmetic_verified=True,
         )
 
-    # Case 2: 1-of-3 or 2-of-3 split -> send ONLY flagging model's exact citations to dissenters.
+    # Case 2: 1-of-3 or 2-of-3 split -> Round-2 EQCR first; if the dissenting lab completed Round-2 EQCR,
+    # 2/3 confirm with verified math, and the dissenter holds INSUFFICIENT_EVIDENCE strictly on unverified NICRA
+    # (having ruled out forward funding, commodities, and group exemptions), promote as VERIFIED_DRIFT_PENDING_PBC.
     if len(confirming) in (1, 2):
+        if (
+            len(confirming) == 2
+            and len(dissenting) == 1
+            and dissenting[0].round_number >= 2
+            and dissenting[0].verdict_label == "INSUFFICIENT_EVIDENCE"
+            and not dissenting[0].harmless_checklist.nicra_ruled_out
+            and dissenting[0].harmless_checklist.forward_funding_ruled_out
+            and dissenting[0].harmless_checklist.commodities_in_kind_ruled_out
+            and dissenting[0].harmless_checklist.group_exemption_or_fiscal_sponsor_ruled_out
+            and all(v.arithmetic_is_consistent() for v in confirming)
+        ):
+            pbc_schedule = [
+                "Negotiated Indirect Cost Rate Agreement (NICRA) rate letters covering pre- and post-drift fiscal years (or 2 CFR § 200.414(f) 10% de minimis election).",
+                "Audited Schedule of Expenditures of Federal Awards (SEFA) notes & FAC Single Audit PDF indirect-cost pool reconciliation.",
+                "Form 990 Part IX Line 11g outside-services sub-ledger broken out by federal award ID (FAIN/PIID) and domestic vs. overseas delivery.",
+                "Functional-expense allocation methodology workpapers documenting any FASB ASU 2016-14 (ASC 958) cost-pool reclassifications.",
+            ]
+            return CrossExamRoutingDecision(
+                packet_id=packet_id,
+                target_channel="#ngo-usaid-dossiers",
+                status="VERIFIED_DRIFT_PENDING_PBC",
+                confirming_labs=confirming_labs,
+                dissenting_labs=dissenting_labs,
+                arithmetic_verified=True,
+                pbc_request_schedule=pbc_schedule,
+            )
+
         flagged_spans: list[dict[str, Any]] = []
         for v in confirming:
             cits: list[DocumentCitation] = v.citations

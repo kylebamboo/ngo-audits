@@ -480,3 +480,111 @@ def test_d01_v3_drops_asu_2016_14_reclassifications_and_flags_true_capture_drift
     assert not (flagged_eins & {"237413005", "042679824", "136183605", "131687001"})
     assert rep.passed is True
     assert rep.empirical_fdr is not None and rep.empirical_fdr < 0.05
+
+
+def test_d01_v4_two_arm_decoupling_preserves_cws_overhead_and_suppresses_domestic_sched_f() -> None:
+    """d01_v4 regression: Arm B (Schedule F floor) is suppressed when domestic CFDA/POP dominates, while Arm A stays live on real post-ASU M&G+11g surges."""
+    rows: list[dict[str, object]] = []
+    # 12 baseline Q peers with standard +5pp ASU step
+    for idx in range(12):
+        ein = f"700000{idx:03d}"
+        for yr in range(2009, 2025):
+            asu = 1 if yr >= 2019 else 0
+            rows.append(
+                {
+                    "canonical_entity_id": f"v4-peer-{idx}",
+                    "ein": ein,
+                    "uei": f"V4PEER{idx:04d}",
+                    "ntee_major_group": "Q",
+                    "tax_year": yr,
+                    "asu_2016_14_active": asu,
+                    "career_fa_const_2026": 50_000_000.0,
+                    "sched_i_cash": 0.0,
+                    "adj_overhead_ratio": 0.14 + 0.05 * asu,
+                    "line_11g_ratio": 0.04,
+                    "sched_f_ratio": 0.70,
+                    "overseas_award_share": 0.90,
+                    "tier1_domestic_cfda_share": 0.0,
+                }
+            )
+
+    # Case 1 (Domestic-heavy fellowship NGO like PHI/ACE: overseas_award_share=0.25, flat post-ASU drift, low Schedule F):
+    # Arm A must NOT fire (flat post-ASU drift), AND Arm B must NOT fire (overseas_award_share < 0.50).
+    for yr in range(2009, 2025):
+        asu = 1 if yr >= 2019 else 0
+        t = yr - 2009
+        rows.append(
+            {
+                "canonical_entity_id": "v4-domestic-fellowship",
+                "ein": "941646278",
+                "uei": "PHIDOMUEI",
+                "ntee_major_group": "Q",
+                "tax_year": yr,
+                "asu_2016_14_active": asu,
+                "career_fa_const_2026": 633_000_000.0,
+                "sched_i_cash": 0.0,
+                "adj_overhead_ratio": 0.14 + 0.012 * min(t, 10) + 0.01 * asu,
+                "line_11g_ratio": 0.06,
+                "sched_f_ratio": 0.08,
+                "overseas_award_share": 0.248,
+                "tier1_domestic_cfda_share": 0.0,
+            }
+        )
+
+    # Case 2 (CWS-like 19.510 refugee resettlement NGO: tier1_domestic_cfda_share=0.55 -> overseas_award_share=0.45,
+    # rising Schedule F, BUT steep post-ASU M&G + Line 11g surge):
+    # Arm A (CORE_OVERHEAD_11G_DRIFT) MUST fire, Arm B (CROSS_BORDER_SCHED_F_DEFICIT) MUST NOT fire!
+    for yr in range(2009, 2025):
+        asu = 1 if yr >= 2019 else 0
+        t = yr - 2009
+        post_t = max(0, yr - 2019)
+        rows.append(
+            {
+                "canonical_entity_id": "v4-cws-19510",
+                "ein": "134080201",
+                "uei": "CWSUEI19510",
+                "ntee_major_group": "Q",
+                "tax_year": yr,
+                "asu_2016_14_active": asu,
+                "career_fa_const_2026": 1_190_000_000.0,
+                "sched_i_cash": 0.0,
+                "adj_overhead_ratio": 0.12 + 0.010 * t + 0.025 * post_t,
+                "line_11g_ratio": 0.03 + 0.015 * post_t,
+                "sched_f_ratio": 0.25 + 0.02 * post_t,
+                "overseas_award_share": 0.45,
+                "tier1_domestic_cfda_share": 0.55,
+            }
+        )
+
+    # Case 3 (Pure cross-border NGO with 95% overseas share, rising M&G and collapsing Schedule F below floor):
+    # BOTH Arm A and Arm B must fire!
+    for yr in range(2009, 2025):
+        asu = 1 if yr >= 2019 else 0
+        t = yr - 2009
+        rows.append(
+            {
+                "canonical_entity_id": "v4-both-arms",
+                "ein": "132702768",
+                "uei": "PACTUEI95",
+                "ntee_major_group": "Q",
+                "tax_year": yr,
+                "asu_2016_14_active": asu,
+                "career_fa_const_2026": 1_500_000_000.0,
+                "sched_i_cash": 0.0,
+                "adj_overhead_ratio": 0.15 + 0.022 * t,
+                "line_11g_ratio": 0.05 + 0.012 * t,
+                "sched_f_ratio": 0.55 - 0.025 * t,
+                "overseas_award_share": 0.95,
+                "tier1_domestic_cfda_share": 0.0,
+            }
+        )
+
+    with memory_duckdb() as conn:
+        conn.register("v_d01_longitudinal_panel", pa.Table.from_pylist(rows))
+        det = VanishingFieldDollarDetector(n_permutations=50, seed=42)
+        leads = det.run(conn)
+
+    flags_by_ein = dict(zip(leads.column("ein").to_pylist(), leads.column("status_flag").to_pylist(), strict=True))
+    assert "941646278" not in flags_by_ein
+    assert flags_by_ein["134080201"] == "CORE_OVERHEAD_11G_DRIFT"
+    assert flags_by_ein["132702768"] == "CORE_OVERHEAD_11G_DRIFT|CROSS_BORDER_SCHED_F_DEFICIT"

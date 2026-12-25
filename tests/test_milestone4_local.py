@@ -237,11 +237,14 @@ def test_suspect_packet_and_three_lab_cross_exam_router(tmp_path: Path) -> None:
         label: str,
         *,
         nicra_out: bool = True,
+        forward_out: bool = True,
         delta: str = "5000000.00",
+        round_number: int = 1,
     ) -> VerdictJSON:
         return VerdictJSON(
             packet_id=packet.packet_id,
             lab_channel=lab,  # type: ignore[arg-type]
+            round_number=round_number,
             verdict_label=label,  # type: ignore[arg-type]
             recomputed_inflow_usd=Decimal("20000000.00"),
             recomputed_outflow_usd=Decimal("15000000.00"),
@@ -258,7 +261,7 @@ def test_suspect_packet_and_three_lab_cross_exam_router(tmp_path: Path) -> None:
             harmless_checklist=HarmlessAccountingChecklist(
                 nicra_ruled_out=nicra_out,
                 nicra_rationale="Checked approved NICRA rate on SEFA note 4.",
-                forward_funding_ruled_out=True,
+                forward_funding_ruled_out=forward_out,
                 forward_funding_rationale="Award period ended prior to modification.",
                 commodities_in_kind_ruled_out=True,
                 commodities_in_kind_rationale="Service PSC R499, no commodity line items.",
@@ -303,6 +306,38 @@ def test_suspect_packet_and_three_lab_cross_exam_router(tmp_path: Path) -> None:
     assert d_benign.target_channel == "#ngo-usaid-detector-prs"
     assert d_benign.detector_pr_payload is not None
     assert "NICRA_INDIRECT_RECOVERY" in d_benign.detector_pr_payload["confirmed_benign_factors"]
+
+    # Branch 4: Post-EQCR (round 2) 2/3 confirm + 1/3 INSUFFICIENT_EVIDENCE on unverified NICRA -> VERIFIED_DRIFT_PENDING_PBC
+    d_pbc = route_three_lab_verdicts(
+        [
+            _mk_verdict("#ngo-usaid-codex", "INSUFFICIENT_EVIDENCE", nicra_out=False, round_number=2),
+            _mk_verdict("#ngo-usaid-neon", "DISCREPANCY_CONFIRMED", nicra_out=True, round_number=2),
+            _mk_verdict("#ngo-usaid-deepseek", "DISCREPANCY_CONFIRMED", nicra_out=True, round_number=2),
+        ]
+    )
+    assert d_pbc.status == "VERIFIED_DRIFT_PENDING_PBC"
+    assert d_pbc.target_channel == "#ngo-usaid-dossiers"
+    assert d_pbc.pbc_request_schedule is not None and len(d_pbc.pbc_request_schedule) >= 3
+
+    # Mixed-round bypass guard: dissenter still in Round 1 must NOT auto-promote to VERIFIED_DRIFT_PENDING_PBC
+    d_mixed = route_three_lab_verdicts(
+        [
+            _mk_verdict("#ngo-usaid-codex", "INSUFFICIENT_EVIDENCE", nicra_out=False, round_number=1),
+            _mk_verdict("#ngo-usaid-neon", "DISCREPANCY_CONFIRMED", nicra_out=True, round_number=2),
+            _mk_verdict("#ngo-usaid-deepseek", "DISCREPANCY_CONFIRMED", nicra_out=True, round_number=2),
+        ]
+    )
+    assert d_mixed.status == "CROSS_EXAM"
+
+    # Non-NICRA guard: dissenter also unsure about forward funding must stay CROSS_EXAM
+    d_non_nicra = route_three_lab_verdicts(
+        [
+            _mk_verdict("#ngo-usaid-codex", "INSUFFICIENT_EVIDENCE", nicra_out=False, forward_out=False, round_number=2),
+            _mk_verdict("#ngo-usaid-neon", "DISCREPANCY_CONFIRMED", nicra_out=True, round_number=2),
+            _mk_verdict("#ngo-usaid-deepseek", "DISCREPANCY_CONFIRMED", nicra_out=True, round_number=2),
+        ]
+    )
+    assert d_non_nicra.status == "CROSS_EXAM"
 
 
 def test_dry_run_select_diverse_leads_enforces_fail_closed(tmp_path: Path) -> None:

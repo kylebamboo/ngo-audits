@@ -231,10 +231,19 @@ def export_hf_usaid_dataset(
                 row_cnt = int(conn.execute(f"SELECT COUNT(*) FROM read_parquet('{esc}')").fetchone()[0])
                 _record(cfg, dst, row_cnt, "verbatim_normalized")
 
-        # 7. Passing Milestone 3 detector leads (fail-closed: only files present after gate pass)
+        # 7. Passing Milestone 3 detector leads (strict public allow-list d01-d05; NEVER stage1c/d06/d07/poi_*)
+        allowed_public_lead_stems = {
+            "d01_vanishing_field_dollar_leads",
+            "d02_termination_ledger_mismatch_leads",
+            "d03_award_reincarnation_leads",
+            "d04_capacity_and_notch_bunching_leads",
+            "d05_table_clone_and_entropy_leads",
+        }
         leads_dir = src_root / "detector_leads"
         if leads_dir.exists():
             for lf in sorted(leads_dir.glob("*.parquet")):
+                if lf.stem not in allowed_public_lead_stems:
+                    continue
                 cfg = f"detector_leads_{lf.stem}"
                 esc = str(lf).replace("'", "''")
                 dst = data_root / cfg / lf.name
@@ -242,6 +251,13 @@ def export_hf_usaid_dataset(
                 dst.write_bytes(lf.read_bytes())
                 row_cnt = int(conn.execute(f"SELECT COUNT(*) FROM read_parquet('{esc}')").fetchone()[0])
                 _record(cfg, dst, row_cnt, "verbatim_detector_leads")
+
+    # Hard 5 U.S.C. § 13107(c) fence assertion: refuse export if any Stage 1C / POI / PTR token leaked.
+    forbidden_tokens = ("stage1c", "poi_", "d06_", "d07_", "house_ptr", "senate_efd", "fec_fa_family", "opm_plum")
+    for entry in exported:
+        p_low = str(entry["path"]).lower()
+        if any(tok in p_low for tok in forbidden_tokens):
+            raise RuntimeError(f"Statutory fence violation: forbidden Stage 1C file in public HF export: {entry['path']}")
 
     manifest = {
         "dataset": "usaid-full-history",

@@ -22,8 +22,8 @@ class VanishingFieldDollarDetector(DetectorPlugin):
 
     detector_id = "d01_vanishing_field_dollar"
     description = (
-        "Flags U.S. 501(c)(3) recipients with >$5M constant-dollar FA inflows, >=35% FA dependency, "
-        "<25% Schedule F foreign outlay ratio, and >=2.0 MAD excess M&G+11g overhead or Schedule L outflows."
+        "d01_v4 two-arm detector: Arm A (CORE_OVERHEAD_11G_DRIFT, ASU 2016-14 controlled) + "
+        "Arm B (CROSS_BORDER_SCHED_F_DEFICIT, scaled by Tier-1 CFDA & Tier-2 ISO-3 overseas award share)."
     )
 
     def __init__(
@@ -33,7 +33,6 @@ class VanishingFieldDollarDetector(DetectorPlugin):
         min_dependency: float = 0.35,
         max_sched_f_ratio: float = 0.25,
         mad_threshold: float = 2.0,
-        min_drift_pp: float = 12.0,
         min_drift_r2: float = 0.45,
         min_years: int = 8,
         n_permutations: int = 200,
@@ -43,7 +42,6 @@ class VanishingFieldDollarDetector(DetectorPlugin):
         self.min_dependency = min_dependency
         self.max_sched_f_ratio = max_sched_f_ratio
         self.mad_threshold = mad_threshold
-        self.min_drift_pp = min_drift_pp
         self.min_drift_r2 = min_drift_r2
         self.min_years = min_years
         self.n_permutations = n_permutations
@@ -56,9 +54,16 @@ class VanishingFieldDollarDetector(DetectorPlugin):
     def _fetch_longitudinal(self, duckdb_conn: duckdb.DuckDBPyConnection) -> dict[str, list[dict[str, Any]]]:
         cols = {r[0] for r in duckdb_conn.execute("DESCRIBE v_d01_longitudinal_panel").fetchall()}
         ntee_expr = "COALESCE(ntee_major_group, 'UNKNOWN')" if "ntee_major_group" in cols else "'UNKNOWN'"
-        asu_expr = "CAST(COALESCE(asu_2016_14_active, CASE WHEN tax_year >= 2019 THEN 1 ELSE 0 END) AS INTEGER)" if "asu_2016_14_active" in cols else "CASE WHEN tax_year >= 2019 THEN 1 ELSE 0 END"
+        if "asu_2016_14_active" in cols:
+            asu_expr = "CAST(COALESCE(asu_2016_14_active, CASE WHEN tax_year >= 2019 THEN 1 ELSE 0 END) AS INTEGER)"
+        elif "tax_period_end" in cols:
+            asu_expr = "CASE WHEN TRY_CAST(tax_period_end AS DATE) >= DATE '2018-12-15' THEN 1 ELSE 0 END"
+        else:
+            asu_expr = "CASE WHEN tax_year >= 2019 THEN 1 ELSE 0 END"
         f11g_expr = "CAST(COALESCE(line_11g_ratio, 0.0) AS DOUBLE)" if "line_11g_ratio" in cols else "0.0::DOUBLE"
         sf_expr = "CAST(COALESCE(sched_f_ratio, 0.0) AS DOUBLE)" if "sched_f_ratio" in cols else "0.0::DOUBLE"
+        ovs_expr = "CAST(overseas_award_share AS DOUBLE)" if "overseas_award_share" in cols else "CAST(NULL AS DOUBLE)"
+        dom_cfda_expr = "CAST(COALESCE(tier1_domestic_cfda_share, 0.0) AS DOUBLE)" if "tier1_domestic_cfda_share" in cols else "0.0::DOUBLE"
 
         rows = duckdb_conn.execute(
             f"""
@@ -73,7 +78,9 @@ class VanishingFieldDollarDetector(DetectorPlugin):
                 CAST(adj_overhead_ratio AS DOUBLE) AS adj_overhead_ratio,
                 CAST(COALESCE(sched_i_cash, 0.0) AS DOUBLE) AS sched_i_cash,
                 {f11g_expr} AS line_11g_ratio,
-                {sf_expr} AS sched_f_ratio
+                {sf_expr} AS sched_f_ratio,
+                {ovs_expr} AS overseas_award_share,
+                {dom_cfda_expr} AS tier1_domestic_cfda_share
             FROM v_d01_longitudinal_panel
             WHERE tax_year BETWEEN 2009 AND 2025
               AND adj_overhead_ratio IS NOT NULL
@@ -81,7 +88,7 @@ class VanishingFieldDollarDetector(DetectorPlugin):
             """
         ).fetchall()
         by_ein: dict[str, list[dict[str, Any]]] = {}
-        for cid, ein, uei, ntee, yr, asu_flag, fa_tot, ov, si, f11g_r, sf_r in rows:
+        for cid, ein, uei, ntee, yr, asu_flag, fa_tot, ov, si, f11g_r, sf_r, ovs_sh, dom_cfda_sh in rows:
             by_ein.setdefault(str(ein), []).append(
                 {
                     "canonical_entity_id": str(cid) if cid else None,
@@ -95,6 +102,8 @@ class VanishingFieldDollarDetector(DetectorPlugin):
                     "sched_i_cash": float(si),
                     "line_11g_ratio": float(f11g_r),
                     "sched_f_ratio": float(sf_r),
+                    "overseas_award_share": float(ovs_sh) if ovs_sh is not None else None,
+                    "tier1_domestic_cfda_share": float(dom_cfda_sh),
                 }
             )
         return {
@@ -117,7 +126,7 @@ class VanishingFieldDollarDetector(DetectorPlugin):
         by_ein: dict[str, list[dict[str, Any]]],
         cohort_medians: dict[tuple[str, int], float] | None = None,
     ) -> list[dict[str, Any]]:
-        """d01_v3: ASU 2016-14 regime-controlled cohort-demeaned drift + post-adoption / function-invariant verification."""
+        """d01_v4: Two-arm split decoupling CORE_IRS_GAAP overhead drift (Arm A) from PACK_CROSS_BORDER_AID Schedule F deficit (Arm B)."""
         coh_med = cohort_medians if cohort_medians is not None else self._compute_cohort_regime_medians(by_ein)
         leads: list[dict[str, Any]] = []
         for ein, pts in by_ein.items():
@@ -127,6 +136,10 @@ class VanishingFieldDollarDetector(DetectorPlugin):
                 continue
 
             ntee = pts[0]["ntee_major_group"]
+            raw_ovs = pts[0].get("overseas_award_share")
+            ovs_share = float(raw_ovs) if raw_ovs is not None else None
+            dom_cfda_share = float(pts[0].get("tier1_domestic_cfda_share", 0.0))
+
             dm_pre = float(np.mean([p["adj_overhead_ratio"] - coh_med.get((ntee, 0), 0.0) for p in pre])) * 100.0
             dm_post = float(np.mean([p["adj_overhead_ratio"] - coh_med.get((ntee, 1), 0.0) for p in post])) * 100.0
             dm_jump_pp = dm_post - dm_pre
@@ -137,15 +150,14 @@ class VanishingFieldDollarDetector(DetectorPlugin):
             denom = float(np.sum((ys - ym) ** 2))
             if denom <= 0.0:
                 continue
-            slope_all = float(np.sum((ys - ym) * (vs - vm)) / denom)
-            pred_all = vm + slope_all * (ys - ym)
             ss_tot = float(np.sum((vs - vm) ** 2))
-            r2_all = 1.0 - float(np.sum((vs - pred_all) ** 2)) / ss_tot if ss_tot > 1e-12 else 0.0
 
             # Step-dummy-controlled OLS: y = alpha + beta_t * t + gamma * asu_2016_14_active
             d_all = np.array([p["asu_2016_14_active"] for p in pts], dtype=np.float64)
             x_mat = np.column_stack([np.ones(len(pts)), ys - 2015.0, d_all])
             beta, *_ = np.linalg.lstsq(x_mat, vs, rcond=None)
+            pred_ctrl = x_mat @ beta
+            r2_ctrl = 1.0 - float(np.sum((vs - pred_ctrl) ** 2)) / ss_tot if ss_tot > 1e-12 else 0.0
             ctrl_trend_pp = float(beta[1] * float(ys.max() - ys.min()) * 100.0)
             asu_step_pp = float(beta[2] * 100.0)
 
@@ -161,40 +173,61 @@ class VanishingFieldDollarDetector(DetectorPlugin):
                 float(np.mean([p["line_11g_ratio"] for p in post]))
                 - float(np.mean([p["line_11g_ratio"] for p in pre]))
             ) * 100.0
-            sf_delta_pp = (
-                float(np.mean([p["sched_f_ratio"] for p in post]))
-                - float(np.mean([p["sched_f_ratio"] for p in pre]))
-            ) * 100.0
+            late_sf_ratio = float(np.mean([p["sched_f_ratio"] for p in post]))
+            sf_delta_pp = (late_sf_ratio - float(np.mean([p["sched_f_ratio"] for p in pre]))) * 100.0
 
-            # d01_v3 criteria: monotonic drift (R^2 >= 0.45), cohort-demeaned excess jump (>= 4.0 pp),
-            # step-controlled continuous trend (>= 9.0 pp), AND either continued post-adoption drift (>= 5.0 pp)
-            # or function-invariant 11g surge (>= 5.0 pp) / Schedule F drop (<= -5.0 pp) with non-negative post drift.
-            post_or_invariant_ok = (
-                post_drift_pp >= 5.0
-                or (f11g_delta_pp >= 5.0 and post_drift_pp >= 0.0)
-                or (sf_delta_pp <= -5.0 and post_drift_pp >= 0.0)
+            # Arm A (SCOPE: CORE_IRS_GAAP): Portable across all nonprofits (never muted by 19.510 domestic overrides).
+            arm_a = (
+                r2_ctrl >= self.min_drift_r2
+                and dm_jump_pp >= 4.0
+                and ctrl_trend_pp >= 9.0
+                and (post_drift_pp >= 5.0 or (f11g_delta_pp >= 5.0 and post_drift_pp >= 0.0))
             )
-            if r2_all >= self.min_drift_r2 and dm_jump_pp >= 4.0 and ctrl_trend_pp >= 9.0 and post_or_invariant_ok:
+            # Arm B (SCOPE: PACK_CROSS_BORDER_AID): Only applies when verified overseas award share >= 50%
+            # (after Tier-1 19.510/19.400 override & Tier-2 ISO-3 POP filter) AND Schedule F actually sits below floor.
+            expected_sf_floor = round(0.40 * ovs_share, 4) if ovs_share is not None else None
+            arm_b = (
+                r2_ctrl >= self.min_drift_r2
+                and dm_jump_pp >= 4.0
+                and ctrl_trend_pp >= 9.0
+                and ovs_share is not None
+                and expected_sf_floor is not None
+                and ovs_share >= 0.50
+                and post_drift_pp >= 0.0
+                and late_sf_ratio < expected_sf_floor
+            )
+
+            if arm_a or arm_b:
+                arms: list[str] = []
+                if arm_a:
+                    arms.append("CORE_OVERHEAD_11G_DRIFT")
+                if arm_b:
+                    arms.append("CROSS_BORDER_SCHED_F_DEFICIT")
                 leads.append(
                     {
                         "detector_id": self.detector_id,
                         "canonical_entity_id": pts[0]["canonical_entity_id"],
                         "ein": ein,
                         "uei": pts[0]["uei"],
-                        "award_identifier": f"CAPTURE_DRIFT_V3:{ein}:{int(ys.min())}-{int(ys.max())}",
+                        "award_identifier": f"CAPTURE_DRIFT_V4:{ein}:{int(ys.min())}-{int(ys.max())}",
                         "fiscal_year": int(ys.max()),
                         "constant_dollars": float(pts[0]["career_fa_const_2026"]),
-                        "score": round(float((dm_jump_pp + ctrl_trend_pp) * r2_all), 4),
-                        "status_flag": "LONGITUDINAL_OVERHEAD_DRIFT_ASU_CONTROLLED",
+                        "score": round(float((dm_jump_pp + ctrl_trend_pp) * r2_ctrl), 4),
+                        "status_flag": "|".join(arms),
                         "evidence_json": json.dumps(
                             {
                                 "ein": ein,
                                 "ntee_major_group": ntee,
+                                "arms_triggered": arms,
+                                "overseas_award_share": round(ovs_share, 4) if ovs_share is not None else None,
+                                "tier1_domestic_cfda_share": round(dom_cfda_share, 4),
+                                "expected_sched_f_floor": expected_sf_floor,
+                                "late_sched_f_ratio": round(late_sf_ratio, 4),
                                 "xml_years_count": len(pts),
                                 "pre_asu_years": len(pre),
                                 "post_asu_years": len(post),
                                 "year_span": [int(ys.min()), int(ys.max())],
-                                "ols_r2": round(r2_all, 4),
+                                "ols_r2_controlled": round(r2_ctrl, 4),
                                 "cohort_demeaned_jump_pp": round(dm_jump_pp, 2),
                                 "asu_2016_14_step_pp": round(asu_step_pp, 2),
                                 "asu_controlled_trend_pp": round(ctrl_trend_pp, 2),
@@ -222,7 +255,7 @@ class VanishingFieldDollarDetector(DetectorPlugin):
                 CAST(total_revenue AS DOUBLE) AS total_revenue,
                 CAST(total_expenses AS DOUBLE) AS total_expenses,
                 CAST(fa_inflow_const_2026 AS DOUBLE) AS fa_inflow_const_2026,
-                CAST(COALESCE(sched_f_part1_exp, 0.0) + COALESCE(sched_f_part2_grants, 0.0) AS DOUBLE) AS sched_f_total,
+                CAST(GREATEST(COALESCE(sched_f_part1_exp, 0.0), COALESCE(sched_f_part2_grants, 0.0)) AS DOUBLE) AS sched_f_total,
                 CAST(COALESCE(mgmt_general_expenses, 0.0) + COALESCE(other_fees_part_ix_11g, 0.0) AS DOUBLE) AS overhead_11g,
                 CAST(COALESCE(sched_l_related_party, 0.0) AS DOUBLE) AS sched_l_related_party
             FROM v_d01_ngo_panel
@@ -314,11 +347,10 @@ class VanishingFieldDollarDetector(DetectorPlugin):
         return pa.Table.from_pylist(leads, schema=DETECTOR_LEAD_SCHEMA)
 
     def validate(self, duckdb_conn: duckdb.DuckDBPyConnection) -> ValidationReport:
-        """200x within-entity (longitudinal d01_v3 ASU-2016-14 controlled) or within-stratum permutation null."""
+        """200x unbiased within-entity (longitudinal d01_v4 two-arm) or within-stratum permutation null."""
         if self._has_longitudinal_view(duckdb_conn):
             by_ein = self._fetch_longitudinal(duckdb_conn)
-            coh_med = self._compute_cohort_regime_medians(by_ein)
-            live_leads = self._score_longitudinal(by_ein, cohort_medians=coh_med)
+            live_leads = self._score_longitudinal(by_ein, cohort_medians=None)
             live_hits = len(live_leads)
             rng = np.random.default_rng(self.seed)
             null_counts = np.zeros(self.n_permutations, dtype=np.int64)
@@ -335,7 +367,8 @@ class VanishingFieldDollarDetector(DetectorPlugin):
                         }
                         for i in range(len(pts))
                     ]
-                null_counts[p] = len(self._score_longitudinal(perm_data, cohort_medians=coh_med))
+                # Recompute cohort_medians inside each permutation to avoid anti-conservative ASU-step bias.
+                null_counts[p] = len(self._score_longitudinal(perm_data, cohort_medians=None))
             null_mean = float(np.mean(null_counts))
             null_p95 = float(np.percentile(null_counts, 95))
             enrichment = (live_hits / null_p95) if null_p95 > 0 else (float("inf") if live_hits > 0 else 0.0)
@@ -350,7 +383,7 @@ class VanishingFieldDollarDetector(DetectorPlugin):
                 enrichment_ratio=round(enrichment, 4) if np.isfinite(enrichment) else 999.0,
                 empirical_fdr=round(fdr, 4),
                 details={
-                    "mode": "d01_v3_asu_2016_14_controlled",
+                    "mode": "d01_v4_two_arm_asu_and_overseas",
                     "n_permutations": self.n_permutations,
                     "eligible_entities": len(by_ein),
                 },

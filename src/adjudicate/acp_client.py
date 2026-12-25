@@ -468,6 +468,7 @@ def run_blind_packet_review(
                 obj = _extract_json_object(raw_text)
                 obj["packet_id"] = manifest["packet_id"]
                 obj["lab_channel"] = spec.lab_channel
+                obj["round_number"] = 1
                 verdict = VerdictJSON.model_validate(obj)
                 break
             except Exception as exc:

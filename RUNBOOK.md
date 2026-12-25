@@ -69,7 +69,7 @@ All runbook tests and workpapers bind to **five universal NGO conservation slots
 | :--- | :--- | :--- | :--- |
 | **`External_Inflow_Ledger`** | Do third-party payer disbursements reconcile with `Part VIII` reported revenue? | `usaspending_prime` + `unified_subawards` + `fac_single_audits` SEFA + `doge_receipts` | Reverse-indexed `990-PF Part XIV` & `Schedule I` grants + state/municipal Socrata checkbooks |
 | **`Mission_Outflow_Channel`** | What share of net resources exits into verifiable program delivery? | `Schedule F` (`GREATEST(part1, part2)` to avoid double-count) net of `Schedule I` | `Schedule I` domestic sub-grants, `Part III` program outputs, or direct-service payroll |
-| **`Friction_And_Leakage_Pool`** | Is administrative/consultant capture rising faster than peers after GAAP controls? | `Part IX Col C (M&G)` + `Line 11g` fees + `Schedule J` (`d01_v3`, `ASU 2016-14` adjusted) | Same `Part IX` / `Line 11g` / `Schedule J` longitudinal drift (`(ntee, asu_2016_14_active)` demeaned) |
+| **`Friction_And_Leakage_Pool`** | Is administrative/consultant capture rising faster than peers after GAAP controls? | `Part IX Col C (M&G)` + separate `Line 11g` fees + `Schedule J` (`d01_v4` Arm A, `ASU 2016-14` adjusted, `object_id`-deduped `Sched I`) | Same `Part IX` / `Line 11g` / `Schedule J` longitudinal drift (`(ntee, asu_2016_14_active)` demeaned) |
 | **`Insider_Counterparty_Graph`** | Are officers, relatives, or affiliates on the receiving end of vendor/loan flows? | `Part VII-A` + FFATA officers $\leftrightarrow$ `Schedule L` / `Schedule R` / `Part VII-B` | `Part VII-A` + Secretary of State LLC officers $\leftrightarrow$ `Schedule L` / `Schedule R` / `Part VII-B` |
 | **`Harmless_Accounting_Checklist`** | Which benign rules must all 3 labs explicitly test & rule out before confirming? | `NICRA`, multi-year forward funding, in-kind commodities (`98.007`), group exemptions, `ASU 2016-14` | `ASU 2016-14` step-shift, endowment/donor restrictions, fiscal-sponsorship pass-throughs, capital campaigns |
 
@@ -84,7 +84,7 @@ runbook/
 ├── core/                                 # Runs on every 990-filing nonprofit
 │   ├── wp_01_entity_cluster_scope.yaml   # EIN/UEI/DUNS crosswalk, Schedule R cluster, BMF status
 │   ├── wp_02_governance_and_loe.yaml     # Board independence, Schedule-R-collapsed >90 hr/wk LOE, Sched J
-│   ├── wp_03_overhead_and_11g_drift.yaml # d01_v3: cohort-demeaned M&G + Line 11g (ASU 2016-14 aware)
+│   ├── wp_03_overhead_and_11g_drift.yaml # d01_v4 Arm A: cohort-demeaned M&G + Line 11g (ASU 2016-14 aware)
 │   ├── wp_04_insider_transactions.yaml   # Schedule L Parts I-IV + Part VII-B >$100k contractor overlap
 │   └── wp_05_table_integrity.yaml        # d05: non-round multi-field table clones & LZMA compressibility
 ├── packs/                                # Auto-mounted by Step 0 entity_profile.json
@@ -188,6 +188,33 @@ target_exceptions:
 | **`1/3` or `2/3` split** | Trigger **Round-2 EQCR (`Cold Partner`)**: send confirming labs' exact cited spans/XPaths to dissenting lab(s) for targeted rebuttal | `#ngo-usaid-cross-exam` $\rightarrow$ re-route |
 | **`0/3` confirmed** (`BENIGN_ACCOUNTING` / `ENTITY_HOMONYM_MISMATCH` / `INSUFFICIENT_EVIDENCE`) | Emit deterministic SQL/Python exclusion proposal + regression test fixture | `#ngo-usaid-detector-prs` |
 
+### D. Local Wikipedia + Wikidata Person-of-Interest (POI) Graph (`Stage 1C` Pack)
+
+To map multi-hop revolving-door, board-interlock, and kinship bridges (`Legislator / Agency Appointee ↔ Relative ↔ Funded NGO / Prime Contractor`) without scraping arbitrary web pages or risking homonym collisions, run the zero-token POI Graph builder strictly locally under `data/parquet/stage1c/` (`5 U.S.C. § 13107(c)` fenced—never exported to Hugging Face):
+
+```bash
+# 1. Build 2-hop Wikipedia + Wikidata + Form 990 + OPM PLUM Book POI Graph (pure httpx)
+.venv/bin/python -m ingest.poi_graph
+
+# 2. Explore interactively in the local 4-pane workbench (Pane 1 "POI Graph" + Pane 3 "Stage 1C: Wikipedia POI Paths")
+#    API endpoints: /api/poi/summary, /api/poi/search?q=..., /api/poi/paths, /api/poi/graph?id=WD:Q...&hops=2
+```
+
+**POI Graph Architecture & Anti-Homonym Guardrails (`src/ingest/poi_graph.py`):**
+1. **Three Seed Tiers:**
+   - **Congress (`1980–2026`):** All post-1980 Members with Wikidata QIDs (`congress_committees.parquet`), flagging `SSFR`/`HSFA`/`SSAP`/`HSAP` oversight committees.
+   - **Executive Appointees:** Filled USAID, State, DFC, MCC, and Peace Corps political appointees from the official OPM PLUM Book (`opm_plum_book.parquet`), batch-resolved to Wikidata QIDs via the English Wikipedia MediaWiki API (`50` titles/request).
+   - **Top-60 NGO Leadership:** High-compensated (`>=$250k`) executives, CEOs, presidents, and board chairs across the top 60 funded `US_501C3` implementers (`irs990_schedules_part7.parquet`).
+2. **2-Hop Wikidata SPARQL + `P31=Q5` Human Verification:**
+   - **Hop 1** extracts kinship (`P22/P25/P26/P40/P3373/P1038`) and institutional/career edges (`P108` employer, `P463` member of/board, `P39` position held, `P69` educated at, `P102` party) strictly for verified human (`wd:Q5`) entities.
+   - **Hop 2** expands every newly discovered relative's own employers, boards, positions, and alma mater.
+3. **Immutable Wikipedia `oldid` Provenance:** Every Wikipedia-linked node stores its exact `wikipedia_revid` and `https://en.wikipedia.org/w/index.php?oldid=<revid>` URL, plus parsed infobox fields (`spouse`, `children`, `alma_mater`, `boards`) and foreign-aid org mentions for priority POIs.
+4. **Biographical Lock & Compensation Tiering:** Joining POI nodes to `irs990_schedules_part7` or `opm_plum_book` requires exact `(first, last)` + non-conflicting middle initial + `>= 1` corroborating anchor (`MIDDLE_INITIAL`, `GEO_CONTINUITY`, or `DIRECT_NGO_EXEC_SEED`), and explicitly tags `$0` Part VII directors as `IRS990_PART7:BOARD_TRUSTEE_UNPAID` vs. `IRS990_PART7:PAID_COMPENSATION`.
+5. **Materialized Tables (`data/parquet/stage1c/`):**
+   - `poi_nodes.parquet` — `PERSON`, `ORG`, `COMMITTEE`, `AGENCY`, `UNIVERSITY`, `POSITION`, `POLITICAL_PARTY` nodes with `wikipedia_revid` and `usaid_exposure_const_2026`.
+   - `poi_edges.parquet` — Directed kinship, career, board, committee, PLUM appointee, and Form 990 Part VII edges with provenance URLs and compensation amounts.
+   - `poi_revolving_door_paths.parquet` — Precomputed 1-hop (`CONGRESS_TO_USAID_NGO`, `PLUM_AGENCY_TO_USAID_NGO`) and 2-hop (`KINSHIP_TO_USAID_NGO`, `KINSHIP_TO_FA_AGENCY`) multi-ledger paths.
+
 ---
 
 ## 5. Three-Tier Namespaced "Code-as-Memory" Governance
@@ -196,8 +223,8 @@ Every `#detector-prs` rule distilled from 3-lab reviews **must** carry an explic
 
 | Tier | Scope Tag | Transfers To | Active Distilled Rules in `usaid-audit` |
 | :--- | :--- | :--- | :--- |
-| **Tier 1** | `SCOPE: CORE_IRS_GAAP` | **Every future NGO** (domestic or international) | 1. **`FASB ASU 2016-14` (`d01_v3`):** Key adoption break to `tax_period_end >= 2018-12-15` (not `tax_year >= 2018`); demean by `(ntee, asu_active)` + require post-adoption or function-invariant `11g`/`Sched F` confirmation (`tests/test_detectors.py`).<br>2. **XML Mirror Dedup (`d05`):** Canonicalize `object_id` by stripping `OID-` / `_public` prefixes/suffixes before pairing.<br>3. **Surname-Particle Homonym Lock (`d04`):** Exclude `O`, `MC`, `MAC`, `DE`, `LA`, `VAN`, `VON`, etc. from middle-initial corroboration (`KELLY O BRIEN` fix); collapse Schedule R clusters before summing `>90 hr/wk`.<br>4. **Schedule R / Group-Exemption Exclusion (`d05`):** Exclude disclosed sister EINs and shared IRS `group_exemption_num` clusters via `O(1)` lookup.<br>5. **Schedule F Non-Double-Count:** Use `GREATEST(part1, part2)` rather than `part1 + part2`. |
-| **Tier 2** | `SCOPE: PACK_<DOMAIN>` | **NGOs mounting the same Domain Pack** | 1. **`PACK_FEDERAL_2CFR200` (`d04`):** Gate Single Audit checks on `audit_year <= 2024` (9-month `§ 200.512` window), check full Schedule R cluster for parent consolidated audits, and use File C outlays / 3-yr rolling averages rather than Year-1 upfront obligations.<br>2. **`PACK_CROSS_BORDER_AID` (`d03`):** Exclude transparent statutory interagency balance re-obligations (`RE-OBLIGATION OF REMAINING BALANCE` to identical UEI) and reject CSV-shifted fragments / redacted placeholder UEIs (`LN9PU5M2YZN5`, `KA5HQCLKUVW1`).<br>3. **`PACK_STAGE1C_ETHICS` (`d06_v2` / `d07_v2`, local only):** Require Hop-1 $\leftrightarrow$ Hop-2 FEC `RETIRED`/state consistency (`Henrietta Levin` fix), tag `$0` Part VII trustees as `BOARD_TRUSTEE_UNPAID`, and cap vendor arrival rates ($\lambda_i \le 12$/yr) + enforce buy/sell sign coherence. |
+| **Tier 1** | `SCOPE: CORE_IRS_GAAP` | **Every future NGO** (domestic or international) | 1. **`FASB ASU 2016-14` & `d01_v4` Arm A:** Key adoption break to `tax_period_end >= 2018-12-15` (not `tax_year >= 2018`); keep `Part IX Col C (M&G)` separate from `Line 11g`; demean by `(ntee, asu_active)` with unbiased per-permutation cohort medians (`tests/test_detectors.py`).<br>2. **XML Mirror Dedup (`d01` / `d05`):** Deduplicate `Schedule I` and `Schedule L` per `(ein, tax_year, year, object_id)` before aggregating, and canonicalize `object_id` (`OID-` / `_public`) in `d05`.<br>3. **Surname-Particle Homonym Lock (`d04` / `d06` / `poi_graph`):** Preserve `O`, `MC`, `MAC`, `DE`, `LA`, `VAN`, `VON`, etc. as surname particles (`KELLY O BRIEN`, `JAMES O BRIEN`); collapse Schedule R clusters before summing `>90 hr/wk`.<br>4. **Schedule R / Group-Exemption Exclusion (`d05`):** Exclude disclosed sister EINs and shared IRS `group_exemption_num` clusters via `O(1)` lookup.<br>5. **Schedule F Non-Double-Count:** Use `GREATEST(part1, part2)` rather than `part1 + part2`.<br>6. **Epistemic Boundary (`VERIFIED_DRIFT_PENDING_PBC`):** Require Round-2 dissenter confirmation + all 3 non-NICRA factors ruled out before promoting with an explicit FOIA/PBC schedule. |
+| **Tier 2** | `SCOPE: PACK_<DOMAIN>` | **NGOs mounting the same Domain Pack** | 1. **`PACK_FEDERAL_2CFR200` (`d04`):** Gate Single Audit checks on `audit_year <= 2024` (9-month `§ 200.512` window), check full Schedule R cluster for parent consolidated audits, and use File C outlays / 3-yr rolling averages rather than Year-1 upfront obligations.<br>2. **`PACK_CROSS_BORDER_AID` (`d01_v4` Arm B & `d03`):** Apply Tier-1 domestic CFDA override (`19.510`, `19.009`, `19.400`, `19.401`) + Tier-2 valid non-USA ISO-3 POP filter (excluding blank POP & U.S. district codes) before applying the `0.40 * overseas_share` Schedule F floor; exclude transparent statutory interagency balance re-obligations (`RE-OBLIGATION OF REMAINING BALANCE` to identical UEI) and reject CSV-shifted fragments / redacted placeholder UEIs (`LN9PU5M2YZN5`, `KA5HQCLKUVW1`).<br>3. **`PACK_STAGE1C_ETHICS` (`d06_v2` / `d07_v2` / `poi_graph`, local only):** Enforce modern lifespan (`birth_year >= 1925`, `death_year >= start_year`) + occupation corroboration on bare-name Wikipedia lookups, strict `pstate` geo continuity, Hop-1 $\leftrightarrow$ Hop-2 FEC `RETIRED`/state consistency (`Henrietta Levin` fix), tag `$0` Part VII trustees as `BOARD_TRUSTEE_UNPAID`, and cap vendor arrival rates ($\lambda_i \le 12$/yr) + enforce buy/sell sign coherence. |
 | **Tier 3** | `SCOPE: TARGET_EXCEPTION` | **Single target NGO only** (`targets/<slug>.yaml`) | Entity-specific mergers, court receiverships, fiscal-year-end changes, or religious group-exemption overrides (`FORM_990_EXEMPT_CHURCH_AFFILIATE`). Never hardcode into `src/detectors/`. |
 
 ---
@@ -206,7 +233,7 @@ Every `#detector-prs` rule distilled from 3-lab reviews **must** carry an explic
 
 Before tagging any dataset release (`hf upload-large-folder kylebamboo/usaid-full-history ./usaid --repo-type dataset`) or publishing final dossiers:
 
-1. **Code & Tests:** `.venv/bin/ruff check src tests && .venv/bin/pytest -v` (`30/30` passing, zero lint warnings).
+1. **Code & Tests:** `.venv/bin/ruff check src tests && .venv/bin/pytest -v` (`35/35` passing, zero lint warnings).
 2. **Normalizer Integrity:** Verify `control_sum_diff_usd == $0.00` (`DECIMAL(18, 2)`), `100%` `US_501C3` `DUNS -> UEI` continuity, and `0` `.duckdb` files on disk.
 3. **Fail-Closed M3 Gates:** Verify `data/parquet/detector_leads/validation_summary.json` confirms every emitted lead table passed its statistical null or cent-exact reconciliation gate (`FDR < 0.05` / `enrichment >= 5x` for permutation detectors; `0` placebo FPs for `d04`; `FDR < 0.01` for `d05`).
 4. **Public Export Audit (`5 U.S.C. § 13107(c)`):** Verify `bad_sha == 0` across `usaid/manifest.json` and `stage1c_leaks == 0` before running `hf upload-large-folder`.

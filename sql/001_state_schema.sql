@@ -195,6 +195,7 @@ CREATE TABLE IF NOT EXISTS suspect_packets (
                                 'IN_BLIND_REVIEW',
                                 'CROSS_EXAM',
                                 'PROMOTED_DOSSIER',
+                                'VERIFIED_DRIFT_PENDING_PBC',
                                 'ROUTED_DETECTOR_PR',
                                 'CLOSED_GAP'
                             )
@@ -204,7 +205,8 @@ CREATE TABLE IF NOT EXISTS suspect_packets (
                                 'CLAIM_BEARING_DISCREPANCY',
                                 'MINOR_LEDGER_MISMATCH',
                                 'UNDISCLOSED_PASS_THROUGH_OVERLAP',
-                                'UNSCREENED_ARTIFACT_GAP'
+                                'UNSCREENED_ARTIFACT_GAP',
+                                'VERIFIED_DRIFT_PENDING_PBC'
                             )
                         ),
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),

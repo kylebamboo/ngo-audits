@@ -192,7 +192,7 @@ def get_ngo_capture_curve(ein: str, *, parquet_root: Path = PARQUET_DIR) -> dict
                 MAX(total_expenses_part_ix) AS total_expenses,
                 MAX(mgmt_general_expenses) AS mgmt_general,
                 MAX(other_fees_part_ix_11g) AS fees_11g,
-                MAX(COALESCE(sched_f_part1_exp, 0.0) + COALESCE(sched_f_part2_grants, 0.0)) AS sched_f_outlays
+                MAX(GREATEST(COALESCE(sched_f_part1_exp, 0.0), COALESCE(sched_f_part2_grants, 0.0))) AS sched_f_outlays
             FROM read_parquet('{core_glob}', union_by_name=true)
             WHERE ein = ? AND tax_year IS NOT NULL
             GROUP BY tax_year
@@ -325,9 +325,18 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
                 si_glob = _esc(parquet_root / "irs990" / "year=*" / "irs990_schedules_i.parquet")
                 irows = conn.execute(
                     f"""
-                    SELECT recipient_ein, MAX(recipient_name_norm) AS nm, SUM(COALESCE(cash_grant_amt, 0.0)) AS tot
-                    FROM read_parquet('{si_glob}', union_by_name=true)
-                    WHERE ein = ? AND cash_grant_amt > 50000
+                    SELECT recipient_ein, MAX(nm) AS nm, SUM(yr_tot) AS tot
+                    FROM (
+                        SELECT recipient_ein, tax_year, MAX(nm) AS nm, MAX(filing_tot) AS yr_tot
+                        FROM (
+                            SELECT recipient_ein, tax_year, year, COALESCE(object_id, '') AS object_id,
+                                   MAX(recipient_name_norm) AS nm, SUM(COALESCE(cash_grant_amt, 0.0)) AS filing_tot
+                            FROM read_parquet('{si_glob}', union_by_name=true)
+                            WHERE ein = ? AND cash_grant_amt > 50000
+                            GROUP BY recipient_ein, tax_year, year, COALESCE(object_id, '')
+                        )
+                        GROUP BY recipient_ein, tax_year
+                    )
                     GROUP BY recipient_ein
                     ORDER BY tot DESC
                     LIMIT 10
@@ -412,3 +421,242 @@ def get_dossiers_and_engagements(*, artifacts_root: Path = ARTIFACTS_DIR) -> dic
     cross_exam = json.loads(r2_path.read_text(encoding="utf-8")) if r2_path.exists() else {}
 
     return {"dossiers": dossiers, "engagements": engagements, "cross_exam_round2": cross_exam}
+
+
+def get_poi_summary(*, parquet_root: Path = PARQUET_DIR) -> dict[str, Any]:
+    """Return local Stage 1C Wikipedia/Wikidata Person-of-Interest graph summary (5 U.S.C. § 13107(c) fenced)."""
+    p = parquet_root / "stage1c" / "poi_graph_summary.json"
+    if not p.exists():
+        return {"available": False, "nodes_total": 0, "edges_total": 0, "paths_total": 0}
+    data = json.loads(p.read_text(encoding="utf-8"))
+    data.pop("files", None)
+    return {"available": True, **data}
+
+
+def search_poi_nodes(query: str, *, limit: int = 25, parquet_root: Path = PARQUET_DIR) -> list[dict[str, Any]]:
+    """Search local POI graph nodes by name, Wikidata QID, or Wikipedia title."""
+    q = query.strip()
+    nodes_p = parquet_root / "stage1c" / "poi_nodes.parquet"
+    if not q or not nodes_p.exists():
+        return []
+    pat = f"%{q.upper()}%"
+    with memory_duckdb() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT node_id, node_type, wikidata_qid, name_raw, birth_year,
+                   wikipedia_title, wikipedia_url, seed_sources_csv, usaid_exposure_const_2026
+            FROM read_parquet('{_esc(nodes_p)}')
+            WHERE upper(node_id) = upper(?)
+               OR upper(COALESCE(wikidata_qid, '')) = upper(?)
+               OR upper(name_norm) LIKE ?
+               OR upper(COALESCE(wikipedia_title, '')) LIKE ?
+            ORDER BY CASE WHEN node_type = 'PERSON' THEN 0 ELSE 1 END,
+                     usaid_exposure_const_2026 DESC NULLS LAST,
+                     name_raw ASC
+            LIMIT ?
+            """,
+            [q, q, pat, pat, limit],
+        ).fetchall()
+    return [
+        {
+            "node_id": r[0],
+            "node_type": r[1],
+            "wikidata_qid": r[2],
+            "name": r[3],
+            "birth_year": r[4],
+            "wikipedia_title": r[5],
+            "wikipedia_url": r[6],
+            "seed_sources": r[7],
+            "usaid_exposure_const_2026": float(r[8] or 0.0),
+        }
+        for r in rows
+    ]
+
+
+def get_poi_paths(
+    *,
+    path_type: str | None = None,
+    limit: int = 100,
+    parquet_root: Path = PARQUET_DIR,
+) -> list[dict[str, Any]]:
+    """Return top multi-hop revolving-door and kinship paths ranked by operational triage score.
+
+    Prioritizes: (a) dated temporal overlap over UNDATED_WIKI_EDGE, (b) compensated roles (Part VII > $0)
+    over unpaid board trustees, (c) inverse NGO hub degree so operational loops beat mega-think-tank boards.
+    """
+    paths_p = parquet_root / "stage1c" / "poi_revolving_door_paths.parquet"
+    if not paths_p.exists():
+        return []
+    where = "WHERE p.path_type = ?" if path_type else ""
+    params: list[Any] = [path_type, limit] if path_type else [limit]
+    with memory_duckdb() as conn:
+        cur = conn.execute(
+            f"""
+            WITH raw_p AS (
+                SELECT path_id, path_type, hop_count, person_a_id, person_a_name,
+                       person_b_id, person_b_name, relation_chain, org_id, org_name,
+                       ein, usaid_exposure_const_2026, compensation_usd, provenance_json
+                FROM read_parquet('{_esc(paths_p)}')
+            ),
+            hub_deg AS (
+                SELECT org_id, COUNT(*) AS org_hub_degree
+                FROM raw_p
+                GROUP BY org_id
+            )
+            SELECT
+                p.path_id, p.path_type, p.hop_count, p.person_a_id, p.person_a_name,
+                p.person_b_id, p.person_b_name, p.relation_chain, p.org_id, p.org_name,
+                p.ein, p.usaid_exposure_const_2026, p.compensation_usd, p.provenance_json,
+                COALESCE(h.org_hub_degree, 1) AS org_hub_degree,
+                CASE
+                    WHEN COALESCE(p.provenance_json, '') LIKE '%[null, null]%' THEN 'UNDATED_WIKI_EDGE'
+                    ELSE 'DATED_EDGE'
+                END AS temporal_status,
+                ROUND(
+                    (CASE WHEN p.path_type LIKE 'KINSHIP%' THEN 2.0 ELSE 1.0 END)
+                    * (CASE WHEN COALESCE(p.compensation_usd, 0.0) > 0 THEN 3.0 ELSE 1.0 END)
+                    * (CASE WHEN COALESCE(p.provenance_json, '') LIKE '%[null, null]%' THEN 0.5 ELSE 1.5 END)
+                    * (1.0 / SQRT(CAST(GREATEST(COALESCE(h.org_hub_degree, 1), 1) AS DOUBLE)))
+                    * LOG10(GREATEST(COALESCE(p.usaid_exposure_const_2026, 1.0), 10.0)),
+                    4
+                ) AS operational_triage_score
+            FROM raw_p p
+            LEFT JOIN hub_deg h ON p.org_id = h.org_id
+            {where}
+            ORDER BY operational_triage_score DESC NULLS LAST, p.compensation_usd DESC NULLS LAST, p.usaid_exposure_const_2026 DESC NULLS LAST
+            LIMIT ?
+            """,
+            params,
+        )
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+
+def get_poi_ego_graph(
+    node_id: str,
+    *,
+    hops: int = 2,
+    max_edges: int = 80,
+    parquet_root: Path = PARQUET_DIR,
+) -> dict[str, Any]:
+    """Return a Cytoscape-ready 1- or 2-hop ego graph centered on one POI node (person, org, or committee)."""
+    nodes_p = parquet_root / "stage1c" / "poi_nodes.parquet"
+    edges_p = parquet_root / "stage1c" / "poi_edges.parquet"
+    if not (nodes_p.exists() and edges_p.exists()):
+        return {"elements": [], "center_id": node_id, "label": node_id}
+
+    with memory_duckdb() as conn:
+        # Resolve free-text name or bare QID to exact node_id if needed
+        target_row = conn.execute(
+            f"""
+            SELECT node_id, name_raw, wikipedia_url, node_type
+            FROM read_parquet('{_esc(nodes_p)}')
+            WHERE node_id = ?
+               OR upper(COALESCE(wikidata_qid, '')) = upper(?)
+               OR upper(name_norm) LIKE ?
+            ORDER BY CASE WHEN node_id = ? THEN 0 WHEN upper(COALESCE(wikidata_qid,'')) = upper(?) THEN 1 ELSE 2 END,
+                     CASE WHEN node_type = 'PERSON' THEN 0 ELSE 1 END
+            LIMIT 1
+            """,
+            [node_id, node_id, f"%{node_id.upper()}%", node_id, node_id],
+        ).fetchone()
+        if not target_row:
+            return {"elements": [], "center_id": node_id, "label": node_id}
+        center_id, center_label, center_wiki, _center_type = target_row
+
+        hop1 = conn.execute(
+            f"""
+            SELECT src_id, dst_id, relation_type, source_ledger, start_year, end_year, compensation_usd, provenance_url
+            FROM read_parquet('{_esc(edges_p)}')
+            WHERE src_id = ? OR dst_id = ?
+            ORDER BY compensation_usd DESC NULLS LAST, relation_type ASC, src_id ASC, dst_id ASC
+            LIMIT ?
+            """,
+            [center_id, center_id, max_edges],
+        ).fetchall()
+
+        all_edges = list(hop1)
+        frontier = {r[0] for r in hop1} | {r[1] for r in hop1}
+        frontier.discard(center_id)
+
+        if hops >= 2 and frontier and len(all_edges) < max_edges:
+            ph = ",".join(["?"] * len(frontier))
+            hop2 = conn.execute(
+                f"""
+                SELECT src_id, dst_id, relation_type, source_ledger, start_year, end_year, compensation_usd, provenance_url
+                FROM read_parquet('{_esc(edges_p)}')
+                WHERE (src_id IN ({ph}) OR dst_id IN ({ph}))
+                  AND relation_type IN (
+                      'SPOUSE','CHILD','SIBLING','FATHER','MOTHER','RELATIVE','EMPLOYER','MEMBER_OF',
+                      'OVERSIGHT_MEMBER_OF','OPM_PLUM_APPOINTEE',
+                      'IRS990_PART7:PAID_COMPENSATION','IRS990_PART7:BOARD_TRUSTEE_UNPAID'
+                  )
+                ORDER BY compensation_usd DESC NULLS LAST, relation_type ASC, src_id ASC, dst_id ASC
+                LIMIT ?
+                """,
+                list(frontier) + list(frontier) + [max_edges - len(all_edges)],
+            ).fetchall()
+            all_edges.extend(hop2)
+
+        node_ids = {center_id} | {r[0] for r in all_edges} | {r[1] for r in all_edges}
+        ph_n = ",".join(["?"] * len(node_ids))
+        nrows = conn.execute(
+            f"""
+            SELECT node_id, node_type, name_raw, wikidata_qid, wikipedia_url, seed_sources_csv, usaid_exposure_const_2026
+            FROM read_parquet('{_esc(nodes_p)}')
+            WHERE node_id IN ({ph_n})
+            """,
+            list(node_ids),
+        ).fetchall()
+
+    kind_map = {
+        "PERSON": "poi_person",
+        "ORG": "poi_org",
+        "COMMITTEE": "agency",
+        "AGENCY": "agency",
+        "UNIVERSITY": "schedule_r_affiliate",
+        "POSITION": "subgrantee",
+        "POLITICAL_PARTY": "officer",
+    }
+    cy_nodes = [
+        {
+            "data": {
+                "id": r[0],
+                "label": str(r[2])[:34],
+                "kind": "target_entity" if r[0] == center_id else kind_map.get(str(r[1]), "poi_person"),
+                "node_type": r[1],
+                "wikidata_qid": r[3],
+                "wikipedia_url": r[4],
+                "seed_sources": r[5],
+                "usaid_exposure_const_2026": float(r[6] or 0.0),
+            }
+        }
+        for r in nrows
+    ]
+    seen_e: set[tuple[str, str, str]] = set()
+    cy_edges = []
+    for src, dst, rel, src_led, syr, eyr, comp, purl in all_edges:
+        k = (src, dst, rel)
+        if k in seen_e:
+            continue
+        seen_e.add(k)
+        lbl = f"{rel}" + (f" (${comp/1e3:.0f}k)" if comp and comp > 0 else "")
+        cy_edges.append(
+            {
+                "data": {
+                    "id": f"{src}->{dst}:{rel}",
+                    "source": src,
+                    "target": dst,
+                    "label": lbl,
+                    "source_ledger": src_led,
+                    "years": [syr, eyr],
+                    "provenance_url": purl,
+                }
+            }
+        )
+    return {
+        "elements": cy_nodes + cy_edges,
+        "center_id": center_id,
+        "label": center_label,
+        "wikipedia_url": center_wiki,
+    }

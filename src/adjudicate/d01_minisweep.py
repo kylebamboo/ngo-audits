@@ -334,24 +334,35 @@ def run_d01_v2_minisweep(
                         verdicts = list(v_by_ch.values())
                         dec = route_three_lab_verdicts(verdicts)
 
-                    cat = "OVERHEAD_CAPTURE_DRIFT_D01_V2" if dec.status == "PROMOTED_DOSSIER" else None
+                    if dec.status == "PROMOTED_DOSSIER":
+                        cat = "CLAIM_BEARING_DISCREPANCY"
+                    elif dec.status == "VERIFIED_DRIFT_PENDING_PBC":
+                        cat = "VERIFIED_DRIFT_PENDING_PBC"
+                    else:
+                        cat = None
                     cur.execute(
                         "UPDATE suspect_packets SET status=%s, dossier_category=%s, updated_at=now() WHERE packet_id=%s::uuid",
                         (dec.status, cat, pid),
                     )
 
-            if dec.status == "PROMOTED_DOSSIER" and cat is not None:
+            if dec.status in ("PROMOTED_DOSSIER", "VERIFIED_DRIFT_PENDING_PBC") and cat is not None:
                 md = _render_dossier_markdown(manifest, verdicts, dec, cat)
+                if dec.pbc_request_schedule:
+                    md += "\n\n## Required FOIA / Prepared-by-Client (PBC) Schedule\n" + "\n".join(
+                        f"- {item}" for item in dec.pbc_request_schedule
+                    ) + "\n"
                 (DOSSIERS_DIR / f"{pid}.md").write_text(md, encoding="utf-8")
                 (DOSSIERS_DIR / f"{pid}.json").write_text(
                     json.dumps(
                         {
                             "packet_id": pid,
-                            "stratum": "d01_v2_longitudinal_capture_drift",
+                            "stratum": "d01_v4_longitudinal_capture_drift",
                             "category": cat,
+                            "status": dec.status,
                             "confirming_labs": dec.confirming_labs,
                             "arithmetic_verified": dec.arithmetic_verified,
                             "round2_eqcr_triggered": r2_ran,
+                            "pbc_request_schedule": dec.pbc_request_schedule,
                             "verdicts": [v.model_dump(mode="json") for v in verdicts],
                         },
                         indent=2,

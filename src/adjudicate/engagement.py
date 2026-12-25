@@ -24,6 +24,7 @@ from adjudicate.schemas import LabChannel, VerdictJSON
 from common.config import ARTIFACTS_DIR, PARQUET_DIR, REPO_ROOT
 from common.parquet_io import memory_duckdb
 from harvester.transport import fetch_httpx_first, save_content_addressed
+from runbook.profiler import DOMESTIC_COHORT_DIR, profile_entity
 
 ENGAGEMENTS_DIR = ARTIFACTS_DIR / "engagements"
 
@@ -53,6 +54,7 @@ def build_ngo_engagement_binder(
 
     binder: dict[str, Any] = {
         "ein": clean_ein,
+        "entity_profile": profile_entity(clean_ein, parquet_root=parquet_root),
         "tab1_entity_and_affiliates": {},
         "tab2_financial_history_and_capture_curve": [],
         "tab3_federal_awards_and_single_audits": {},
@@ -305,14 +307,34 @@ def build_ngo_engagement_binder(
             ),
         ]:
             files = list((parquet_root / "irs990").glob(f"year=*/{fname}"))
-            if not files:
-                binder["tab4_governance_comp_and_related_party"][key] = []
-                continue
-            g = _esc(parquet_root / "irs990" / "year=*" / fname)
-            cur = conn.execute(sql_tpl.format(g=g), [clean_ein])
-            cols = [d[0] for d in cur.description]
-            binder["tab4_governance_comp_and_related_party"][key] = [
-                dict(zip(cols, r, strict=True)) for r in cur.fetchall()
+            rows_tab4: list[dict[str, Any]] = []
+            if files:
+                g = _esc(parquet_root / "irs990" / "year=*" / fname)
+                cur = conn.execute(sql_tpl.format(g=g), [clean_ein])
+                cols = [d[0] for d in cur.description]
+                rows_tab4 = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+            dom_f = DOMESTIC_COHORT_DIR / fname
+            if not rows_tab4 and dom_f.exists():
+                cur = conn.execute(sql_tpl.format(g=_esc(dom_f)), [clean_ein])
+                cols = [d[0] for d in cur.description]
+                rows_tab4 = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+            binder["tab4_governance_comp_and_related_party"][key] = rows_tab4
+
+        rev_si_p = DOMESTIC_COHORT_DIR / "reverse_schedule_i_inflows.parquet"
+        if rev_si_p.exists():
+            r_cur = conn.execute(
+                f"""
+                SELECT grantor_ein, tax_year, cash_grant_amt, purpose_txt
+                FROM read_parquet('{_esc(rev_si_p)}')
+                WHERE recipient_ein = ?
+                ORDER BY tax_year DESC, cash_grant_amt DESC NULLS LAST
+                LIMIT 15
+                """,
+                [clean_ein],
+            )
+            r_cols = [d[0] for d in r_cur.description]
+            binder["tab3_federal_awards_and_single_audits"]["reverse_schedule_i_inflows"] = [
+                dict(zip(r_cols, r, strict=True)) for r in r_cur.fetchall()
             ]
 
     # Save content-addressed binder JSON + reproducible DuckDB SQL + optional live httpx ProPublica artifact.
@@ -482,6 +504,7 @@ def run_big4_engagement_adjudication(
                     obj = _extract_json_object(raw)
                     obj["packet_id"] = manifest["packet_id"]
                     obj["lab_channel"] = spec.lab_channel
+                    obj["round_number"] = 1
                     verdict = VerdictJSON.model_validate(obj)
                     break
                 except Exception as exc:

@@ -452,14 +452,23 @@ def run_stratified_sweep50(
                     dec = route_three_lab_verdicts(verdicts)
                     r2_labels = {v.lab_channel: v.verdict_label for v in verdicts}
 
-                cat = _classify_dossier_category(manifest, dec) if dec.status == "PROMOTED_DOSSIER" else None
+                if dec.status == "PROMOTED_DOSSIER":
+                    cat = _classify_dossier_category(manifest, dec)
+                elif dec.status == "VERIFIED_DRIFT_PENDING_PBC":
+                    cat = "VERIFIED_DRIFT_PENDING_PBC"
+                else:
+                    cat = None
                 cur.execute(
                     "UPDATE suspect_packets SET status=%s, dossier_category=%s, updated_at=now() WHERE packet_id=%s::uuid",
                     (dec.status, cat, pid),
                 )
 
-        if dec.status == "PROMOTED_DOSSIER" and cat is not None:
+        if dec.status in ("PROMOTED_DOSSIER", "VERIFIED_DRIFT_PENDING_PBC") and cat is not None:
             md = _render_dossier_markdown(manifest, verdicts, dec, cat)
+            if dec.pbc_request_schedule:
+                md += "\n\n## Required FOIA / Prepared-by-Client (PBC) Schedule\n" + "\n".join(
+                    f"- {item}" for item in dec.pbc_request_schedule
+                ) + "\n"
             (DOSSIERS_DIR / f"{pid}.md").write_text(md, encoding="utf-8")
             (DOSSIERS_DIR / f"{pid}.json").write_text(
                 json.dumps(
@@ -467,9 +476,11 @@ def run_stratified_sweep50(
                         "packet_id": pid,
                         "stratum": pkt["stratum"],
                         "category": cat,
+                        "status": dec.status,
                         "confirming_labs": dec.confirming_labs,
                         "arithmetic_verified": dec.arithmetic_verified,
                         "round2_eqcr_triggered": r2_triggered,
+                        "pbc_request_schedule": dec.pbc_request_schedule,
                         "verdicts": [v.model_dump(mode="json") for v in verdicts],
                     },
                     indent=2,
@@ -509,6 +520,7 @@ def run_stratified_sweep50(
         "packet_count": len(outcomes),
         "strata_counts": index["strata_counts"],
         "promoted_dossiers": sum(1 for o in outcomes if o.get("final_status") == "PROMOTED_DOSSIER"),
+        "verified_drift_pending_pbc": sum(1 for o in outcomes if o.get("final_status") == "VERIFIED_DRIFT_PENDING_PBC"),
         "cross_exam_remaining": sum(1 for o in outcomes if o.get("final_status") == "CROSS_EXAM"),
         "routed_detector_prs": sum(1 for o in outcomes if o.get("final_status") == "ROUTED_DETECTOR_PR"),
         "errors": sum(1 for o in outcomes if "error" in o),

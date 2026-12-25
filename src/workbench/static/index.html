@@ -49,8 +49,12 @@
     <!-- Pane 1: Cytoscape Multi-Hop Entity & Flow Graph -->
     <div class="pane">
       <div class="pane-hdr">
-        <span>1. MULTI-HOP ENTITY &amp; PASS-THROUGH GRAPH (Cytoscape)</span>
-        <span id="graph-title" style="color:var(--accent)">EIN 521943638</span>
+        <span>1. MULTI-HOP ENTITY &amp; WIKIPEDIA POI GRAPH (Cytoscape)</span>
+        <div class="tabs">
+          <input id="poi-q" placeholder="POI name / QID (e.g. Tim Kaine)" style="width:175px;padding:3px 7px;" />
+          <button class="sec" onclick="doPoiSearch()">POI Graph</button>
+          <span id="graph-title" style="color:var(--accent)">EIN 521943638</span>
+        </div>
       </div>
       <div class="pane-body" style="padding:0;"><div id="cy"></div></div>
     </div>
@@ -70,12 +74,14 @@
     <!-- Pane 3: Live Detector Queue & Dossiers -->
     <div class="pane">
       <div class="pane-hdr">
-        <span>3. FAIL-CLOSED DETECTOR QUEUE (M3 PROMOTED)</span>
+        <span>3. FAIL-CLOSED DETECTOR QUEUE &amp; WIKIPEDIA POI PATHS</span>
         <select id="det-select" onchange="loadLeads(this.value)">
-          <option value="d02_termination_ledger_mismatch">d02: DOGE vs USAspending</option>
+          <option value="d01_vanishing_field_dollar">d01_v4: Two-Arm Capture Drift</option>
+          <option value="d02_termination_ledger_mismatch" selected>d02: DOGE vs USAspending</option>
           <option value="d03_award_reincarnation">d03: USAID -> State/DFC</option>
           <option value="d04_capacity_and_notch_bunching">d04: Missing Audit &amp; Hours</option>
           <option value="d05_table_clone_and_entropy">d05: Table Clones</option>
+          <option value="POI_PATHS">Stage 1C: Wikipedia POI Paths (Local)</option>
         </select>
       </div>
       <div class="pane-body"><table id="leads-tbl"><thead><tr><th>Flag</th><th>Award / ID</th><th>EIN/UEI</th><th>2026 USD</th></tr></thead><tbody></tbody></table></div>
@@ -147,11 +153,44 @@ async function loadGraph(ident) {
   const data = await (await fetch('/api/graph?id=' + encodeURIComponent(ident))).json();
   if (data.ein) currentEin = data.ein;
   document.getElementById('graph-title').textContent = `${data.label || ident} (EIN ${data.ein || 'N/A'})`;
-  const colors = { agency:'#1f6feb', target_entity:'#f85149', schedule_r_affiliate:'#d29922', subgrantee:'#3fb950', officer:'#a371f7' };
+  renderCytoscape(data.elements || []);
+}
+
+async function loadPoiGraph(nodeId) {
+  const data = await (await fetch('/api/poi/graph?id=' + encodeURIComponent(nodeId) + '&hops=2')).json();
+  const titleEl = document.getElementById('graph-title');
+  titleEl.textContent = `POI: ${data.label || nodeId}`;
+  const wikiUrl = typeof data.wikipedia_url === 'string' ? data.wikipedia_url : '';
+  if (wikiUrl.startsWith('https://en.wikipedia.org/')) {
+    titleEl.appendChild(document.createTextNode(' '));
+    const a = document.createElement('a');
+    a.href = wikiUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.color = '#3fb950';
+    a.textContent = '[Wiki oldid]';
+    titleEl.appendChild(a);
+  }
+  renderCytoscape(data.elements || []);
+}
+
+async function doPoiSearch() {
+  const q = document.getElementById('poi-q').value.trim();
+  if (!q) return;
+  const res = await (await fetch('/api/poi/search?q=' + encodeURIComponent(q))).json();
+  const first = (res.results || [])[0];
+  await loadPoiGraph((first && first.node_id) || q);
+}
+
+function renderCytoscape(elements) {
+  const colors = {
+    agency:'#1f6feb', target_entity:'#f85149', schedule_r_affiliate:'#d29922',
+    subgrantee:'#3fb950', officer:'#a371f7', poi_person:'#bc8cff', poi_org:'#3fb950'
+  };
   if (cy) cy.destroy();
   cy = cytoscape({
     container: document.getElementById('cy'),
-    elements: data.elements || [],
+    elements: elements,
     style: [
       { selector:'node', style:{ 'label':'data(label)', 'color':'#e6edf3', 'font-size':'10px', 'text-wrap':'wrap', 'text-max-width':'100px', 'background-color': ele => colors[ele.data('kind')] || '#8b949e', 'width':'30px', 'height':'30px' } },
       { selector:'edge', style:{ 'label':'data(label)', 'color':'#8b949e', 'font-size':'9px', 'width':1.5, 'line-color':'#30363d', 'target-arrow-shape':'triangle', 'target-arrow-color':'#58a6ff', 'curve-style':'bezier' } }
@@ -161,27 +200,69 @@ async function loadGraph(ident) {
 }
 
 async function loadLeads(det) {
-  const data = await (await fetch('/api/leads?detector=' + encodeURIComponent(det) + '&limit=60')).json();
   const tbody = document.querySelector('#leads-tbl tbody');
-  tbody.innerHTML = (data.leads || []).map(l => {
-    const id = l.ein || l.uei || '';
+  tbody.replaceChildren();
+  if (det === 'POI_PATHS') {
+    const data = await (await fetch('/api/poi/paths?limit=80')).json();
+    for (const p of (data.paths || [])) {
+      const usd = p.usaid_exposure_const_2026 ? '$' + (p.usaid_exposure_const_2026/1e6).toFixed(1) + 'M' : '$0';
+      const chain = p.person_a_id === p.person_b_id ? `${p.person_a_name} -> ${p.org_name}` : `${p.person_a_name} -> ${p.person_b_name} -> ${p.org_name}`;
+      const tr = document.createElement('tr');
+      tr.addEventListener('click', () => loadPoiGraph(String(p.person_a_id || '')));
+      const td1 = document.createElement('td');
+      const sp = document.createElement('span');
+      sp.className = 'badge warn';
+      sp.textContent = String(p.path_type || '');
+      td1.appendChild(sp);
+      const td2 = document.createElement('td'); td2.textContent = chain;
+      const td3 = document.createElement('td'); td3.textContent = String(p.relation_chain || '');
+      const td4 = document.createElement('td'); td4.textContent = usd;
+      tr.append(td1, td2, td3, td4);
+      tbody.appendChild(tr);
+    }
+    return;
+  }
+  const data = await (await fetch('/api/leads?detector=' + encodeURIComponent(det) + '&limit=60')).json();
+  for (const l of (data.leads || [])) {
+    const id = String(l.ein || l.uei || '');
+    const ein = String(l.ein || '');
     const usd = l.constant_dollars ? '$' + (l.constant_dollars/1e6).toFixed(2) + 'M' : '$0';
-    return `<tr onclick="if('${id}'){loadGraph('${id}'); if('${l.ein||''}') loadCaptureCurve('${l.ein}');}">
-      <td><span class="badge">${l.status_flag}</span></td>
-      <td>${l.award_identifier || ''}</td>
-      <td>${id}</td>
-      <td>${usd}</td>
-    </tr>`;
-  }).join('');
+    const tr = document.createElement('tr');
+    tr.addEventListener('click', () => {
+      if (id) {
+        loadGraph(id);
+        if (ein) loadCaptureCurve(ein);
+      }
+    });
+    const td1 = document.createElement('td');
+    const sp = document.createElement('span');
+    sp.className = 'badge';
+    sp.textContent = String(l.status_flag || '');
+    td1.appendChild(sp);
+    const td2 = document.createElement('td'); td2.textContent = String(l.award_identifier || '');
+    const td3 = document.createElement('td'); td3.textContent = id;
+    const td4 = document.createElement('td'); td4.textContent = usd;
+    tr.append(td1, td2, td3, td4);
+    tbody.appendChild(tr);
+  }
 }
 
 async function loadDocs() {
   docsBundle = await (await fetch('/api/dossiers')).json();
   const sel = document.getElementById('doc-select');
-  const opts = [];
-  (docsBundle.dossiers || []).forEach((d, i) => opts.push(`<option value="dossier:${i}">Dossier: ${d.packet_id.slice(0,8)} (${d.category})</option>`));
-  (docsBundle.engagements || []).forEach((e, i) => opts.push(`<option value="eng:${i}">Big 4 Engagement: EIN ${e.ein}</option>`));
-  sel.innerHTML = opts.join('');
+  sel.replaceChildren();
+  (docsBundle.dossiers || []).forEach((d, i) => {
+    const opt = document.createElement('option');
+    opt.value = `dossier:${i}`;
+    opt.textContent = `Dossier: ${String(d.packet_id || '').slice(0, 8)} (${String(d.category || '')})`;
+    sel.appendChild(opt);
+  });
+  (docsBundle.engagements || []).forEach((e, i) => {
+    const opt = document.createElement('option');
+    opt.value = `eng:${i}`;
+    opt.textContent = `Big 4 Engagement: EIN ${String(e.ein || '')}`;
+    sel.appendChild(opt);
+  });
   renderSelectedDoc();
 }
 

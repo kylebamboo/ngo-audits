@@ -958,14 +958,24 @@ def run_cross_exam_splits(
 
                 new_verdicts = list(verdicts_by_ch.values())
                 new_dec = route_three_lab_verdicts(new_verdicts)
-                category = _classify_dossier_category(manifest, new_dec) if new_dec.status == "PROMOTED_DOSSIER" else None
+                if new_dec.status == "PROMOTED_DOSSIER":
+                    category = _classify_dossier_category(manifest, new_dec)
+                elif new_dec.status == "VERIFIED_DRIFT_PENDING_PBC":
+                    category = "VERIFIED_DRIFT_PENDING_PBC"
+                else:
+                    category = None
                 cur.execute(
                     "UPDATE suspect_packets SET status = %s, dossier_category = %s, updated_at = now() WHERE packet_id = %s::uuid",
                     (new_dec.status, category, pid),
                 )
-                if new_dec.status == "PROMOTED_DOSSIER" and category is not None:
+                if new_dec.status in ("PROMOTED_DOSSIER", "VERIFIED_DRIFT_PENDING_PBC") and category is not None:
                     md_path = DOSSIERS_DIR / f"{pid}.md"
-                    md_path.write_text(_render_dossier_markdown(manifest, new_verdicts, new_dec, category), encoding="utf-8")
+                    md_txt = _render_dossier_markdown(manifest, new_verdicts, new_dec, category)
+                    if new_dec.pbc_request_schedule:
+                        md_txt += "\n\n## Required FOIA / Prepared-by-Client (PBC) Schedule\n" + "\n".join(
+                            f"- {item}" for item in new_dec.pbc_request_schedule
+                        ) + "\n"
+                    md_path.write_text(md_txt, encoding="utf-8")
 
                 r2_outcomes.append(
                     {

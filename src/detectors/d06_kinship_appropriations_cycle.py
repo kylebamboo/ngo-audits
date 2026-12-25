@@ -17,15 +17,23 @@ from detectors.base import (
     empty_leads_table,
 )
 
+_SURNAME_PARTICLES = frozenset(
+    {"O", "MC", "MAC", "DE", "LA", "LE", "DU", "DA", "DI", "VAN", "VON", "ST", "SAN", "DEL", "DOS"}
+)
+
 
 def _name_tokens(norm: str) -> tuple[str, str, str]:
-    """Return (first, middle_initial, last) from a normalized uppercase name."""
+    """Return (first, middle_initial, last) from a normalized uppercase name, preserving surname particles."""
     toks = [t for t in re.sub(r"[^A-Z ]", " ", norm.upper()).split() if t not in {"JR", "SR", "II", "III", "IV"}]
     if len(toks) < 2:
         return ("", "", "")
     first = toks[0]
-    last = toks[-1]
-    mid = toks[1][0] if len(toks) >= 3 else ""
+    if len(toks) >= 3 and toks[-2] in _SURNAME_PARTICLES:
+        last = f"{toks[-2]} {toks[-1]}"
+        mid = toks[1][0] if len(toks) >= 4 and toks[1] not in _SURNAME_PARTICLES else ""
+    else:
+        last = toks[-1]
+        mid = toks[1][0] if len(toks) >= 3 and toks[1] not in _SURNAME_PARTICLES else ""
     return (first, mid, last)
 
 

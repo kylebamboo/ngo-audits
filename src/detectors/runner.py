@@ -72,8 +72,13 @@ def run_live_m3_tournament(
         )
         sl_cte = (
             f"""
-            SELECT ein, tax_year, SUM(COALESCE(transaction_amount, 0.0)) AS sl_amt
-            FROM read_parquet('{esc_990_sl}', union_by_name=true)
+            SELECT ein, tax_year, MAX(filing_sl_amt) AS sl_amt
+            FROM (
+                SELECT ein, tax_year, year, COALESCE(object_id, '') AS object_id,
+                       SUM(COALESCE(transaction_amount, 0.0)) AS filing_sl_amt
+                FROM read_parquet('{esc_990_sl}', union_by_name=true)
+                GROUP BY ein, tax_year, year, COALESCE(object_id, '')
+            )
             GROUP BY ein, tax_year
             """
             if has_sl
@@ -150,12 +155,17 @@ def run_live_m3_tournament(
             WHERE cw.entity_class = 'US_501C3'
             """
         )
-        # ---- d01_v2 longitudinal capture-curve view (2009-2025 XML era, subtracting Schedule I pass-throughs) ----
+        # ---- d01_v4 longitudinal two-arm capture-curve view (2009-2025 XML era, deduplicated Schedule I per object_id) ----
         si_cte = (
             f"""
-            SELECT ein, tax_year, SUM(COALESCE(cash_grant_amt, 0.0)) AS sched_i_cash
-            FROM read_parquet('{esc_990_si}', union_by_name=true)
-            WHERE tax_year >= 2009
+            SELECT ein, tax_year, MAX(filing_sched_i_cash) AS sched_i_cash
+            FROM (
+                SELECT ein, tax_year, year, COALESCE(object_id, '') AS object_id,
+                       SUM(COALESCE(cash_grant_amt, 0.0)) AS filing_sched_i_cash
+                FROM read_parquet('{esc_990_si}', union_by_name=true)
+                WHERE tax_year >= 2009
+                GROUP BY ein, tax_year, year, COALESCE(object_id, '')
+            )
             GROUP BY ein, tax_year
             """
             if has_si
@@ -169,12 +179,32 @@ def run_live_m3_tournament(
                     cw.ein,
                     MAX(cw.canonical_entity_id) AS canonical_entity_id,
                     MAX(cw.uei) AS uei,
-                    SUM(CAST(a.net_obligated_const_2026 AS DOUBLE)) AS career_fa_const_2026
+                    SUM(CAST(a.net_obligated_const_2026 AS DOUBLE)) AS career_fa_const_2026,
+                    SUM(CASE
+                        WHEN a.net_obligated_const_2026 <= 0 THEN 0.0
+                        WHEN TRIM(COALESCE(a.cfda_number, '')) IN ('19.510', '19.009', '19.400', '19.401') THEN 0.0
+                        WHEN regexp_matches(upper(trim(COALESCE(a.pop_country_code, ''))), '^[A-Z]{{3}}$')
+                         AND upper(trim(COALESCE(a.pop_country_code, ''))) <> 'USA'
+                        THEN CAST(a.net_obligated_const_2026 AS DOUBLE)
+                        ELSE 0.0
+                    END) / NULLIF(SUM(CASE
+                        WHEN a.net_obligated_const_2026 <= 0 THEN 0.0
+                        WHEN TRIM(COALESCE(a.cfda_number, '')) IN ('19.510', '19.009', '19.400', '19.401')
+                          OR regexp_matches(upper(trim(COALESCE(a.pop_country_code, ''))), '^(USA|[A-Z]{{2}}(-[0-9]{{2}})?|[A-Z]{{3}})$')
+                        THEN CAST(a.net_obligated_const_2026 AS DOUBLE)
+                        ELSE 0.0
+                    END), 0.0) AS overseas_award_share,
+                    SUM(CASE
+                        WHEN a.net_obligated_const_2026 > 0
+                         AND TRIM(COALESCE(a.cfda_number, '')) IN ('19.510', '19.009', '19.400', '19.401')
+                        THEN CAST(a.net_obligated_const_2026 AS DOUBLE) ELSE 0.0
+                    END) / NULLIF(SUM(CASE WHEN a.net_obligated_const_2026 > 0 THEN CAST(a.net_obligated_const_2026 AS DOUBLE) ELSE 0.0 END), 0.0)
+                        AS tier1_domestic_cfda_share
                 FROM (
-                    SELECT recipient_uei, awarding_agency_code, net_obligated_const_2026
+                    SELECT recipient_uei, awarding_agency_code, cfda_number, pop_country_code, net_obligated_const_2026
                     FROM read_parquet('{esc_norm}/awards_standalone.parquet')
                     UNION ALL
-                    SELECT recipient_uei, awarding_agency_code, net_obligated_const_2026
+                    SELECT recipient_uei, awarding_agency_code, cfda_number, pop_country_code, net_obligated_const_2026
                     FROM read_parquet('{esc_norm}/awards_child_orders.parquet')
                 ) a
                 JOIN v_cw cw ON a.recipient_uei = cw.uei
@@ -192,7 +222,7 @@ def run_live_m3_tournament(
                     c.tax_year,
                     MAX(c.tax_period_end) AS tax_period_end,
                     MAX(c.total_expenses_part_ix) AS exp,
-                    MAX(COALESCE(c.mgmt_general_expenses, 0.0) + COALESCE(c.other_fees_part_ix_11g, 0.0)) AS ov11g,
+                    MAX(COALESCE(c.mgmt_general_expenses, 0.0)) AS mgmt_only,
                     MAX(COALESCE(c.other_fees_part_ix_11g, 0.0)) AS f11g,
                     GREATEST(MAX(COALESCE(c.sched_f_part1_exp, 0.0)), MAX(COALESCE(c.sched_f_part2_grants, 0.0))) AS sf_max
                 FROM read_parquet('{esc_990_core}', union_by_name=true) c
@@ -207,10 +237,13 @@ def run_live_m3_tournament(
                 fa.uei,
                 COALESCE(b.ntee_major_group, 'UNKNOWN') AS ntee_major_group,
                 core.tax_year,
+                core.tax_period_end,
                 CASE WHEN TRY_CAST(core.tax_period_end AS DATE) >= DATE '2018-12-15' THEN 1 ELSE 0 END AS asu_2016_14_active,
                 fa.career_fa_const_2026,
+                fa.overseas_award_share AS overseas_award_share,
+                COALESCE(fa.tier1_domestic_cfda_share, 0.0) AS tier1_domestic_cfda_share,
                 COALESCE(si.sched_i_cash, 0.0) AS sched_i_cash,
-                core.ov11g / GREATEST(core.exp - COALESCE(si.sched_i_cash, 0.0), core.exp * 0.1) AS adj_overhead_ratio,
+                core.mgmt_only / GREATEST(core.exp - COALESCE(si.sched_i_cash, 0.0), core.exp * 0.1) AS adj_overhead_ratio,
                 core.f11g / GREATEST(core.exp - COALESCE(si.sched_i_cash, 0.0), core.exp * 0.1) AS line_11g_ratio,
                 core.sf_max / GREATEST(core.exp - COALESCE(si.sched_i_cash, 0.0), core.exp * 0.1) AS sched_f_ratio
             FROM core

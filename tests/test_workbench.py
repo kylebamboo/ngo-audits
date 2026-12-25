@@ -54,6 +54,14 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             r_dos = client.get(f"{base}/api/dossiers")
             assert r_dos.status_code == 200
             assert "dossiers" in r_dos.json() and "engagements" in r_dos.json()
+
+            # Input validation & XSS hardening regressions (C3/M1)
+            r_bad_lim = client.get(f"{base}/api/leads", params={"limit": "notanint"})
+            assert r_bad_lim.status_code == 400
+            r_neg_lim = client.get(f"{base}/api/leads", params={"limit": "-5"})
+            assert r_neg_lim.status_code == 200
+            assert "innerHTML = `POI:" not in r_html.text
+            assert 'onclick="loadPoiGraph(' not in r_html.text
     finally:
         srv.shutdown()
         srv.server_close()
