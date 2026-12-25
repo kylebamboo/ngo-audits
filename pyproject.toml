@@ -32,6 +32,7 @@ dev = [
 usaid-ingest = "ingest.cli:main"
 usaid-normalize = "normalize.cli:main"
 usaid-detect = "detectors.runner:main"
+usaid-harvest = "harvester.worker:main"
 usaid-engagement = "adjudicate.engagement:main"
 usaid-workbench = "workbench.app:main"
 

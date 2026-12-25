@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from harvester.worker import get_harvester_status
 from workbench.queries import (
     get_detector_leads,
     get_dossiers_and_engagements,
@@ -102,6 +103,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/dossiers":
                 self._send_json(get_dossiers_and_engagements())
+                return
+            if path == "/api/harvester/status":
+                if not self._require_loopback():
+                    return
+                offline = (qs.get("offline") or ["0"])[0].lower() in ("1", "true", "yes")
+                self._send_json(get_harvester_status(include_live_billing=not offline))
                 return
             if path.startswith("/api/poi/"):
                 if not self._require_loopback():

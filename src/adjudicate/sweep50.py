@@ -222,15 +222,29 @@ def prepare_sweep50_packets(
                     task_id = cur.fetchone()[0]
                     try:
                         pg_budget.assert_within_budget()
-                        res = fetch_httpx_first(url, allow_cdp_fallback=False, budget=mem_budget, timeout_seconds=20.0)
+                        allow_cdp = os.environ.get("USAID_ENABLE_CDP_FALLBACK", "").strip().lower() in ("1", "true", "yes")
+                        res = fetch_httpx_first(
+                            url,
+                            allow_cdp_fallback=allow_cdp,
+                            budget=mem_budget,
+                            timeout_seconds=20.0,
+                        )
+                        tel = res.telemetry or {}
+                        valid_sid = None
+                        if tel.get("session_id"):
+                            try:
+                                valid_sid = str(uuid.UUID(str(tel["session_id"])))
+                            except ValueError:
+                                valid_sid = None
                         pg_budget.record_usage(
                             transport=res.transport_used,
                             task_id=task_id,
-                            proxy_used_mb=0.0,
-                            browser_minutes=0.0,
-                            proxy_cost_usd=0.0,
-                            browser_cost_usd=0.0,
-                            proxy_mode="direct",
+                            proxy_used_mb=float(tel.get("proxy_used_mb") or 0.0),
+                            browser_minutes=float(tel.get("browser_minutes") or 0.0),
+                            proxy_cost_usd=float(tel.get("proxy_cost_usd") or 0.0),
+                            browser_cost_usd=float(tel.get("browser_cost_usd") or 0.0),
+                            proxy_mode=str(tel.get("proxy_mode") or "direct"),
+                            browser_session_id=valid_sid,
                         )
                         if res.status == "COMPLETED" and res.local_path and res.sha256:
                             _record_artifact_pg(
@@ -250,9 +264,14 @@ def prepare_sweep50_packets(
                             )
                             if res.sha256 not in {hashlib.sha256(p.read_bytes()).hexdigest() for p, _, _ in artifact_specs}:
                                 artifact_specs.append((res.local_path, res.media_type or "application/json", role))
-                            harvest_records.append({"url": url, "status": "COMPLETED", "transport": "httpx", "sha256": res.sha256})
+                            harvest_records.append(
+                                {"url": url, "status": "COMPLETED", "transport": res.transport_used, "sha256": res.sha256}
+                            )
                         else:
-                            gap = map_http_or_gate_to_gap_reason(status_code=None, captcha_blocked=(res.gap_reason == "CAPTCHA_BLOCKED"))
+                            gap = map_http_or_gate_to_gap_reason(
+                                status_code=None,
+                                captcha_detected=(res.gap_reason == "CAPTCHA_BLOCKED"),
+                            )
                             cur.execute(
                                 "UPDATE dark_edge_queue SET status='UNSCREENED_ARTIFACT_GAP', gap_reason=%s, updated_at=now() WHERE task_id=%s::uuid",
                                 (gap, task_id),

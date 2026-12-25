@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import time
 import uuid
@@ -362,9 +363,10 @@ def build_ngo_engagement_binder(
 
     propublica_status = "SKIPPED"
     if fetch_live_propublica:
+        allow_cdp = os.environ.get("USAID_ENABLE_CDP_FALLBACK", "").strip().lower() in ("1", "true", "yes")
         res = fetch_httpx_first(
             f"https://projects.propublica.org/nonprofits/api/v2/organizations/{clean_ein}.json",
-            allow_cdp_fallback=False,
+            allow_cdp_fallback=allow_cdp,
             timeout_seconds=25.0,
         )
         propublica_status = f"{res.status} ({res.transport_used})"
