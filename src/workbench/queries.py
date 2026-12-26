@@ -2094,6 +2094,7 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "headline": "Three Aid Groups Under One Boston Roof Moved $261 Million Across the Charity / For-Profit Line",
             "figure": "$261.4 Million",
             "figure_label": "Charity payments to a co-located for-profit",
+            "household_yardstick": "~$46 per U.S. household ($6.1B cluster total)",
             "deck": (
                 "At 44 Farnsworth Street in Boston, two tax-exempt charities (JSI Research & Training Institute and World Education) share a headquarters with a private for-profit firm "
                 "(John Snow, Inc.) owned by top leadership. Together they collected $6.1 Billion in federal grants and contracts over two decades."
@@ -2126,6 +2127,7 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "headline": f"Public Cross-Records Unmasked {unm_total_lbl} Hidden Behind 'Redacted' Foreign-Aid Labels",
             "figure": unm_total_lbl,
             "figure_label": f"{unm_cnt:,} masked awards ({unm_pct:.1f}% of redacted dollars)",
+            "household_yardstick": "~$384 per U.S. household unmasked",
             "deck": (
                 f"Over $84 Billion in USAspending foreign-aid awards appear under generic 'Miscellaneous Foreign Awardees' or 'Undisclosed U.S. Recipients' buckets. "
                 f"Cross-referencing exact award codes against ForeignAssistance.gov, federal Single Audits, IATI, UN OCHA FTS, parent contracts, and State IO assessments recovers {unm_total_lbl} ({unm_pct:.1f}%) without a single FOIA request."
@@ -2159,6 +2161,7 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "headline": "$43.4 Billion Nominal ($51.2 Billion in 2026 USD) Routed Through the World Bank Went Mostly to Two Accounts",
             "figure": "$27.5 Billion",
             "figure_label": "Ukraine PEACE budget support (100% disbursed)",
+            "household_yardstick": "~$207 per U.S. household (Ukraine payroll alone)",
             "deck": (
                 "USAspending summarizes U.S. foreign assistance (USAID 072 + State 019) to the World Bank as '$51.2 Billion across 43 countries.' "
                 "Cracking open the trust funds shows 86% went to just two accounts: Ukraine direct budget support and The Global Fund trustee account."
@@ -2192,6 +2195,7 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "headline": "USAID Disbursed $1.6 Billion Inside Five Post-Coup States and Over $4.5 Billion Across Sanctioned Territories",
             "figure": "$1.6 Billion",
             "figure_label": "Actual USAID (072) outlays in 5 coup states",
+            "household_yardstick": "~$12 per U.S. household in coup states (+ ~$34 in sanctioned zones)",
             "deck": (
                 "Stripping out State Department (019) embassy guards and construction isolates pure USAID (072) spending inside military-junta states, sanctioned territories, and autocracies, "
                 "comparing nominal obligations against actual Treasury File C outlays."
@@ -2227,6 +2231,14 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "headline": "A $1.75 Billion Vaccine 'Savings' Claim Counted $880 Million Already Spent and $870 Million Never Funded",
             "figure": "$1.75 Billion",
             "figure_label": "Claimed savings vs. $0 left unspent",
+            "household_yardstick": "~$13 per U.S. household claimed vs. $0 actually left",
+            "credit_card_bar": {
+                "paid_out_usd": 880_000_000.0,
+                "promised_unspent_usd": 0.0,
+                "unfunded_limit_usd": 1_750_000_000.0,
+                "claimed_savings_usd": 1_750_000_000.0,
+                "caption": "Like claiming you 'saved' $1,750 by closing a card that already spent $880 and never had the rest in checking.",
+            },
             "deck": (
                 "On March 1, 2025, a cancellation notice during the White House foreign-aid freeze claimed $1.75 Billion in savings on USAID's global vaccine grant to Gavi. "
                 "Treasury payment records show every cent ever obligated onto the grant had already been wired out months earlier."
@@ -2291,6 +2303,14 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "headline": f"Two State Department Software and Recruiting Orders Claimed {frc_claimed} in Savings. Only {frc_deob} Was Canceled.",
             "figure": frc_claimed,
             "figure_label": f"Only {frc_funded} was ever funded",
+            "household_yardstick": "~$3.30 per U.S. household claimed vs. under 1¢ canceled",
+            "credit_card_bar": {
+                "paid_out_usd": 27_600_000.0,
+                "promised_unspent_usd": 300_000.0,
+                "unfunded_limit_usd": 471_100_000.0,
+                "claimed_savings_usd": 439_346_900.0,
+                "caption": "Lowering an unused $499M credit limit does not put $439.3M back into the Treasury when only $300K of unspent funding was canceled.",
+            },
             "deck": (
                 "Federal Resources Corporation, a Pennsylvania reseller, held two State Department orders for research software bundles and diplomatic recruiting marketing. "
                 "Even though the government had only funded $27.9 Million across both orders, cancellation notices in Aug-Sep 2025 claimed $439.3 Million in savings by counting unspent paper ceilings."
@@ -2386,6 +2406,14 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "headline": "How a $5 Million USAID Broadband Grant to Vernonburg Group Became a $50 Million 'Savings' Claim",
             "figure": "$45.0 Million",
             "figure_label": "10x extra-zero overstatement",
+            "household_yardstick": "10x decimal error on a $5.0M grant",
+            "credit_card_bar": {
+                "paid_out_usd": 2_093_500.0,
+                "promised_unspent_usd": 2_906_500.0,
+                "unfunded_limit_usd": 45_000_000.0,
+                "claimed_savings_usd": 50_000_000.0,
+                "caption": "Only $2.9M of the $5.0M grant remained unspent; an extra zero turned it into a $50.0M savings claim.",
+            },
             "deck": (
                 "Blind screening on common-sized financial ratios flagged a small broadband contractor, Vernonburg Group LLC, "
                 "whose canceled USAID grant was posted at ten times its actual size during the March 2025 termination rush."

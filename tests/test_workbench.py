@@ -440,6 +440,12 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
         == "USAspending summarizes U.S. foreign assistance (USAID and the U.S. State Department) via cash actually paid out."
     )
     assert "not a single new dollar added after" in translate_federal_text("($0 obligated after)")
+    assert "canceled from the unspent tab" in translate_federal_text("Only $300K was de-obligated.")
+    assert "clawed back" not in translate_federal_text("Only $300K was de-obligated.")
+    assert "original-year dollars" in translate_federal_text("$27.5B nominal paid out")
+    assert "maximum credit limit" in translate_federal_text("award ceiling")
+    assert "unused credit-limit headroom" in translate_federal_text("unfunded ceiling")
+    assert "tax-exempt charity" in translate_federal_text("501(c)(3) charity")
     gao_sample = translate_federal_text(
         "GAO flags USAID verification gaps on PEACE reimbursements; SIGAR warns ~$57.6M in residual Afghan funds may have been reachable by the Taliban."
     )
@@ -450,7 +456,7 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
     # Idempotency check: translating twice must NEVER double-wrap icons
     assert translate_federal_text(gao_sample) == gao_sample
     assert "U.S. anti-coup aid law" in translate_federal_text("Section 7008 bars direct assistance.")
-    assert "IRS insider-deal disclosures" in translate_federal_text("Schedule L related-party disclosures")
+    assert "insider & family business deals list" in translate_federal_text("Schedule L related-party disclosures")
 
     # Translated stories must contain zero raw agency codes or accounting jargon
     st = translate_payload(get_investigative_stories())

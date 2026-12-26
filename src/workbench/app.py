@@ -140,7 +140,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if det == "PEOPLE_CONNECTORS" and not self._require_loopback():
                     return
                 lim = self._parse_int_param(qs, "limit", 100, 1, 500)
-                self._send_json(translate_payload({"detector": det, "leads": get_detector_leads(det, limit=lim)}))
+                official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
+                payload = {"detector": det, "leads": get_detector_leads(det, limit=lim)}
+                self._send_json(payload if official else translate_payload(payload))
                 return
             if path == "/api/org-people":
                 if not self._require_loopback():
@@ -155,7 +157,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 is_loopback = (self.client_address[0] if self.client_address else "") in ("127.0.0.1", "::1")
                 if kind == "person" and not self._require_loopback():
                     return
-                self._send_json(translate_payload(get_investigative_drilldown(kind, tid, include_stage1c=is_loopback)))
+                official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
+                payload = get_investigative_drilldown(kind, tid, include_stage1c=is_loopback)
+                self._send_json(payload if official else translate_payload(payload))
                 return
             if path == "/api/graph":
                 ident = (qs.get("id") or ["521943638"])[0]
@@ -169,7 +173,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(get_dossiers_and_engagements())
                 return
             if path == "/api/stories":
-                self._send_json(translate_payload(get_investigative_stories()))
+                official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
+                payload = get_investigative_stories()
+                self._send_json(payload if official else translate_payload(payload))
                 return
             if path == "/api/dossier-detail":
                 kind = (qs.get("kind") or [""])[0]

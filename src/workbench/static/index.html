@@ -1158,10 +1158,63 @@
     }
     .tl-event {
       display: block;
-      font-size: 14px;
-      line-height: 1.45;
-      color: var(--ink-soft);
+      font-size: 15.5px;
+      line-height: 1.5;
+      color: var(--ink);
     }
+    .story-household-pill {
+      display: inline-block;
+      margin-top: 6px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--navy);
+      background: var(--navy-soft);
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+    /* 3-Part Credit-Card Limit Bar (Cash Paid Out vs. Promised Unspent vs. Unfunded Limit) */
+    .cc-box {
+      margin: 12px 0 14px;
+      padding: 13px 15px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .cc-title {
+      font-size: 13.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--ink);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .cc-claim-badge { color: var(--crimson); }
+    .cc-track {
+      display: flex;
+      height: 16px;
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--border);
+      border: 1px solid var(--control-border);
+      margin-bottom: 8px;
+    }
+    .cc-seg-paid { background: var(--forest); }
+    .cc-seg-unspent { background: var(--amber); }
+    .cc-seg-limit { background: repeating-linear-gradient(45deg, var(--border), var(--border) 6px, var(--paper) 6px, var(--paper) 12px); }
+    .cc-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-soft);
+      margin-bottom: 6px;
+    }
+    .cc-caption { font-size: 14.5px; color: var(--ink); font-weight: 500; }
     .story-question-box {
       margin: 12px 0 14px;
       padding: 13px 16px;
@@ -1224,6 +1277,7 @@
         <a class="nav-link" href="#sec-graph">Connections Map</a>
         <a class="nav-link" href="#sec-queue">Watchlist</a>
         <a class="nav-link" href="#sec-dossiers">More Briefs</a>
+        <button id="terms-btn" type="button" aria-pressed="false" class="sec" style="min-height:40px;padding:7px 14px;font-size:14.5px;" onclick="toggleOfficialTerms()">Official Terms: Off</button>
         <button id="theme-btn" type="button" aria-pressed="false" class="sec" style="min-height:40px;padding:7px 14px;font-size:14.5px;" onclick="toggleTheme()">Dark Mode</button>
         <a id="hf-top-link" class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Raw Data (Hugging Face) <span aria-hidden="true">&#8599;</span><span class="sr-only"> (opens in a new tab)</span></a>
       </nav>
@@ -1485,6 +1539,7 @@ initMermaidTheme(false);
 
 let overviewData = null;
 let storiesBundle = null;
+let useOfficialTerms = false;
 let currentEin = '521943638';
 let cy = null;
 let wheelZoomEnabled = false;
@@ -1587,6 +1642,34 @@ function toggleTheme() {
   applyTheme(!document.body.classList.contains('dark'));
 }
 
+function apiUrl(base) {
+  if (!useOfficialTerms) return base;
+  return base + (base.includes('?') ? '&' : '?') + 'official=1';
+}
+
+async function toggleOfficialTerms() {
+  useOfficialTerms = !useOfficialTerms;
+  const btn = document.getElementById('terms-btn');
+  if (btn) {
+    btn.textContent = useOfficialTerms ? 'Official Terms: On' : 'Official Terms: Off';
+    btn.setAttribute('aria-pressed', String(useOfficialTerms));
+  }
+  try { localStorage.setItem('usaid_workbench_official_terms', useOfficialTerms ? '1' : '0'); } catch (_ignored) {}
+  try {
+    const st = await fetchJson(apiUrl('/api/stories'));
+    storiesBundle = st;
+    renderFeaturedStories(st.featured_stories || []);
+    const sel = document.getElementById('det-select');
+    if (sel) await loadLeads(sel.value);
+    if (drillStack.length > 0 && document.getElementById('drill-backdrop').classList.contains('open')) {
+      const top = drillStack[drillStack.length - 1];
+      openDrilldown(top.kind, top.id, { pushHistory: false });
+    }
+  } catch (err) {
+    showStatus(`Could not reload terms mode: ${err.message}`, { isError: true });
+  }
+}
+
 function initTheme() {
   let saved = null;
   try { saved = localStorage.getItem('usaid_workbench_theme'); } catch (_ignored) {}
@@ -1599,6 +1682,13 @@ function initTheme() {
 
 async function init() {
   initTheme();
+  try {
+    if (localStorage.getItem('usaid_workbench_official_terms') === '1') {
+      useOfficialTerms = true;
+      const tbtn = document.getElementById('terms-btn');
+      if (tbtn) { tbtn.textContent = 'Official Terms: On'; tbtn.setAttribute('aria-pressed', 'true'); }
+    }
+  } catch (_ignored) {}
   document.getElementById('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
   document.getElementById('poi-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doPoiSearch(); });
   document.getElementById('tech-drawer').addEventListener('toggle', (e) => {
@@ -1623,7 +1713,7 @@ async function init() {
   try {
     const [ov, st] = await Promise.all([
       fetchJson('/api/overview'),
-      fetchJson('/api/stories'),
+      fetchJson(apiUrl('/api/stories')),
     ]);
     overviewData = ov;
     storiesBundle = st;
@@ -1727,12 +1817,55 @@ function renderFeaturedStories(stories) {
     const big = document.createElement('span'); big.className = 'big'; big.textContent = s.figure || '';
     const sub = document.createElement('span'); sub.className = 'sub'; sub.textContent = s.figure_label || '';
     stat.append(big, sub);
+    if (s.household_yardstick) {
+      const hy = document.createElement('span');
+      hy.className = 'story-household-pill';
+      hy.textContent = s.household_yardstick;
+      stat.appendChild(hy);
+    }
 
     top.append(hcol, stat);
 
     const deck = document.createElement('p');
     deck.className = 'story-deck';
     deck.textContent = s.deck || '';
+
+    let ccEl = null;
+    if (s.credit_card_bar) {
+      const cc = s.credit_card_bar;
+      const totCap = Math.max(1, (cc.paid_out_usd || 0) + (cc.promised_unspent_usd || 0) + (cc.unfunded_limit_usd || 0));
+      const pPaid = Math.round(100 * (cc.paid_out_usd || 0) / totCap);
+      const pUnsp = Math.round(100 * (cc.promised_unspent_usd || 0) / totCap);
+      const pLim = Math.max(0, 100 - pPaid - pUnsp);
+
+      ccEl = document.createElement('div');
+      ccEl.className = 'cc-box';
+      const cTitle = document.createElement('div');
+      cTitle.className = 'cc-title';
+      const lSpan = document.createElement('span');
+      lSpan.textContent = 'Credit-Card Reality Check: Actual Cash vs. Unused Spending Cap';
+      const rSpan = document.createElement('span');
+      rSpan.className = 'cc-claim-badge';
+      rSpan.textContent = `✂️ Claimed "Savings": ${formatHumanUsd(cc.claimed_savings_usd || 0)}`;
+      cTitle.append(lSpan, rSpan);
+
+      const track = document.createElement('div');
+      track.className = 'cc-track';
+      track.setAttribute('role', 'img');
+      track.setAttribute('aria-label', `Bar split: ${formatHumanUsd(cc.paid_out_usd)} cash paid out, ${formatHumanUsd(cc.promised_unspent_usd)} promised unspent, ${formatHumanUsd(cc.unfunded_limit_usd)} unused spending cap, versus ${formatHumanUsd(cc.claimed_savings_usd)} claimed savings.`);
+      if (pPaid > 0) { const s1 = document.createElement('div'); s1.className = 'cc-seg-paid'; s1.style.width = `${Math.max(2, pPaid)}%`; track.appendChild(s1); }
+      if (pUnsp > 0) { const s2 = document.createElement('div'); s2.className = 'cc-seg-unspent'; s2.style.width = `${Math.max(2, pUnsp)}%`; track.appendChild(s2); }
+      if (pLim > 0) { const s3 = document.createElement('div'); s3.className = 'cc-seg-limit'; s3.style.width = `${Math.max(2, pLim)}%`; track.appendChild(s3); }
+
+      const leg = document.createElement('div');
+      leg.className = 'cc-legend';
+      leg.textContent = `🟩 Cash Paid Out: ${formatHumanUsd(cc.paid_out_usd || 0)}  •  🟨 Promised & Unspent: ${formatHumanUsd(cc.promised_unspent_usd || 0)}  •  ⬜ Unused Credit Limit: ${formatHumanUsd(cc.unfunded_limit_usd || 0)}`;
+
+      const capP = document.createElement('div');
+      capP.className = 'cc-caption';
+      capP.textContent = cc.caption || '';
+      ccEl.append(cTitle, track, leg, capP);
+    }
 
     let tlEl = null;
     if (Array.isArray(s.timeline) && s.timeline.length > 0) {
@@ -1822,6 +1955,7 @@ function renderFeaturedStories(stories) {
 
     foot.append(badge, actions);
     art.append(top, deck);
+    if (ccEl) art.appendChild(ccEl);
     if (tlEl) art.appendChild(tlEl);
     art.appendChild(ul);
     if (qBox) art.appendChild(qBox);
@@ -3030,7 +3164,7 @@ async function loadLeads(det) {
       }
       return;
     }
-    const data = await fetchJson('/api/leads?detector=' + encodeURIComponent(det) + '&limit=50', 'leads');
+    const data = await fetchJson(apiUrl('/api/leads?detector=' + encodeURIComponent(det) + '&limit=50'), 'leads');
     const leads = data.leads || [];
     const amtHdr = document.getElementById('leads-amt-hdr');
     if (amtHdr) {
@@ -3430,7 +3564,7 @@ async function openDrilldown(kind, id, opts = {}) {
   if (closeBtn) closeBtn.focus();
 
   try {
-    const data = await fetchJson(`/api/drilldown?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`, 'drilldown');
+    const data = await fetchJson(apiUrl(`/api/drilldown?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`), 'drilldown');
     body.replaceChildren();
 
     const kicker = document.createElement('div');
