@@ -524,12 +524,19 @@ def get_top_recipients(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) -> 
         elif outlays and float(outlays) >= 1_000_000:
             base_txt += f" {format_human_usd(outlays)} recorded in recent federal outlays."
 
+        drill_det: str | None = None
+        if raw_up in ("MISCELLANEOUS FOREIGN AWARDEES", "DOMESTIC AWARDEES UNDISCLOSED"):
+            drill_det = "UNMASKED_REDACTED"
+        elif raw_up in ("INTERNATIONAL BANK FOR RECONSTRUCTION AND DEVELOPMENT", "WORLD BANK THE", "THE WORLD BANK") or str(uei or "") == "LJ47VMQX7KM4":
+            drill_det = "WORLD_BANK_BUCKETS"
+
         out.append(
             {
                 "detector_id": "TOP_RECIPIENTS",
                 "ein": ein,
                 "uei": uei,
                 "award_identifier": uei,
+                "drilldown_detector": drill_det,
                 "constant_dollars": float(tot26 or 0.0),
                 "status_flag": str(ecls or "TOP_RECIPIENT"),
                 "display_name": display_name,
@@ -1260,7 +1267,7 @@ def get_world_bank_buckets(*, parquet_root: Path = PARQUET_DIR) -> list[dict[str
             {
                 "detector_id": "WORLD_BANK_BUCKETS",
                 "ein": None,
-                "uei": "LJ47VMQX7KM4",
+                "uei": None,
                 "award_identifier": awd_id,
                 "constant_dollars": float(nom_u or 0.0),
                 "nominal_obligated_usd": float(nom_u or 0.0),

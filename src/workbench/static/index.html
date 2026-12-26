@@ -1196,6 +1196,7 @@
           </select>
           <span id="queue-count" class="pill info" aria-live="polite">Loading...</span>
         </div>
+        <div id="queue-story-banner" style="display:none;padding:18px 22px;border-bottom:1px solid var(--border);background:var(--bg);"></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Scrollable spending and watchlist table">
           <table id="leads-tbl">
             <caption class="sr-only">Foreign-aid recipients and flagged public-record mismatches sorted by dollar amount</caption>
@@ -2590,11 +2591,71 @@ function buildActionCell(label, onActivate) {
   return td;
 }
 
+function renderQueueStoryBanner(det) {
+  const banner = document.getElementById('queue-story-banner');
+  if (!banner) return;
+  banner.replaceChildren();
+  const stories = (storiesBundle && storiesBundle.featured_stories) || [];
+  const story = stories.find(s => s.explore_detector === det);
+  if (!story || (det !== 'WORLD_BANK_BUCKETS' && det !== 'REGIME_ZONES' && det !== 'UNMASKED_REDACTED')) {
+    banner.style.display = 'none';
+    return;
+  }
+  banner.style.display = 'block';
+  const topRow = document.createElement('div');
+  topRow.className = 'toolbar';
+  topRow.style.justifyContent = 'space-between';
+  topRow.style.marginBottom = '8px';
+
+  const kicker = document.createElement('span');
+  kicker.className = 'pill info';
+  kicker.textContent = `${story.kicker || 'Investigative Brief'} • ${story.verdict_badge || 'Verified'}`;
+
+  const backBtn = document.createElement('button');
+  backBtn.type = 'button';
+  backBtn.className = 'btn';
+  backBtn.textContent = '← Back to Top Spending Recipients';
+  backBtn.addEventListener('click', () => {
+    const sel = document.getElementById('det-select');
+    if (sel) sel.value = 'TOP_RECIPIENTS';
+    loadLeads('TOP_RECIPIENTS');
+  });
+  topRow.append(kicker, backBtn);
+
+  const h3 = document.createElement('h3');
+  h3.style.margin = '4px 0 8px';
+  h3.style.fontFamily = 'var(--serif)';
+  h3.style.fontSize = '21px';
+  h3.textContent = story.headline || '';
+
+  const pDeck = document.createElement('p');
+  pDeck.style.margin = '0 0 8px';
+  pDeck.style.color = 'var(--ink-soft)';
+  pDeck.textContent = story.deck || '';
+
+  const pFound = document.createElement('p');
+  pFound.style.margin = '0 0 8px';
+  const bFound = document.createElement('strong');
+  bFound.textContent = 'What the records show: ';
+  pFound.append(bFound, document.createTextNode(story.what_we_found || ''));
+
+  const pCtx = document.createElement('p');
+  pCtx.style.margin = '0';
+  pCtx.style.color = 'var(--muted)';
+  pCtx.style.fontSize = '15px';
+  const bCtx = document.createElement('strong');
+  bCtx.textContent = 'Key context & open question: ';
+  pCtx.append(bCtx, document.createTextNode(`${story.why_it_matters || ''} ${story.open_question || ''}`.trim()));
+
+  banner.append(topRow, h3, pDeck, pFound, pCtx);
+}
+
 async function loadLeads(det) {
   const tbody = document.querySelector('#leads-tbl tbody');
   const countEl = document.getElementById('queue-count');
   tbody.replaceChildren();
   countEl.textContent = 'Loading...';
+  renderQueueStoryBanner(det);
   try {
     if (det === 'POI_PATHS') {
       const data = await fetchJson('/api/poi/paths?limit=60', 'leads');
@@ -2664,18 +2725,35 @@ async function loadLeads(det) {
     for (const l of leads) {
       const id = String(l.ein || l.uei || '');
       const ein = String(l.ein || '');
+      const drillDet = l.drilldown_detector ? String(l.drilldown_detector) : '';
       const usd = formatHumanUsd(l.constant_dollars || 0);
       const friendlyTarget = l.display_name || String(l.award_identifier || 'Federal Award');
       const tldrText = l.tldr || humanizeFlag(l.status_flag || '');
       const tagText = l.short_tag || 'Flagged';
-      const onAct = id
-        ? () => {
-            loadGraph(id);
-            if (ein) loadCaptureCurve(ein);
-            scrollToSection(ein ? 'sec-charts' : 'sec-graph');
-          }
-        : null;
+      const isInlineDetail = (det === 'WORLD_BANK_BUCKETS' || det === 'REGIME_ZONES');
       const tr = document.createElement('tr');
+      let detailTr = null;
+
+      let onAct = null;
+      if (drillDet) {
+        onAct = () => {
+          const sel = document.getElementById('det-select');
+          if (sel) sel.value = drillDet;
+          loadLeads(drillDet);
+        };
+      } else if (isInlineDetail) {
+        onAct = () => {
+          if (detailTr) {
+            detailTr.style.display = detailTr.style.display === 'none' ? '' : 'none';
+          }
+        };
+      } else if (id) {
+        onAct = () => {
+          loadGraph(id);
+          if (ein) loadCaptureCurve(ein);
+          scrollToSection(ein ? 'sec-charts' : 'sec-graph');
+        };
+      }
       if (onAct) tr.addEventListener('click', onAct);
 
       const tdMain = document.createElement('td');
@@ -2743,6 +2821,47 @@ async function loadLeads(det) {
 
       tr.append(tdMain, tdTag, tdAmt);
       tbody.appendChild(tr);
+
+      if (isInlineDetail) {
+        detailTr = document.createElement('tr');
+        detailTr.style.display = 'none';
+        detailTr.style.background = 'var(--bg)';
+        const tdDet = document.createElement('td');
+        tdDet.colSpan = 3;
+        tdDet.style.padding = '14px 18px';
+        const ev = l.evidence || {};
+        const bits = [];
+        if (l.award_identifier) bits.push(`Reference ID: ${l.award_identifier}`);
+        if (ev.agencies) bits.push(`Agency Code(s): ${ev.agencies}`);
+        if (typeof ev.award_count === 'number') bits.push(`Awards: ${ev.award_count.toLocaleString()}`);
+        if (typeof l.nominal_obligated_usd === 'number') bits.push(`Nominal Obligated: ${formatHumanUsd(l.nominal_obligated_usd)}`);
+        if (typeof l.actual_outlays_usd === 'number') bits.push(`Actual Outlays (File C): ${formatHumanUsd(l.actual_outlays_usd)}`);
+        if (typeof l.const_2026_usd === 'number' && l.const_2026_usd > 0) bits.push(`2026 CPI-Adjusted: ${formatHumanUsd(l.const_2026_usd)}`);
+        if (typeof ev.redacted_pct === 'number') bits.push(`Redacted Share: ${ev.redacted_pct}%`);
+        const metaP = document.createElement('div');
+        metaP.style.fontWeight = '600';
+        metaP.style.marginBottom = '6px';
+        metaP.textContent = bits.join(' • ');
+        tdDet.appendChild(metaP);
+
+        const bodyP = document.createElement('div');
+        bodyP.style.color = 'var(--ink-soft)';
+        bodyP.style.marginBottom = '8px';
+        bodyP.textContent = tldrText;
+        tdDet.appendChild(bodyP);
+
+        if (l.award_identifier && /^(ASST_NON_|CONT_AWD_)/.test(String(l.award_identifier))) {
+          const a = document.createElement('a');
+          a.href = `https://www.usaspending.gov/award/${encodeURIComponent(String(l.award_identifier))}`;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.className = 'btn';
+          a.textContent = `Verify ${l.award_identifier} on USAspending.gov ↗`;
+          tdDet.appendChild(a);
+        }
+        detailTr.appendChild(tdDet);
+        tbody.appendChild(detailTr);
+      }
     }
   } catch (err) {
     if (err.name === 'AbortError') return;
