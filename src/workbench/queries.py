@@ -507,76 +507,29 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
     """
     rep_dir = artifacts_root / "reports"
     d02_rep_p = rep_dir / "v20_d02_descope_and_outlay_report.json"
-    d02_sum: dict[str, Any] = {}
+    d02_raw: dict[str, Any] = {}
     if d02_rep_p.exists():
         try:
-            d02_sum = json.loads(d02_rep_p.read_text(encoding="utf-8")).get("summary", {})
+            d02_raw = json.loads(d02_rep_p.read_text(encoding="utf-8"))
         except Exception:
-            d02_sum = {}
+            d02_raw = {}
 
-    descope_claimed = format_human_usd(d02_sum.get("descope_claimed_savings_usd", 454_996_694.85))
-    descope_cnt = int(d02_sum.get("descope_contract_count", 19))
-    descope_net_pos = format_human_usd(d02_sum.get("descope_cum_post25_net_ob_usd", 6_310_707.30))
-    outlay_tier1_excess = format_human_usd(d02_sum.get("outlay_non_truncated_tier1_excess_usd", 230_715_014.01))
-    outlay_tier1_cnt = int(d02_sum.get("outlay_non_truncated_tier1_count", 45))
+    frc_rows = [
+        r
+        for r in d02_raw.get("fpds_option_ceiling_descope_rows", [])
+        if str(r.get("recipient_name", "")).upper() == "FEDERAL RESOURCES CORPORATION"
+    ]
+    frc_claimed = format_human_usd(sum(float(r.get("claimed_savings_usd") or 0.0) for r in frc_rows) or 439_346_900.0)
+    frc_funded = format_human_usd(sum(float(r.get("peak_running_obligated_usd") or 0.0) for r in frc_rows) or 27_927_300.0)
+    frc_deob = format_human_usd(abs(sum(float(r.get("cum_post25_neg_ob_usd") or 0.0) for r in frc_rows)) or 300_000.0)
 
     stories: list[dict[str, Any]] = [
-        {
-            "id": "story-ceiling-descopes",
-            "kicker": "Canceled Contracts Check",
-            "headline": f"{descope_claimed} in Reported Contract 'Savings' Came From Cutting Unspent Limits While Spending Rose {descope_net_pos}",
-            "figure": descope_claimed,
-            "figure_label": f"Across {descope_cnt} federal contracts",
-            "deck": (
-                "Multi-year federal contracts often carry a high spending cap that is never fully funded. "
-                "Lowering that cap does not return cash that was never budgeted, yet 19 contract cancellation notices counted those unspent ceilings as savings."
-            ),
-            "what_we_found": (
-                "On the largest State Department IT order, officials reported $328.3 Million in savings after trimming an unspent future ceiling, "
-                "even as actual obligated spending on the same contract increased by $7.0 Million across 14 later modifications."
-            ),
-            "why_it_matters": (
-                "Counting unspent contract ceilings as savings makes reported cuts appear much larger than the actual funds canceled."
-            ),
-            "open_question": (
-                "Only $1.4 Million in obligated funds were formally de-obligated across all 19 contracts. Closeout records would show whether any further funds are recovered."
-            ),
-            "explore_ein": None,
-            "explore_detector": "d02_termination_ledger_mismatch",
-            "hf_url": HF_DATASET_URL,
-            "verdict_badge": "Verified Across Public Filings",
-        },
-        {
-            "id": "story-outlayed-savings",
-            "kicker": "Grant Cancellation Audit",
-            "headline": f"{outlay_tier1_excess} in Claimed Grant 'Savings' Exceeded the Money Left to Spend",
-            "figure": outlay_tier1_excess,
-            "figure_label": f"Across {outlay_tier1_cnt} verified grants & contracts",
-            "deck": (
-                "A cancellation can only save funds that have not already been spent. "
-                "Across 45 foreign-aid awards with complete payment histories, reported savings were higher than the unspent balance on federal books."
-            ),
-            "what_we_found": (
-                "In several large USAID cooperative agreements, including $34.4 Million and $40.7 Million claims, termination notices counted multi-year planning targets "
-                "or dollars already disbursed instead of the smaller unspent obligated balance."
-            ),
-            "why_it_matters": (
-                "Distinguishing unspent balances from money already disbursed is essential to measuring what a cancellation actually saves."
-            ),
-            "open_question": (
-                "Eleven additional grants had incomplete pre-2023 federal payment records and were excluded from this total pending full histories."
-            ),
-            "explore_ein": None,
-            "explore_detector": "d02_termination_ledger_mismatch",
-            "hf_url": HF_DATASET_URL,
-            "verdict_badge": "Verified Across Public Filings",
-        },
         {
             "id": "story-boston-hq",
             "kicker": "Shared-Headquarters Affiliates",
             "headline": "Three Aid Groups Under One Boston Roof Moved $261 Million Across the Charity / For-Profit Line",
             "figure": "$261.4 Million",
-            "figure_label": "Payments from two charities to a co-located for-profit",
+            "figure_label": "Charity payments to a co-located for-profit",
             "deck": (
                 "At 44 Farnsworth Street in Boston, two tax-exempt charities (JSI Research & Training Institute and World Education) share a headquarters with a private for-profit firm "
                 "(John Snow, Inc.) owned by top leadership. Together they collected $6.1 Billion in federal grants and contracts over two decades."
@@ -597,27 +550,27 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "verdict_badge": "Verified Across Public Filings",
         },
         {
-            "id": "story-copied-returns",
-            "kicker": "Copied Tax Filings",
-            "headline": "Two Years of Charity Tax Returns Filed Dollar-for-Dollar Identical, With a $200 Thousand Balance Gap",
-            "figure": "$1.1 Million",
-            "figure_label": "Identical expenses reported two years straight",
+            "id": "story-gavi-vaccines",
+            "kicker": "Global Vaccine Grant",
+            "headline": "A $1.75 Billion Vaccine 'Savings' Claim Counted $880 Million Already Spent and $870 Million Never Funded",
+            "figure": "$1.75 Billion",
+            "figure_label": "Claimed savings vs. $0 left unspent",
             "deck": (
-                "Operating charities rarely spend the exact same dollar amount on programs, staff, and management two years in a row. "
-                "Public IRS filings for one aid-linked nonprofit repeat five major financial lines down to the exact dollar across consecutive years."
+                "A cancellation notice for USAID's global immunization grant to Gavi, the Vaccine Alliance, claimed $1.75 Billion in taxpayer savings. "
+                "Treasury payment records show every dollar ever obligated onto the grant had already been paid out."
             ),
             "what_we_found": (
-                "In both 2023 and 2024 filings, the organization reported exactly $932 Thousand in revenue and $1.1 Million in total expenses, "
-                "with identical payroll and program figures on two separate PDF returns. The latest IRS database also lists expenses $200 Thousand lower than the charity's own balance sheet."
+                "USAID funded the 2021–2025 Gavi 5.0 vaccine grant in three annual payments ($290.0 Million, $290.0 Million, and $300.0 Million) totaling $880.0 Million, "
+                "and disbursed the full $880.0 Million. The $1.75 Billion savings claim counted both that spent cash and $870.0 Million in future multi-year pledges that had never been obligated."
             ),
             "why_it_matters": (
-                "Repeated financial lines prevent donors and regulators from seeing how funds were actually spent in a given year."
+                "You cannot recover funds that were already paid out or never budgeted onto the grant ledger. Separating real unspent cash from multi-year pledges is essential to measuring actual budget savings."
             ),
             "open_question": (
-                "No independent audit is on file for these returns. Reviewing the full signed tax PDFs and audited financial statements is needed to determine the cause."
+                "Any future reductions depend on whether Congress withholds new annual appropriations for Gavi, not on canceling an already-disbursed grant."
             ),
-            "explore_ein": "133543436",
-            "explore_detector": "d05_table_clone_and_entropy",
+            "explore_ein": None,
+            "explore_detector": "d02_termination_ledger_mismatch",
             "hf_url": HF_DATASET_URL,
             "verdict_badge": "Verified Across Public Filings",
         },
@@ -626,14 +579,14 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "kicker": "Private Aid Contractors",
             "headline": "Employee Retirement Stock at Three Major Beltway Aid Contractors Dropped Over $450 Million",
             "figure": "$450+ Million",
-            "figure_label": "Appraised ESOP stock contraction (Chemonics, DAI, Abt)",
+            "figure_label": "Appraised ESOP drop (Chemonics, DAI, Abt)",
             "deck": (
-                "Three of USAID's largest for-profit contractors are employee-owned rather than publicly traded, "
-                "making federal Labor Department retirement filings the main public window into how the 2025 funding freeze hit their workforce."
+                "Three of USAID's largest for-profit contractors (Chemonics, DAI Global, and Abt Global, holding $22.2 Billion in combined federal awards) are employee-owned rather than publicly traded. "
+                "Federal Labor Department retirement filings provide the clearest public record of how the 2025 funding freeze hit their workforce."
             ),
             "what_we_found": (
-                "Appraised employee stock fell 61% to 86% across Chemonics, DAI Global, and Abt Global. At DAI Global, active U.S. plan members dropped 90% in one year (from 573 to 78), "
-                "while only $1.7 Million was paid out in 2025, leaving deferred employee buyout obligations ahead."
+                "Appraised employee stock fell 61% to 86% across the three firms. At DAI Global, active U.S. retirement plan members dropped 90% in one year (from 573 to 78), "
+                "while only $1.7 Million was paid out in 2025, leaving years of deferred employee buyout obligations ahead."
             ),
             "why_it_matters": (
                 "When large employee-owned contractors shrink rapidly, workers holding retirement stock absorb immediate valuation losses while the companies face multi-year cash repurchase obligations."
@@ -647,9 +600,59 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "verdict_badge": "Dept. of Labor Filings",
         },
         {
+            "id": "story-federal-resources-state",
+            "kicker": "State Dept. Contracts",
+            "headline": f"Two State Department Software and Recruiting Orders Claimed {frc_claimed} in Savings. Only {frc_deob} Was Canceled.",
+            "figure": frc_claimed,
+            "figure_label": f"Only {frc_funded} was ever funded",
+            "deck": (
+                "Federal Resources Corporation, a Pennsylvania reseller, held two State Department orders for research software bundles and diplomatic recruiting marketing. "
+                "Even though the government had only funded $27.9 Million across both orders, cancellation notices claimed $439.3 Million in savings by counting unspent multi-year contract ceilings."
+            ),
+            "what_we_found": (
+                "On the $111.1 Million diplomatic recruiting order (Bureau of Human Resources), the State Department's own contract modification explicitly records a de-obligation of just $300 Thousand. "
+                "On the $328.3 Million research software order (Bureaus of Public Affairs and Intelligence & Research), zero obligated dollars were canceled while agencies continued adding funding for software licenses."
+            ),
+            "why_it_matters": (
+                "Multi-year government IT contracts routinely carry paper maximum ceilings ten times larger than actual spending. Trimming an unfunded cap does not return cash that was never budgeted."
+            ),
+            "open_question": (
+                "Final contract closeout records are needed to confirm whether any additional funds on the $24.6 Million software order are eventually de-obligated."
+            ),
+            "explore_ein": None,
+            "explore_detector": "d02_termination_ledger_mismatch",
+            "hf_url": HF_DATASET_URL,
+            "verdict_badge": "Verified Across Public Filings",
+        },
+        {
+            "id": "story-cws-overhead",
+            "kicker": "Refugee Resettlement Growth",
+            "headline": "As Taxpayer Grants Surged 6x at Church World Service, Headquarters Overhead Jumped 9x",
+            "figure": "$251.4 Million",
+            "figure_label": "Peak annual government grants (2023)",
+            "deck": (
+                "Between 2019 and 2023, government grants to Church World Service expanded from $41.5 Million to $251.4 Million a year during U.S. refugee resettlement waves. "
+                "Instead of shrinking as a share of budget with scale, headquarters management costs nearly tripled as a percentage of total spending."
+            ),
+            "what_we_found": (
+                "IRS Form 990 filings show management and general expenses climbed from $3.6 Million (4.8% of spending in 2019) to $33.2 Million (11.9% in 2023), while outside contractor fees reached $17.8 Million. "
+                "Its FY2025 federal Single Audit also logged program-level findings on its domestic HHS refugee grants ($30.2 Million for unaccompanied children and $24.2 Million in matching grants)."
+            ),
+            "why_it_matters": (
+                "Rapid expansion across multiple federal agencies strains nonprofit internal controls. Tracking whether administrative growth reflects legitimate domestic staffing or rising headquarters overhead requires cross-agency review."
+            ),
+            "open_question": (
+                "Because Church World Service receives both State Department and domestic HHS funds, internal grant-by-grant cost allocations are needed to separate headquarters management from local resettlement support."
+            ),
+            "explore_ein": "134080201",
+            "explore_detector": "d01_vanishing_field_dollar",
+            "hf_url": HF_DATASET_URL,
+            "verdict_badge": "Verified via IRS & Single Audit",
+        },
+        {
             "id": "story-bancroft-affiliates",
             "kicker": "Insider Leasing & Staffing",
-            "headline": "A Charity With Zero Direct Employees Paid $31.2 Million to Companies Linked to Its Chairman",
+            "headline": "A Washington Charity With Zero Direct Employees Paid $31.2 Million to Companies Linked to Its Chairman",
             "figure": "$31.2 Million",
             "figure_label": "Related-party payments (2022–2025)",
             "deck": (
@@ -674,12 +677,12 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
         {
             "id": "story-decimal-shift",
             "kicker": "Clerical Overstatement",
-            "headline": "How a $5 Million Broadband Grant Turned Into a $50 Million 'Savings' Claim",
+            "headline": "How a $5 Million USAID Broadband Grant to Vernonburg Group Became a $50 Million 'Savings' Claim",
             "figure": "$45.0 Million",
-            "figure_label": "10x decimal-point overstatement",
+            "figure_label": "10x extra-zero overstatement",
             "deck": (
-                "Blind screening on common-sized financial ratios flagged a small broadband contractor "
-                "whose canceled grant was listed at ten times its actual size."
+                "Blind screening on common-sized financial ratios flagged a small broadband contractor, Vernonburg Group LLC, "
+                "whose canceled USAID grant was listed at ten times its actual size."
             ),
             "what_we_found": (
                 "Federal records show a $5.0 Million USAID broadband grant to Vernonburg Group LLC that was already 42% disbursed. "
