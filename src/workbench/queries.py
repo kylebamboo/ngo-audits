@@ -2098,16 +2098,23 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "At 44 Farnsworth Street in Boston, two tax-exempt charities (JSI Research & Training Institute and World Education) share a headquarters with a private for-profit firm "
                 "(John Snow, Inc.) owned by top leadership. Together they collected $6.1 Billion in federal grants and contracts over two decades."
             ),
+            "timeline": [
+                {"date": "1982", "event": "World Education joins the JSI group; charity and for-profit twins operate out of 44 Farnsworth St."},
+                {"date": "2017–2021", "event": "$39.9M vanishes between the charities' Part VII-B contractor list and Schedule L related-party disclosures."},
+                {"date": "Early 2022", "event": "Margaret Crotty becomes unified CEO of both the for-profit and charities; tax filings report 80 hrs/wk vs. 2 hrs/wk."},
+                {"date": "2023–2024", "event": "For-profit John Snow, Inc. stops filing Form 5500 as its 2005 retirement plan (PN 002) moves onto the 501(c)(3) charity."},
+            ],
             "what_we_found": (
                 "Public tax returns show $39.9 Million in gaps between what the charities reported paying outside contractors and what they listed as related-party transactions, "
                 "conflicting executive weekly-hour reports (80 hours vs. 2 hours), and an active employee retirement plan moved from the for-profit onto the charity."
             ),
             "why_it_matters": (
-                "When a charity and a private company share offices, executives, and benefit plans, clear accounting is required to show federal grant funds are not subsidizing private profit."
+                "Federal cost rules forbid a charity and a co-located for-profit run by the same executives from cross-subsidizing commercial profit out of tax-exempt grant overhead."
             ),
             "open_question": (
-                "Federal cost rules require inter-company charges to be billed at actual cost without hidden markup. Private indirect-cost rate schedules and invoices are needed to verify pricing."
+                "When the same CEO runs the charity upstairs and the for-profit downstairs, who stopped them from billing Uncle Sam a private markup through the charity's 'consultant' line, and why did $39.9 Million disappear between two pages of the same tax return?"
             ),
+            "drill": {"kind": "org", "id": "042679824"},
             "explore_ein": "042679824",
             "explore_detector": "d10_co_located_hybrids_and_vendor_self_dealing",
             "hf_url": HF_DATASET_URL,
@@ -2123,17 +2130,24 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 f"Over $84 Billion in USAspending foreign-aid awards appear under generic 'Miscellaneous Foreign Awardees' or 'Undisclosed U.S. Recipients' buckets. "
                 f"Cross-referencing exact award codes against ForeignAssistance.gov, federal Single Audits, IATI, UN OCHA FTS, parent contracts, and State IO assessments recovers {unm_total_lbl} ({unm_pct:.1f}%) without a single FOIA request."
             ),
+            "timeline": [
+                {"date": "2001–2015", "event": "Tens of billions in State peacekeeping, Afghan reconstruction, and UN grants land in USAspending as 'Miscellaneous Foreign Awardees'."},
+                {"date": "Jul 2016", "event": "Foreign Aid Transparency Act (FATAA) formalizes security redactions in conflict zones like Afghanistan, Syria, and Somalia."},
+                {"date": "2017–2024", "event": "Routine administrative closeout updates overwrite named Beltway contractors and UN agencies with 'Undisclosed' labels."},
+                {"date": "2025–2026", "event": f"Exact code joins across sibling public ledgers unmask {unm_total_lbl}, narrowing $10M+ unknowns to {foia_cnt} FOIA targets."},
+            ],
             "what_we_found": (
                 "Deterministic public joins identify $15.8 Billion in State Dept. UN Peacekeeping & IO assessments (UNMISS, MINUSCA, MINUSMA, MONUSCO, UNIFIL), $5.4 Billion to the World Bank (ARTF), "
                 "$4.1 Billion to the UN World Food Programme, $2.5 Billion to DynCorp International, $1.6 Billion to International Relief & Development, $1.5 Billion to The Asia Foundation, "
                 "$1.3 Billion to Chemonics, $1.2 Billion to Tetra Tech, $1.2 Billion to DAI (including $285.7 Million disclosed by subrecipient Single Audits), and $690 Million to Deloitte."
             ),
             "why_it_matters": (
-                "Most large awards marked 'undisclosed' in USAspending are not classified secrets; many were masked only on administrative closeout updates while remaining named in sibling federal and UN ledgers."
+                "Most large awards marked 'undisclosed' in USAspending are not classified secrets; many stayed named in sibling federal, UN, and CPA audit files the entire time."
             ),
             "open_question": (
-                f"Only {foia_cnt} major awards ($10M+, totaling {foia_usd_lbl}) remain genuinely unattributed across conflict zones (Afghanistan, Ukraine, Syria, Somalia) and are ready for targeted FOIA requests."
+                f"If {unm_total_lbl} of 'redacted' foreign aid was sitting in plain sight inside sibling UN, State Department, and CPA audit files, who is really being protected by stamping 'Undisclosed' on the remaining {foia_usd_lbl} across {foia_cnt} conflict-zone awards?"
             ),
+            "drill": {"kind": "kpi", "id": "unmasked"},
             "explore_ein": None,
             "explore_detector": "UNMASKED_REDACTED",
             "hf_url": HF_DATASET_URL,
@@ -2149,6 +2163,12 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "USAspending summarizes U.S. foreign assistance (USAID 072 + State 019) to the World Bank as '$51.2 Billion across 43 countries.' "
                 "Cracking open the trust funds shows 86% went to just two accounts: Ukraine direct budget support and The Global Fund trustee account."
             ),
+            "timeline": [
+                {"date": "Jul 2002–Aug 2019", "event": "USAID wires $3.8B nominal ($5.4B 2026 USD) into Afghanistan's ARTF behind a redacted label until Kabul collapses in Aug 2021 ($0 obligated after)."},
+                {"date": "Feb 24, 2022", "event": "Russia invades Ukraine; Congress passes emergency Ukraine supplementals (P.L. 117-128) to keep Kyiv's ministries solvent."},
+                {"date": "Jun 2022–Dec 2024", "event": "14 wires of $1.25B-$4.5B each move $27.5B nominal into Ukraine's PEACE payroll fund while a CSV comma-shift blanks out UKR on $25B+."},
+                {"date": "2024–2025", "event": "GAO flags USAID verification gaps on PEACE reimbursements; SIGAR warns ~$57.6M in residual Afghan funds may have been reachable by the Taliban."},
+            ],
             "what_we_found": (
                 "One USAID grant (7200EE22IO00002) wired $27.5 Billion nominal ($27.5 Billion actual outlays; $29.8 Billion in 2026 USD) into Ukraine's PEACE fund to reimburse public salaries and pensions, "
                 "while a raw CSV comma-shift blanked out UKR on $25 Billion+ of those tranches. Another $10.2 Billion nominal ($14.4 Billion 2026 USD) sat in The Global Fund FIF trustee account, "
@@ -2158,8 +2178,9 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "World Bank FIF trustee accounts operate on cost-recovery treasury fees (distinct from 6.5%-13% UN implementing cascades), yet routing tens of billions through single clearinghouse lines removes public line-item visibility on USAspending.gov."
             ),
             "open_question": (
-                "GAO reported that USAID did not regularly verify all available PEACE budget-support data, and SIGAR found ~$57.6 Million in residual funds potentially accessible to the Taliban after Kabul fell."
+                "When $27.5 Billion leaves the U.S. Treasury to pay another country's government payroll and a CSV glitch wipes the country's name off $25 Billion of the public ledger, how is a single taxpayer supposed to tell whether Washington is verifying every dollar or writing blind checks?"
             ),
+            "drill": {"kind": "wb_bucket", "id": "ALL"},
             "explore_ein": None,
             "explore_detector": "WORLD_BANK_BUCKETS",
             "hf_url": HF_DATASET_URL,
@@ -2175,6 +2196,12 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "Stripping out State Department (019) embassy guards and construction isolates pure USAID (072) spending inside military-junta states, sanctioned territories, and autocracies, "
                 "comparing nominal obligations against actual Treasury File C outlays."
             ),
+            "timeline": [
+                {"date": "Feb–Oct 2021", "event": "Military coups seize Myanmar, Mali, and Sudan; the Taliban captures Kabul on Aug 15, 2021 as U.S. forces withdraw."},
+                {"date": "Jan 2022–Oct 2023", "event": "Coups hit Burkina Faso and Niger; Washington waits until Oct 2023 to formally certify Niger's coup as the junta pushes U.S. troops out of Air Base 201."},
+                {"date": "2021–2025", "event": "$1.61B in actual USAID outlays still flows off-budget into the 5 coup states and $4.57B across Syria, Yemen, Afghanistan, and Venezuela (49%-74% masked)."},
+                {"date": "Dec 8, 2024", "event": "The Assad regime collapses in Syria after a decade of $4.49B in Caesar-sanctions-era USAID obligations; post-Assad obligations drop to $0.3M."},
+            ],
             "what_we_found": (
                 "After coups in Sudan, Myanmar, Mali, Burkina Faso, and Niger, USAID obligated $1.76 Billion nominal and actually disbursed $1.61 Billion off-budget through UN agencies and NGOs. "
                 "Across sanctioned or unrecognized territories, USAID disbursed $2.01 Billion in Assad-era Syria (2014-Dec 2024; 74% redacted; $0.3 Million post-Assad), "
@@ -2186,8 +2213,9 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "The real oversight pressure points are delayed executive coup certifications, checkpoint/FX diversion risks inside junta zones, and 49%-74% redaction rates that shield contractors from public scrutiny."
             ),
             "open_question": (
-                "Auditors need sub-grant tracking and local FX conversion disclosures to verify how much off-budget humanitarian cash reaches civilians versus local regime levies or stacked UN/INGO overhead."
+                "When a military junta kicks U.S. troops out of Niger or the Taliban runs Kabul, why are hundreds of millions in taxpayer dollars still landing inside those territories behind 49%-74% redaction walls, and how much gets skimmed at junta checkpoints and exchange desks before a single bag of grain moves?"
             ),
+            "drill": {"kind": "zone", "id": "AFG:2021-2026"},
             "explore_ein": None,
             "explore_detector": "REGIME_ZONES",
             "hf_url": HF_DATASET_URL,
@@ -2200,19 +2228,26 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "figure": "$1.75 Billion",
             "figure_label": "Claimed savings vs. $0 left unspent",
             "deck": (
-                "A cancellation notice for USAID's global immunization grant to Gavi, the Vaccine Alliance, claimed $1.75 Billion in taxpayer savings. "
-                "Treasury payment records show every dollar ever obligated onto the grant had already been paid out."
+                "On March 1, 2025, a cancellation notice during the White House foreign-aid freeze claimed $1.75 Billion in savings on USAID's global vaccine grant to Gavi. "
+                "Treasury payment records show every cent ever obligated onto the grant had already been wired out months earlier."
             ),
+            "timeline": [
+                {"date": "Jun 2019", "event": "Gavi's board approves the 5-year Gavi 5.0 global immunization strategy (2021-2025) backed by multi-year donor pledges."},
+                {"date": "FY2022–Sep 26, 2024", "event": "USAID obligates three year-end tranches ($290M base, $290M Sep 28, 2023, $300M Sep 26, 2024 = $880M total); Treasury pays out 100% ($0 left)."},
+                {"date": "Jan 20, 2025", "event": "New U.S. administration orders a 90-day foreign-aid freeze and begins rapid mass terminations of USAID grants."},
+                {"date": "Mar 1, 2025", "event": "DOGE receipt wall posts GAVI FOUNDATION at $2.63B value / $1.75B 'savings', counting $880M already spent plus $870M never obligated."},
+            ],
             "what_we_found": (
-                "USAID funded the 2021–2025 Gavi 5.0 vaccine grant in three annual payments ($290.0 Million, $290.0 Million, and $300.0 Million) totaling $880.0 Million, "
-                "and disbursed the full $880.0 Million. The $1.75 Billion savings claim counted both that spent cash and $870.0 Million in future multi-year pledges that had never been obligated."
+                "USAID funded the 2021-2025 Gavi 5.0 vaccine grant in three annual payments ($290.0 Million, $290.0 Million, and $300.0 Million) totaling $880.0 Million, "
+                "and disbursed the full $880.0 Million. The March 1, 2025 $1.75 Billion savings claim counted both that spent cash and $870.0 Million in future multi-year pledges that Congress had never obligated."
             ),
             "why_it_matters": (
-                "You cannot recover funds that were already paid out or never budgeted onto the grant ledger. Separating real unspent cash from multi-year pledges is essential to measuring actual budget savings."
+                "You cannot recover funds that were already wired out the door or never budgeted onto the grant ledger in the first place."
             ),
             "open_question": (
-                "Any future reductions depend on whether Congress withholds new annual appropriations for Gavi, not on canceling an already-disbursed grant."
+                "Who signed off on telling taxpayers they saved $1.75 Billion by 'canceling' a vaccine grant whose bank account already sat at $0.00, and how many other headline 'cuts' are just counting money already spent?"
             ),
+            "drill": {"kind": "year", "id": "2025"},
             "explore_ein": None,
             "explore_detector": "d02_termination_ledger_mismatch",
             "hf_url": HF_DATASET_URL,
@@ -2228,16 +2263,23 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "Three of USAID's largest for-profit contractors (Chemonics, DAI Global, and Abt Global, holding $22.2 Billion in combined federal awards) are employee-owned rather than publicly traded. "
                 "Federal Labor Department retirement filings provide the clearest public record of how the 2025 funding freeze hit their workforce."
             ),
+            "timeline": [
+                {"date": "2015–2024", "event": "Employee-owned Beltway primes Chemonics, DAI, and Abt amass $22.2B in USAID/State awards with zero public SEC 10-K filings."},
+                {"date": "2022–2024", "event": "Abt Global's appraised ESOP stock starts falling two years early ($312M down to $114M) during pre-freeze corporate restructuring."},
+                {"date": "Jan–Feb 2025", "event": "The 90-day USAID freeze and stop-work orders halt supply-chain and governance task orders overnight, triggering mass layoffs."},
+                {"date": "PY2025 Form 5500", "event": "Appraised worker stock drops 61%-86% ($450M+ erased); DAI active U.S. plan members plunge 90% (573 to 78) with just $1.7M paid out in 2025."},
+            ],
             "what_we_found": (
                 "Appraised employee stock fell 61% to 86% across the three firms. At DAI Global, active U.S. retirement plan members dropped 90% in one year (from 573 to 78), "
                 "while only $1.7 Million was paid out in 2025, leaving years of deferred employee buyout obligations ahead."
             ),
             "why_it_matters": (
-                "When large employee-owned contractors shrink rapidly, workers holding retirement stock absorb immediate valuation losses while the companies face multi-year cash repurchase obligations."
+                "Under IRC Section 409(o), private ESOPs can defer payouts to laid-off workers for up to five years, leaving former staff exposed to further valuation drops while corporate cash drains."
             ),
             "open_question": (
-                "At Abt Global, stock declines began in 2022–2024 before the 2025 freeze, pointing to earlier corporate restructuring alongside federal award cuts."
+                "While executives drew peak salaries during the boom years, rank-and-file workers at Chemonics, DAI, and Abt just ate a $450 Million+ retirement wipeout: under 5-year ESOP payout delays, will these firms even have the cash left when laid-off employees come due in 2026-2030?"
             ),
+            "drill": {"kind": "org", "id": "DSUSFJFR9A33"},
             "explore_ein": None,
             "explore_detector": "d02_termination_ledger_mismatch",
             "hf_url": HF_DATASET_URL,
@@ -2251,18 +2293,25 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "figure_label": f"Only {frc_funded} was ever funded",
             "deck": (
                 "Federal Resources Corporation, a Pennsylvania reseller, held two State Department orders for research software bundles and diplomatic recruiting marketing. "
-                "Even though the government had only funded $27.9 Million across both orders, cancellation notices claimed $439.3 Million in savings by counting unspent multi-year contract ceilings."
+                "Even though the government had only funded $27.9 Million across both orders, cancellation notices in Aug-Sep 2025 claimed $439.3 Million in savings by counting unspent paper ceilings."
             ),
+            "timeline": [
+                {"date": "Mar–May 2023", "event": "State Dept. opens two IT/recruiting orders with just $100 and $1.1M obligated against huge $378M and $121M paper ceilings."},
+                {"date": "Aug 15, 2025", "event": "Mod P00023 trims $328.3M of unused ceiling on the software order while ADDING +$100,000 in fresh funding the exact same day."},
+                {"date": "Aug 26–Sep 8, 2025", "event": "Recruiting order cancels just -$300K (reversing a May 2025 top-up) while DOGE advertises $439.3M in combined savings."},
+                {"date": "Sep 2025–Aug 2026", "event": "State Dept. signs 10 more funding mods adding +$1.8M to the 'canceled' software order and bumps its ceiling back up +$4.5M in Jan 2026."},
+            ],
             "what_we_found": (
-                "On the $111.1 Million diplomatic recruiting order (Bureau of Human Resources), the State Department's own contract modification explicitly records a de-obligation of just $300 Thousand. "
-                "On the $328.3 Million research software order (Bureaus of Public Affairs and Intelligence & Research), zero obligated dollars were canceled while agencies continued adding funding for software licenses."
+                "On the $111.1 Million diplomatic recruiting order (Bureau of Human Resources), the State Department's own Aug 26, 2025 modification records a de-obligation of just $300 Thousand. "
+                "On the $328.3 Million research software order, zero obligated dollars were canceled while agencies kept adding funding through August 2026."
             ),
             "why_it_matters": (
-                "Multi-year government IT contracts routinely carry paper maximum ceilings ten times larger than actual spending. Trimming an unfunded cap does not return cash that was never budgeted."
+                "Multi-year government IT contracts routinely carry paper maximum ceilings ten times larger than actual spending. Trimming an unfunded cap does not return a dime of budgeted cash."
             ),
             "open_question": (
-                "Final contract closeout records are needed to confirm whether any additional funds on the $24.6 Million software order are eventually de-obligated."
+                "How did a $300,000 paperwork reversal get sold to taxpayers as $439.3 Million in savings while State Department buyers kept pumping fresh cash into the exact same software contract through August 2026?"
             ),
+            "drill": {"kind": "year", "id": "2025"},
             "explore_ein": None,
             "explore_detector": "d02_termination_ledger_mismatch",
             "hf_url": HF_DATASET_URL,
@@ -2275,19 +2324,26 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "figure": "$251.4 Million",
             "figure_label": "Peak annual government grants (2023)",
             "deck": (
-                "Between 2019 and 2023, government grants to Church World Service expanded from $41.5 Million to $251.4 Million a year during U.S. refugee resettlement waves. "
+                "Between 2019 and 2023, government grants to Church World Service expanded from $41.5 Million to $251.4 Million a year during Afghan and Ukrainian U.S. refugee resettlement waves. "
                 "Instead of shrinking as a share of budget with scale, headquarters management costs nearly tripled as a percentage of total spending."
             ),
+            "timeline": [
+                {"date": "2019", "event": "Pre-surge baseline: CWS collects $41.5M in government grants with $3.6M (4.8% of spending) in management overhead."},
+                {"date": "Aug 2021–2022", "event": "The fall of Kabul and Russia's invasion of Ukraine trigger historic U.S. refugee waves funded via State 19.510 and HHS ORR."},
+                {"date": "FY2023–2024", "event": "Government grants jump 6x to $251.4M, yet headquarters overhead explodes 9x to $33.2M (11.9%) alongside $17.8M in outside fees."},
+                {"date": "FY2025 Single Audit", "event": "Independent CPA auditors log program-level findings on CWS's domestic HHS unaccompanied-children ($30.2M) and matching ($24.2M) grants."},
+            ],
             "what_we_found": (
                 "IRS Form 990 filings show management and general expenses climbed from $3.6 Million (4.8% of spending in 2019) to $33.2 Million (11.9% in 2023), while outside contractor fees reached $17.8 Million. "
                 "Its FY2025 federal Single Audit also logged program-level findings on its domestic HHS refugee grants ($30.2 Million for unaccompanied children and $24.2 Million in matching grants)."
             ),
             "why_it_matters": (
-                "Rapid expansion across multiple federal agencies strains nonprofit internal controls. Tracking whether administrative growth reflects legitimate domestic staffing or rising headquarters overhead requires cross-agency review."
+                "Basic economies of scale say overhead should shrink as a share of spending when grants multiply 6x; the opposite happened right as internal controls buckled across two federal agencies."
             ),
             "open_question": (
-                "Because Church World Service receives both State Department and domestic HHS funds, internal grant-by-grant cost allocations are needed to separate headquarters management from local resettlement support."
+                "When taxpayer refugee grants jumped 6x after the fall of Kabul and the Ukraine invasion, why did Church World Service's headquarters costs grow 9x instead of scaling down, and how did its FY2025 federal auditors still catch internal-control failures?"
             ),
+            "drill": {"kind": "org", "id": "134080201"},
             "explore_ein": "134080201",
             "explore_detector": "d01_vanishing_field_dollar",
             "hf_url": HF_DATASET_URL,
@@ -2303,6 +2359,11 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "Bancroft Global Development, a Washington nonprofit funded by State Department awards, reported zero direct staff on its 2024 tax return "
                 "while routing roughly a third of its annual budget to affiliated management and property companies."
             ),
+            "timeline": [
+                {"date": "2021", "event": "Chairman reports selling down ownership in affiliated property/staffing firms, though later IRS returns conflict on a 48% stake."},
+                {"date": "2022–2023", "event": "State-funded charity logs $179.9M and $60.1M in expenses, including $5.9M to a co-located property firm missing from its top-contractor table."},
+                {"date": "2024–2025", "event": "Bancroft reports zero direct employees on Form 990 while routing $31.2M over four years to chairman-linked firms, leaving a $6.3M return mismatch."},
+            ],
             "what_we_found": (
                 "Tax filings show a $6.3 Million gap between two sections of the charity's own returns, including $5.9 Million paid to a co-located property company in 2023 that did not appear on its top-contractor list, "
                 "alongside conflicting statements on whether its chairman still owned 48% of the affiliates after a reported 2021 sale."
@@ -2311,8 +2372,9 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "Federal rules cap related-party rent and staffing charges on government grants at actual cost of ownership whenever leadership exercises shared control, whether ownership sits at 48% or 51%."
             ),
             "open_question": (
-                "Confirming whether federal awards were billed at cost requires private ownership records, leases, and invoices not included in public tax filings."
+                "Why does a Washington charity collecting tens of millions in State Department conflict-zone awards have zero direct employees on payroll, and if its chairman kept control after a supposed 2021 sale, were taxpayers quietly paying private markups to his own companies?"
             ),
+            "drill": {"kind": "org", "id": "541955545"},
             "explore_ein": "541955545",
             "explore_detector": "d10_co_located_hybrids_and_vendor_self_dealing",
             "hf_url": HF_DATASET_URL,
@@ -2326,18 +2388,24 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "figure_label": "10x extra-zero overstatement",
             "deck": (
                 "Blind screening on common-sized financial ratios flagged a small broadband contractor, Vernonburg Group LLC, "
-                "whose canceled USAID grant was listed at ten times its actual size."
+                "whose canceled USAID grant was posted at ten times its actual size during the March 2025 termination rush."
             ),
+            "timeline": [
+                {"date": "Sep 27, 2024", "event": "Three days before the FY2024 year-end spending deadline, USAID obligates a $5.0M broadband grant (7200AA24CA00012) to Vernonburg Group."},
+                {"date": "Oct 2024–Feb 2025", "event": "Vernonburg draws down 42% ($2.09M) of the grant before the Jan 2025 foreign-aid freeze hits."},
+                {"date": "Mar 1, 2025", "event": "DOGE termination wall posts the canceled grant at $55.0M value / $50.0M 'savings', adding an extra zero that inflates the cut by $45.0M."},
+            ],
             "what_we_found": (
-                "Federal records show a $5.0 Million USAID broadband grant to Vernonburg Group LLC that was already 42% disbursed. "
-                "The cancellation notice reported $50.0 Million in savings, an apparent extra-zero entry error."
+                "Federal records show a $5.0 Million USAID broadband grant to Vernonburg Group LLC signed Sep 27, 2024 that was already 42% disbursed. "
+                "The March 1, 2025 cancellation notice reported $50.0 Million in savings, an apparent extra-zero entry error."
             ),
             "why_it_matters": (
-                "Small, low-profile awards rarely draw manual press review, yet a single misplaced zero can add tens of millions in overstated savings."
+                "Small, low-profile awards rarely draw manual press review, yet a single misplaced zero can add tens of millions in phantom savings."
             ),
             "open_question": (
-                "Treasury and award ledgers confirm the 10x mismatch against the $5.0 Million cooperative agreement ceiling."
+                "If a single misplaced zero can turn a half-spent $5 Million broadband grant into a '$50 Million' victory lap on an official federal savings tracker, was anyone checking the math against Treasury ledgers before hitting publish?"
             ),
+            "drill": {"kind": "year", "id": "2024"},
             "explore_ein": None,
             "explore_detector": "d02_termination_ledger_mismatch",
             "hf_url": HF_DATASET_URL,

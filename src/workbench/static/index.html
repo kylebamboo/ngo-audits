@@ -1131,6 +1131,56 @@
     .drill-note-box h4 { margin: 0 0 5px; font-size: 15.5px; color: var(--navy); }
     .drill-note-box p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--ink); }
 
+    /* Visual Investigative Story Timeline & Unanswered Question Callout */
+    .story-timeline {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 10px;
+      margin: 14px 0 16px;
+      padding: 14px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .tl-beat {
+      position: relative;
+      padding-left: 12px;
+      border-left: 3px solid var(--navy);
+    }
+    .tl-date {
+      display: block;
+      font-size: 13px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--navy);
+      margin-bottom: 3px;
+    }
+    .tl-event {
+      display: block;
+      font-size: 14px;
+      line-height: 1.45;
+      color: var(--ink-soft);
+    }
+    .story-question-box {
+      margin: 12px 0 14px;
+      padding: 13px 16px;
+      border-left: 4px solid var(--crimson);
+      background: var(--crimson-soft);
+      border-radius: 0 10px 10px 0;
+      color: var(--ink);
+      font-size: 15.5px;
+      line-height: 1.52;
+    }
+    .story-question-box strong {
+      color: var(--crimson);
+      display: block;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 4px;
+    }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -1671,12 +1721,31 @@ function renderFeaturedStories(stories) {
     deck.className = 'story-deck';
     deck.textContent = s.deck || '';
 
+    let tlEl = null;
+    if (Array.isArray(s.timeline) && s.timeline.length > 0) {
+      tlEl = document.createElement('ol');
+      tlEl.className = 'story-timeline';
+      tlEl.style.listStyle = 'none';
+      tlEl.setAttribute('aria-label', `Timeline for ${s.headline || 'investigation'}`);
+      for (const beat of s.timeline) {
+        const li = document.createElement('li');
+        li.className = 'tl-beat';
+        const dt = document.createElement('span');
+        dt.className = 'tl-date';
+        dt.textContent = beat.date || '';
+        const ev = document.createElement('span');
+        ev.className = 'tl-event';
+        ev.textContent = beat.event || '';
+        li.append(dt, ev);
+        tlEl.appendChild(li);
+      }
+    }
+
     const ul = document.createElement('ul');
     ul.className = 'story-points';
     const pts = [
       ['The filings: ', s.what_we_found],
       ['Context: ', s.why_it_matters],
-      ['Open questions: ', s.open_question],
     ];
     for (const [lead, body] of pts) {
       if (!body) continue;
@@ -1684,6 +1753,15 @@ function renderFeaturedStories(stories) {
       const b = document.createElement('strong'); b.textContent = lead;
       li.append(b, document.createTextNode(body));
       ul.appendChild(li);
+    }
+
+    let qBox = null;
+    if (s.open_question) {
+      qBox = document.createElement('div');
+      qBox.className = 'story-question-box';
+      const qb = document.createElement('strong');
+      qb.textContent = 'The Unanswered Question';
+      qBox.append(qb, document.createTextNode(s.open_question));
     }
 
     const foot = document.createElement('div');
@@ -1694,6 +1772,16 @@ function renderFeaturedStories(stories) {
 
     const actions = document.createElement('div');
     actions.className = 'toolbar';
+    if (s.drill && s.drill.kind && s.drill.id) {
+      const btnDrill = document.createElement('button');
+      btnDrill.type = 'button';
+      btnDrill.className = 'primary';
+      btnDrill.style.minHeight = '44px';
+      btnDrill.style.fontSize = '15px';
+      btnDrill.textContent = 'Open Full Record Drilldown →';
+      btnDrill.addEventListener('click', () => openDrilldown(s.drill.kind, s.drill.id));
+      actions.appendChild(btnDrill);
+    }
     if (s.explore_ein) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1720,7 +1808,11 @@ function renderFeaturedStories(stories) {
     }
 
     foot.append(badge, actions);
-    art.append(top, deck, ul, foot);
+    art.append(top, deck);
+    if (tlEl) art.appendChild(tlEl);
+    art.appendChild(ul);
+    if (qBox) art.appendChild(qBox);
+    art.appendChild(foot);
     host.appendChild(art);
   }
 }

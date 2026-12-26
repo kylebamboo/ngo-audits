@@ -381,6 +381,8 @@ def test_world_bank_buckets_and_regime_zones_live() -> None:
         blob = " ".join(str(s.get(k, "")) for k in ("headline", "deck", "what_we_found", "why_it_matters", "open_question")).lower()
         assert "in plain english" not in blob
         assert " — " not in blob
+        assert isinstance(s.get("timeline"), list) and len(s["timeline"]) >= 3, f"Missing timeline on {s['id']}"
+        assert "?" in str(s.get("open_question", "")), f"Open question should pose a sharp question on {s['id']}"
 
 
 def test_investigative_drilldown_lenses_and_journalism_style() -> None:
