@@ -189,15 +189,20 @@ def get_ngo_capture_curve(ein: str, *, parquet_root: Path = PARQUET_DIR) -> dict
             f"""
             SELECT
                 tax_year,
-                MAX(total_revenue) AS total_revenue,
-                MAX(govt_grants_part_viii_1e) AS govt_grants_1e,
-                MAX(total_expenses_part_ix) AS total_expenses,
-                MAX(mgmt_general_expenses) AS mgmt_general,
-                MAX(other_fees_part_ix_11g) AS fees_11g,
-                MAX(GREATEST(COALESCE(sched_f_part1_exp, 0.0), COALESCE(sched_f_part2_grants, 0.0))) AS sched_f_outlays
+                total_revenue,
+                govt_grants_part_viii_1e AS govt_grants_1e,
+                total_expenses_part_ix AS total_expenses,
+                mgmt_general_expenses AS mgmt_general,
+                other_fees_part_ix_11g AS fees_11g,
+                GREATEST(COALESCE(sched_f_part1_exp, 0.0), COALESCE(sched_f_part2_grants, 0.0)) AS sched_f_outlays
             FROM read_parquet('{core_glob}', union_by_name=true)
             WHERE ein = ? AND tax_year IS NOT NULL
-            GROUP BY tax_year
+            QUALIFY ROW_NUMBER() OVER (
+                PARTITION BY ein, tax_year
+                ORDER BY COALESCE(total_expenses_part_ix, 0.0) DESC,
+                         COALESCE(CAST(tax_period_end AS VARCHAR), '') DESC,
+                         COALESCE(object_id, '') DESC
+            ) = 1
             ORDER BY tax_year ASC
             """,
             [clean],
@@ -301,7 +306,7 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
             for ag, cnt, tot in awds:
                 aid = f"AG:{ag}"
                 add_node(aid, ag_names.get(str(ag), f"Agency {ag}"), "agency")
-                add_edge(aid, center_id, f"${(tot or 0)/1e6:.1f}M ({cnt} awards)", "federal_prime", float(tot or 0))
+                add_edge(aid, center_id, f"{format_human_usd(tot or 0)} ({cnt} awards)", "federal_prime", float(tot or 0))
 
         # Schedule R sister orgs, Schedule I domestic subgrants, and top Part VII officers
         if ein:
@@ -348,7 +353,7 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
                 for rein, rname, tot in irows:
                     sid = f"SI:{rein or str(rname)[:18]}"
                     add_node(sid, str(rname or rein)[:34], "subgrantee", {"ein": rein})
-                    add_edge(center_id, sid, f"${float(tot)/1e6:.2f}M", "schedule_i_grant", float(tot))
+                    add_edge(center_id, sid, format_human_usd(float(tot or 0)), "schedule_i_grant", float(tot))
 
             p7_files = list((parquet_root / "irs990").glob("year=*/irs990_schedules_part7.parquet"))
             if p7_files:
@@ -367,7 +372,7 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
                 for pname, title, comp in prows:
                     pid = f"OFF:{pname}"
                     add_node(pid, str(pname)[:30], "officer", {"title": title, "comp": comp})
-                    add_edge(pid, center_id, f"${float(comp or 0)/1e3:.0f}k", "officer_role")
+                    add_edge(pid, center_id, format_human_usd(float(comp or 0)), "officer_role")
 
     return {"elements": list(nodes.values()) + edges, "ein": ein, "ueis": sorted(ueis), "label": center_label}
 
@@ -693,11 +698,11 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
         },
     ]
 
-    # Also build clean plain-English digests for the top verified dossier files so researchers can browse them cleanly
+    # Also build lean plain-English digests (NO raw_markdown on initial load; fetched lazily via /api/dossier-detail)
     digests: list[dict[str, Any]] = []
     d_dir = artifacts_root / "dossiers"
     if d_dir.exists():
-        for md in sorted(d_dir.glob("*.md"))[:20]:
+        for md in sorted(d_dir.glob("*.md"))[:25]:
             pid = md.stem
             j_path = d_dir / f"{pid}.json"
             meta = json.loads(j_path.read_text(encoding="utf-8")) if j_path.exists() else {}
@@ -705,11 +710,33 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             brief = summarize_dossier_plain_english(raw_md, fallback_title=f"Audit Brief ({pid[:8]})")
             digests.append(
                 {
+                    "kind": "dossier",
+                    "item_id": pid,
                     "packet_id": pid,
                     "category": meta.get("category", "VERIFIED"),
                     "title": brief["title"],
                     "plain_summary": brief["summary"],
-                    "raw_markdown": raw_md,
+                }
+            )
+
+    e_dir = artifacts_root / "engagements"
+    if e_dir.exists():
+        for sub in sorted(e_dir.iterdir()):
+            if not sub.is_dir():
+                continue
+            memo = sub / "gagas_5cs_memorandum.md"
+            if not memo.exists():
+                continue
+            raw_md = memo.read_text(encoding="utf-8")
+            brief = summarize_dossier_plain_english(raw_md, fallback_title=f"Deep-Dive Audit: EIN {sub.name}")
+            digests.append(
+                {
+                    "kind": "eng",
+                    "item_id": sub.name,
+                    "packet_id": sub.name,
+                    "category": "BIG4_DEEP_DIVE",
+                    "title": brief["title"],
+                    "plain_summary": brief["summary"],
                 }
             )
 
@@ -717,6 +744,53 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
         "hf_dataset_url": HF_DATASET_URL,
         "featured_stories": stories,
         "dossier_digests": digests,
+    }
+
+
+def get_dossier_detail(kind: str, item_id: str, *, artifacts_root: Path = ARTIFACTS_DIR) -> dict[str, Any] | None:
+    """Lazily return full technical markdown & Mermaid lineage for one dossier or engagement (path-traversal safe)."""
+    if kind not in ("dossier", "eng"):
+        raise ValueError(f"Invalid dossier kind: {kind!r}")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", item_id):
+        raise ValueError(f"Invalid dossier identifier: {item_id!r}")
+
+    if kind == "dossier":
+        d_dir = (artifacts_root / "dossiers").resolve()
+        md_path = (d_dir / f"{item_id}.md").resolve()
+        if md_path.parent != d_dir or not md_path.exists():
+            return None
+        j_path = d_dir / f"{item_id}.json"
+        meta = json.loads(j_path.read_text(encoding="utf-8")) if j_path.exists() else {}
+        mermaid = (
+            f"flowchart LR\n"
+            f'  PKT["Packet {item_id[:8]}"] --> CODEX["#ngo-usaid-codex\\ngpt-6.2-sol high"]\n'
+            f'  PKT --> NEON["#ngo-usaid-neon\\ngemini-4-neon-high"]\n'
+            f'  PKT --> DS["#ngo-usaid-deepseek\\ndeepseek-flash"]\n'
+            f'  CODEX --> DOS["#ngo-usaid-dossiers\\n{meta.get("category", "VERIFIED")}"]\n'
+            f"  NEON --> DOS\n"
+            f"  DS --> DOS\n"
+        )
+        return {
+            "kind": "dossier",
+            "item_id": item_id,
+            "category": meta.get("category", "VERIFIED"),
+            "markdown": md_path.read_text(encoding="utf-8"),
+            "mermaid": mermaid,
+        }
+
+    e_dir = (artifacts_root / "engagements").resolve()
+    sub = (e_dir / item_id).resolve()
+    if sub.parent != e_dir or not sub.is_dir():
+        return None
+    memo = sub / "gagas_5cs_memorandum.md"
+    if not memo.exists():
+        return None
+    return {
+        "kind": "eng",
+        "item_id": item_id,
+        "category": "BIG4_DEEP_DIVE",
+        "markdown": memo.read_text(encoding="utf-8"),
+        "mermaid": "",
     }
 
 

@@ -23,10 +23,20 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert "cytoscape" in r_html.text.lower()
             assert "plotly" in r_html.text.lower()
             assert "mermaid" in r_html.text.lower()
+            assert r_html.headers.get("x-content-type-options") == "nosniff"
+            assert r_html.headers.get("x-frame-options") == "DENY"
+            assert r_html.headers.get("referrer-policy") == "no-referrer"
+            assert "object-src 'none'" in (r_html.headers.get("content-security-policy") or "")
+
+            r_head_root = client.head(f"{base}/")
+            assert r_head_root.status_code == 200
+            r_head_health = client.head(f"{base}/api/health")
+            assert r_head_health.status_code == 200
 
             r_health = client.get(f"{base}/api/health")
             assert r_health.status_code == 200
             assert r_health.json()["status"] == "ok"
+            assert r_health.headers.get("x-content-type-options") == "nosniff"
 
             r_ov = client.get(f"{base}/api/overview")
             assert r_ov.status_code == 200
@@ -65,6 +75,22 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
                 blob = f"{story['headline']} {story['deck']} {story['what_we_found']}"
                 assert "sha256:" not in blob.lower()
                 assert "xml_xpath" not in blob.lower()
+            # Lean stories payload: raw_markdown is fetched lazily via /api/dossier-detail
+            for dg in st.get("dossier_digests", []):
+                assert "raw_markdown" not in dg
+
+            # Lazy /api/dossier-detail endpoint + path-traversal defense
+            if st.get("dossier_digests"):
+                first_dg = st["dossier_digests"][0]
+                r_det = client.get(
+                    f"{base}/api/dossier-detail",
+                    params={"kind": first_dg["kind"], "id": first_dg["item_id"]},
+                )
+                assert r_det.status_code == 200
+                assert "markdown" in r_det.json()
+            assert client.get(f"{base}/api/dossier-detail", params={"kind": "dossier", "id": "../etc/passwd"}).status_code == 400
+            assert client.get(f"{base}/api/dossier-detail", params={"kind": "bad", "id": "abc"}).status_code == 400
+            assert client.get(f"{base}/api/dossier-detail", params={"kind": "dossier", "id": "does_not_exist_999"}).status_code == 404
 
             # Input validation & XSS hardening regressions (C3/M1)
             r_bad_lim = client.get(f"{base}/api/leads", params={"limit": "notanint"})
@@ -74,7 +100,7 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert "innerHTML = `POI:" not in r_html.text
             assert 'onclick="loadPoiGraph(' not in r_html.text
 
-            # Responsive single-column UX, plain-English rounding, & natural vertical scroll regressions
+            # Responsive single-column UX, plain-English rounding, & hardening regressions
             assert 'name="viewport"' in r_html.text
             assert not re.search(r"(?<![a-z-])height\s*:\s*100vh", r_html.text)
             assert "grid-template-columns:1fr1fr" not in r_html.text.replace(" ", "")
@@ -82,6 +108,9 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert "userZoomingEnabled: wheelZoomEnabled" in r_html.text
             assert "huggingface.co/datasets/kylebamboo/usaid-full-history" in r_html.text
             assert "formatHumanUsd" in r_html.text
+            assert "securityLevel: 'strict'" in r_html.text
+            assert "async function fetchJson" in r_html.text
+            assert 'aria-live="polite"' in r_html.text
     finally:
         srv.shutdown()
         srv.server_close()

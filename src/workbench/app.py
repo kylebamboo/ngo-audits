@@ -13,6 +13,7 @@ from typing import Any
 from harvester.worker import get_harvester_status
 from workbench.queries import (
     get_detector_leads,
+    get_dossier_detail,
     get_dossiers_and_engagements,
     get_entity_graph,
     get_investigative_stories,
@@ -28,26 +29,65 @@ from workbench.queries import (
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
+_HTML_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.plot.ly https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "font-src 'self' data:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with SO_REUSEADDR enabled for clean restarts."""
+
+    allow_reuse_address = True
+
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
-    """Serve the 4-pane single-page app and read-only DuckDB forensic API."""
+    """Serve the single-column investigative workbench app and read-only DuckDB forensic API."""
 
-    def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+    def _send_security_headers(self, *, is_html: bool = False) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        if is_html:
+            self.send_header("Content-Security-Policy", _HTML_CSP)
+
+    def _send_json(self, payload: Any, status: int = HTTPStatus.OK, *, head_only: bool = False) -> None:
         raw = (json.dumps(payload, default=str) + "\n").encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
+        self._send_security_headers(is_html=False)
         self.end_headers()
-        self.wfile.write(raw)
+        if not head_only:
+            self.wfile.write(raw)
 
-    def _send_html(self, html: str) -> None:
+    def _send_html(self, html: str, *, head_only: bool = False) -> None:
         raw = html.encode("utf-8")
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        self._send_security_headers(is_html=True)
         self.end_headers()
-        self.wfile.write(raw)
+        if not head_only:
+            self.wfile.write(raw)
+
+    def do_HEAD(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ("/", "/index.html"):
+            self._send_html((STATIC_DIR / "index.html").read_text(encoding="utf-8"), head_only=True)
+            return
+        if parsed.path == "/api/health":
+            self._send_json({"status": "ok", "service": "usaid-audit-workbench"}, head_only=True)
+            return
+        self._send_json({"error": "not_found", "path": parsed.path}, status=HTTPStatus.NOT_FOUND, head_only=True)
 
     def log_message(self, format: str, *args: Any) -> None:
         return  # Keep terminal output quiet during interactive use and tests.
@@ -108,6 +148,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if path == "/api/stories":
                 self._send_json(get_investigative_stories())
                 return
+            if path == "/api/dossier-detail":
+                kind = (qs.get("kind") or [""])[0]
+                item_id = (qs.get("id") or [""])[0]
+                detail = get_dossier_detail(kind, item_id)
+                if detail is None:
+                    self._send_json({"error": "not_found", "kind": kind, "id": item_id}, status=HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json(detail)
+                return
             if path == "/api/harvester/status":
                 if not self._require_loopback():
                     return
@@ -156,7 +205,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
 
 def create_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), WorkbenchHandler)
+    return ReusableThreadingHTTPServer((host, port), WorkbenchHandler)
 
 
 def main(argv: list[str] | None = None) -> int:

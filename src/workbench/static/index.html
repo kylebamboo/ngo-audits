@@ -729,6 +729,32 @@
       font-weight: 600;
     }
 
+    .status-toast.error {
+      background: var(--crimson-soft);
+      border-color: var(--crimson);
+      color: var(--crimson);
+    }
+
+    .empty-state {
+      padding: 40px 24px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 16.5px;
+      line-height: 1.6;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
     @media (max-width: 720px) {
       html { font-size: 16px; }
       .masthead-inner { padding: 10px 14px; }
@@ -751,14 +777,14 @@
         <a class="nav-link" href="#sec-graph">Connections Map</a>
         <a class="nav-link" href="#sec-queue">Watchlist</a>
         <a class="nav-link" href="#sec-dossiers">More Briefs</a>
-        <button id="theme-btn" class="sec" style="min-height:36px;padding:6px 12px;font-size:14px;" onclick="toggleTheme()">Dark Mode</button>
+        <button id="theme-btn" type="button" aria-pressed="false" class="sec" style="min-height:36px;padding:6px 12px;font-size:14px;" onclick="toggleTheme()">Dark Mode</button>
         <a id="hf-top-link" class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Raw Data (Hugging Face) &#8599;</a>
       </nav>
     </div>
   </header>
 
   <main class="page">
-    <div id="status-toast" class="status-toast"></div>
+    <div id="status-toast" class="status-toast" role="status" aria-live="polite"></div>
 
     <!-- Editorial Hero -->
     <section class="hero">
@@ -770,16 +796,17 @@
         only verifiable differences between official public filings.
       </p>
       <div class="search-row">
+        <label class="sr-only" for="q">Search charity, contractor, or EIN</label>
         <input id="q" placeholder="Look up any charity, contractor, or EIN (e.g. JSI, Bancroft, CARE, 521943638)" />
-        <button class="primary" onclick="doSearch()">Look Up Organization</button>
+        <button type="button" class="primary" onclick="doSearch()">Look Up Organization</button>
       </div>
       <div class="quick-picks">
         <span>Try an example:</span>
-        <button class="chip" onclick="quickInspect('042679824')">JSI (Boston HQ)</button>
-        <button class="chip" onclick="quickInspect('541955545')">Bancroft Global</button>
-        <button class="chip" onclick="quickInspect('521943638')">CEPPS</button>
-        <button class="chip" onclick="quickInspect('134080201')">Church World Service</button>
-        <button class="chip" onclick="quickPoi('Tim Kaine')">Tim Kaine (Family Map)</button>
+        <button type="button" class="chip" onclick="quickInspect('042679824')">JSI (Boston HQ)</button>
+        <button type="button" class="chip" onclick="quickInspect('541955545')">Bancroft Global</button>
+        <button type="button" class="chip" onclick="quickInspect('521943638')">CEPPS</button>
+        <button type="button" class="chip" onclick="quickInspect('134080201')">Church World Service</button>
+        <button type="button" class="chip" onclick="quickPoi('Tim Kaine')">Tim Kaine (Family Map)</button>
       </div>
     </section>
 
@@ -809,8 +836,8 @@
         <div class="panel-bar">
           <span id="chart-heading" class="panel-title">Total Foreign-Aid Spending vs. Audits &amp; Cuts (2001–2026)</span>
           <div class="toolbar">
-            <button id="btn-macro" class="sec active" onclick="renderMacroChart()">Overall Aid Trend</button>
-            <button id="btn-curve" class="sec" onclick="loadCaptureCurve(currentEin)">Selected Charity Overhead</button>
+            <button id="btn-macro" type="button" aria-pressed="true" class="sec active" onclick="renderMacroChart()">Overall Aid Trend</button>
+            <button id="btn-curve" type="button" aria-pressed="false" class="sec" onclick="loadCaptureCurve(currentEin)">Selected Charity Overhead</button>
           </div>
         </div>
         <div id="chart"></div>
@@ -827,17 +854,18 @@
         <div class="panel-bar">
           <span id="graph-title" class="panel-title">CEPPS (EIN 521943638)</span>
           <div class="toolbar">
+            <label class="sr-only" for="poi-q">Search public official</label>
             <input id="poi-q" placeholder="Search public official (e.g. Tim Kaine)" />
-            <button class="sec" onclick="doPoiSearch()">Official Map</button>
-            <button class="sec" onclick="doPoiFamilySearch()" title="5-level family tree with political, charity, and corporate ties">5-Level Family</button>
+            <button type="button" class="sec" onclick="doPoiSearch()">Official Map</button>
+            <button type="button" class="sec" onclick="doPoiFamilySearch()" title="5-level family tree with political, charity, and corporate ties">5-Level Family</button>
             <label class="checkbox-pill" title="Include SEC corporate ties during family search">
               <input id="sec-enrich" type="checkbox" />
               <span>Include SEC</span>
             </label>
-            <button class="sec" onclick="zoomGraph(1.25)">Zoom +</button>
-            <button class="sec" onclick="zoomGraph(0.8)">Zoom &minus;</button>
-            <button class="sec" onclick="fitGraph()">Reset View</button>
-            <button id="wheel-btn" class="sec" onclick="toggleWheelZoom()">Scroll Zoom: Off</button>
+            <button type="button" class="sec" onclick="zoomGraph(1.25)">Zoom +</button>
+            <button type="button" class="sec" onclick="zoomGraph(0.8)">Zoom &minus;</button>
+            <button type="button" class="sec" onclick="fitGraph()">Reset View</button>
+            <button id="wheel-btn" type="button" aria-pressed="false" class="sec" onclick="toggleWheelZoom()">Scroll Zoom: Off</button>
           </div>
         </div>
         <div id="cy"></div>
@@ -904,11 +932,11 @@
         <div class="digest-body">
           <h3 id="digest-title" class="digest-headline">Loading brief...</h3>
           <p id="digest-summary" class="digest-summary">Preparing plain-English summary...</p>
-          <details class="tech-drawer">
+          <details id="tech-drawer" class="tech-drawer">
             <summary>For researchers: open full technical audit record &amp; verification diagram</summary>
             <div class="tech-content">
               <div id="mermaid-box"></div>
-              <pre id="doc-body">Loading technical memo...</pre>
+              <pre id="doc-body">Expand this panel to load the full technical record on demand.</pre>
             </div>
           </details>
         </div>
@@ -926,13 +954,37 @@
   </main>
 
 <script>
-mermaid.initialize({ startOnLoad: false, theme: 'neutral' });
+if (typeof mermaid !== 'undefined') {
+  mermaid.initialize({ startOnLoad: false, theme: 'neutral', securityLevel: 'strict' });
+}
+
 let overviewData = null;
-let docsBundle = null;
 let storiesBundle = null;
 let currentEin = '521943638';
 let cy = null;
 let wheelZoomEnabled = false;
+const activeControllers = {};
+const detailCache = new Map();
+
+async function fetchJson(url, slotKey) {
+  let signal;
+  if (slotKey) {
+    if (activeControllers[slotKey]) activeControllers[slotKey].abort();
+    const ctrl = new AbortController();
+    activeControllers[slotKey] = ctrl;
+    signal = ctrl.signal;
+  }
+  const resp = await fetch(url, { signal });
+  if (!resp.ok) {
+    let detail = `HTTP ${resp.status}`;
+    try {
+      const errBody = await resp.json();
+      if (errBody && errBody.detail) detail = errBody.detail;
+    } catch (_ignored) {}
+    throw new Error(detail);
+  }
+  return resp.json();
+}
 
 function formatHumanUsd(val) {
   const n = Number(val || 0);
@@ -962,20 +1014,27 @@ function humanizeFlag(raw) {
   if (s.includes('EXCESSIVE_HOURS')) labels.push('Unusual Weekly Executive Hours');
   if (s.includes('REINCARNATION') || s.includes('STATE_ABSORPTION')) labels.push('Reappeared Under Another Agency');
   if (s.includes('VANISHING') || s.includes('OVERHEAD') || s.includes('CAPTURE')) labels.push('Overhead Grew as Aid Shrank');
+  if (s.includes('BIG4_DEEP_DIVE')) labels.push('Deep-Dive Audit');
   if (labels.length > 0) return labels.slice(0, 2).join(' • ');
   return String(raw || 'Public-Record Mismatch').replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
 }
 
-function showStatus(msg) {
+function showStatus(msg, { isError = false } = {}) {
   const el = document.getElementById('status-toast');
+  el.classList.toggle('error', Boolean(isError));
   if (!msg) { el.style.display = 'none'; el.textContent = ''; return; }
   el.textContent = msg;
   el.style.display = 'block';
 }
 
-function toggleTheme() {
-  const isDark = document.body.classList.toggle('dark');
-  document.getElementById('theme-btn').textContent = isDark ? 'Light Mode' : 'Dark Mode';
+function applyTheme(isDark, { persist = true } = {}) {
+  document.body.classList.toggle('dark', isDark);
+  const btn = document.getElementById('theme-btn');
+  btn.textContent = isDark ? 'Light Mode' : 'Dark Mode';
+  btn.setAttribute('aria-pressed', String(isDark));
+  if (persist) {
+    try { localStorage.setItem('usaid_workbench_theme', isDark ? 'dark' : 'light'); } catch (_ignored) {}
+  }
   if (overviewData) {
     if (document.getElementById('btn-macro').classList.contains('active')) {
       renderMacroChart();
@@ -994,21 +1053,55 @@ function toggleTheme() {
   }
 }
 
+function toggleTheme() {
+  applyTheme(!document.body.classList.contains('dark'));
+}
+
+function initTheme() {
+  let saved = null;
+  try { saved = localStorage.getItem('usaid_workbench_theme'); } catch (_ignored) {}
+  if (saved === 'dark') {
+    applyTheme(true, { persist: false });
+  } else if (saved === null && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+    applyTheme(true, { persist: false });
+  }
+}
+
 async function init() {
+  initTheme();
   document.getElementById('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
   document.getElementById('poi-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doPoiSearch(); });
+  document.getElementById('tech-drawer').addEventListener('toggle', (e) => {
+    if (e.target.open) loadSelectedDocDetail();
+  });
 
-  const [ov, st] = await Promise.all([
-    fetch('/api/overview').then(r => r.json()),
-    fetch('/api/stories').then(r => r.json()),
-  ]);
-  overviewData = ov;
-  storiesBundle = st;
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (cy) cy.resize();
+      if (typeof Plotly !== 'undefined') {
+        const ch = document.getElementById('chart');
+        if (ch && ch.data) Plotly.Plots.resize(ch);
+      }
+    }, 150);
+  });
 
-  renderKpis(ov.totals || {});
-  renderFeaturedStories(st.featured_stories || []);
-  renderMacroChart();
-  await Promise.all([loadGraph(currentEin), loadLeads('d02_termination_ledger_mismatch'), loadDocs()]);
+  try {
+    const [ov, st] = await Promise.all([
+      fetchJson('/api/overview'),
+      fetchJson('/api/stories'),
+    ]);
+    overviewData = ov;
+    storiesBundle = st;
+    renderKpis(ov.totals || {});
+    renderFeaturedStories(st.featured_stories || []);
+    populateBriefSelect(st.dossier_digests || []);
+    renderMacroChart();
+    await Promise.allSettled([loadGraph(currentEin), loadLeads('d02_termination_ledger_mismatch')]);
+  } catch (err) {
+    showStatus(`Could not load initial audit summary: ${err.message}`, { isError: true });
+  }
 }
 
 function renderKpis(t) {
@@ -1110,6 +1203,7 @@ function renderFeaturedStories(stories) {
     actions.className = 'toolbar';
     if (s.explore_ein) {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'sec';
       btn.style.minHeight = '38px';
       btn.style.fontSize = '14.5px';
@@ -1119,6 +1213,7 @@ function renderFeaturedStories(stories) {
     }
     if (s.explore_detector) {
       const btn2 = document.createElement('button');
+      btn2.type = 'button';
       btn2.className = 'sec';
       btn2.style.minHeight = '38px';
       btn2.style.fontSize = '14.5px';
@@ -1147,14 +1242,37 @@ function chartColors() {
 }
 
 function setChartTab(activeId) {
-  document.getElementById('btn-macro').classList.toggle('active', activeId === 'btn-macro');
-  document.getElementById('btn-curve').classList.toggle('active', activeId === 'btn-curve');
+  const m = document.getElementById('btn-macro');
+  const c = document.getElementById('btn-curve');
+  m.classList.toggle('active', activeId === 'btn-macro');
+  m.setAttribute('aria-pressed', String(activeId === 'btn-macro'));
+  c.classList.toggle('active', activeId === 'btn-curve');
+  c.setAttribute('aria-pressed', String(activeId === 'btn-curve'));
+}
+
+function renderChartMessage(msg) {
+  const el = document.getElementById('chart');
+  if (typeof Plotly !== 'undefined' && el.data) Plotly.purge(el);
+  el.replaceChildren();
+  const box = document.createElement('div');
+  box.className = 'empty-state';
+  box.textContent = msg;
+  el.appendChild(box);
 }
 
 function renderMacroChart() {
   setChartTab('btn-macro');
   document.getElementById('chart-heading').textContent = 'Total Foreign-Aid Spending vs. Audits & Cuts (2001–2026)';
+  if (typeof Plotly === 'undefined') {
+    renderChartMessage('Interactive chart library is unavailable offline. All numbers above remain available.');
+    return;
+  }
   const rows = (overviewData && overviewData.reconciliation_by_year) || [];
+  if (rows.length === 0) {
+    renderChartMessage('No yearly reconciliation data available yet.');
+    return;
+  }
+  document.getElementById('chart').replaceChildren();
   const x = rows.map(r => r.fiscal_year);
   const c = chartColors();
   Plotly.newPlot('chart', [
@@ -1175,133 +1293,172 @@ function renderMacroChart() {
 
 async function loadCaptureCurve(ein) {
   setChartTab('btn-curve');
-  const data = await (await fetch('/api/capture-curve?ein=' + encodeURIComponent(ein))).json();
-  const s = data.series || [];
-  const c = chartColors();
-  const orgName = data.org_name || `EIN ${ein}`;
-  document.getElementById('chart-heading').textContent = `${orgName} — Overhead vs. Overseas Aid Over Time`;
-  Plotly.newPlot('chart', [
-    { x: s.map(r => r.tax_year), y: s.map(r => r.overhead_plus_11g_pct), name: 'Overhead & Outside Consultants (%)', type:'scatter', mode:'lines+markers', line:{color:'#dc2626', width:3.5}, marker:{size:8}, hovertemplate: '%{x}: %{y:.1f}%<extra>Overhead + Consultants</extra>' },
-    { x: s.map(r => r.tax_year), y: s.map(r => r.sched_f_foreign_pct), name: 'Money Sent Overseas (%)', type:'scatter', mode:'lines+markers', line:{color:'#16a34a', width:3.5}, marker:{size:8}, hovertemplate: '%{x}: %{y:.1f}%<extra>Overseas Aid</extra>' },
-    { x: s.map(r => r.tax_year), y: s.map(r => r.govt_dependency_pct), name: 'Share Funded by Taxpayers (%)', type:'scatter', mode:'lines', line:{color:'#1d4ed8', dash:'dot', width:3}, hovertemplate: '%{x}: %{y:.1f}%<extra>Taxpayer Funded</extra>' }
-  ], {
-    paper_bgcolor: c.bg,
-    plot_bgcolor: c.bg,
-    font: { color: c.ink, size: 15 },
-    margin: { t: 54, r: 24, l: 74, b: 64 },
-    yaxis: { title: 'Share of Budget (%)', ticksuffix: '%', gridcolor: c.grid },
-    xaxis: { title: 'Tax Year', gridcolor: c.grid },
-    legend: { orientation: 'h', y: 1.15, font: { size: 14 } }
-  }, { responsive: true, scrollZoom: false, displayModeBar: false });
+  if (typeof Plotly === 'undefined') {
+    renderChartMessage('Interactive chart library is unavailable offline.');
+    return;
+  }
+  try {
+    const data = await fetchJson('/api/capture-curve?ein=' + encodeURIComponent(ein), 'chart');
+    const s = data.series || [];
+    const orgName = data.org_name || `EIN ${ein}`;
+    document.getElementById('chart-heading').textContent = `${orgName} — Overhead vs. Overseas Aid Over Time`;
+    if (s.length === 0) {
+      renderChartMessage(`No U.S. charity Form 990 tax filings are on record for ${orgName} (for example, it may be a private contractor, university unit, or overseas organization).`);
+      return;
+    }
+    document.getElementById('chart').replaceChildren();
+    const c = chartColors();
+    Plotly.newPlot('chart', [
+      { x: s.map(r => r.tax_year), y: s.map(r => r.overhead_plus_11g_pct), name: 'Overhead & Outside Consultants (%)', type:'scatter', mode:'lines+markers', line:{color:'#dc2626', width:3.5}, marker:{size:8}, hovertemplate: '%{x}: %{y:.1f}%<extra>Overhead + Consultants</extra>' },
+      { x: s.map(r => r.tax_year), y: s.map(r => r.sched_f_foreign_pct), name: 'Money Sent Overseas (%)', type:'scatter', mode:'lines+markers', line:{color:'#16a34a', width:3.5}, marker:{size:8}, hovertemplate: '%{x}: %{y:.1f}%<extra>Overseas Aid</extra>' },
+      { x: s.map(r => r.tax_year), y: s.map(r => r.govt_dependency_pct), name: 'Share Funded by Taxpayers (%)', type:'scatter', mode:'lines', line:{color:'#1d4ed8', dash:'dot', width:3}, hovertemplate: '%{x}: %{y:.1f}%<extra>Taxpayer Funded</extra>' }
+    ], {
+      paper_bgcolor: c.bg,
+      plot_bgcolor: c.bg,
+      font: { color: c.ink, size: 15 },
+      margin: { t: 54, r: 24, l: 74, b: 64 },
+      yaxis: { title: 'Share of Budget (%)', ticksuffix: '%', gridcolor: c.grid },
+      xaxis: { title: 'Tax Year', gridcolor: c.grid },
+      legend: { orientation: 'h', y: 1.15, font: { size: 14 } }
+    }, { responsive: true, scrollZoom: false, displayModeBar: false });
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    renderChartMessage(`Could not load charity spending chart: ${err.message}`);
+  }
 }
 
 async function loadGraph(ident) {
   document.getElementById('family-roster').style.display = 'none';
-  const data = await (await fetch('/api/graph?id=' + encodeURIComponent(ident))).json();
-  if (data.ein) currentEin = data.ein;
-  document.getElementById('graph-title').textContent = `${data.label || ident}`;
-  renderCytoscape(data.elements || []);
+  try {
+    const data = await fetchJson('/api/graph?id=' + encodeURIComponent(ident), 'graph');
+    if (data.ein) currentEin = data.ein;
+    document.getElementById('graph-title').textContent = `${data.label || ident}`;
+    renderCytoscape(data.elements || []);
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    showStatus(`Could not load connection map: ${err.message}`, { isError: true });
+  }
 }
 
 async function loadPoiGraph(nodeId) {
   document.getElementById('family-roster').style.display = 'none';
-  const data = await (await fetch('/api/poi/graph?id=' + encodeURIComponent(nodeId) + '&hops=2')).json();
-  const titleEl = document.getElementById('graph-title');
-  titleEl.textContent = `Public Figure: ${data.label || nodeId}`;
-  const wikiUrl = typeof data.wikipedia_url === 'string' ? data.wikipedia_url : '';
-  if (wikiUrl.startsWith('https://en.wikipedia.org/')) {
-    titleEl.appendChild(document.createTextNode(' '));
-    const a = document.createElement('a');
-    a.href = wikiUrl;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.style.color = 'var(--navy)';
-    a.textContent = '(Wikipedia Source)';
-    titleEl.appendChild(a);
+  try {
+    const data = await fetchJson('/api/poi/graph?id=' + encodeURIComponent(nodeId) + '&hops=2', 'graph');
+    const titleEl = document.getElementById('graph-title');
+    titleEl.textContent = `Public Figure: ${data.label || nodeId}`;
+    const wikiUrl = typeof data.wikipedia_url === 'string' ? data.wikipedia_url : '';
+    if (wikiUrl.startsWith('https://en.wikipedia.org/')) {
+      titleEl.appendChild(document.createTextNode(' '));
+      const a = document.createElement('a');
+      a.href = wikiUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.style.color = 'var(--navy)';
+      a.textContent = '(Wikipedia Source)';
+      titleEl.appendChild(a);
+    }
+    renderCytoscape(data.elements || []);
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    showStatus(`Could not load public-figure map: ${err.message}`, { isError: true });
   }
-  renderCytoscape(data.elements || []);
 }
 
 async function loadPoiFamilyNetwork(nodeId) {
   const sec = document.getElementById('sec-enrich').checked ? '1' : '0';
   showStatus(`Building 5-level family & board connection map for ${nodeId}...`);
-  const data = await (await fetch('/api/poi/family-network?id=' + encodeURIComponent(nodeId) + '&max_depth=5&max_people=60&enrich_sec=' + sec)).json();
-  showStatus('');
-  const titleEl = document.getElementById('graph-title');
-  const loops = (data.kinship_ngo_overlap_loops || []).length;
-  titleEl.textContent = `Family & Board Map: ${data.label || nodeId} (${data.unique_people_count || 0} relatives, ${loops} shared organization links)`;
-  const wikiUrl = typeof data.wikipedia_url === 'string' ? data.wikipedia_url : '';
-  if (wikiUrl.startsWith('https://en.wikipedia.org/')) {
-    titleEl.appendChild(document.createTextNode(' '));
-    const a = document.createElement('a');
-    a.href = wikiUrl;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.style.color = 'var(--navy)';
-    a.textContent = '(Wikipedia Source)';
-    titleEl.appendChild(a);
-  }
-  renderCytoscape(data.elements || []);
-  const roster = document.getElementById('family-roster');
-  roster.replaceChildren();
-  const profs = data.people_profiles || [];
-  if (profs.length > 0) {
-    roster.style.display = 'block';
-    const hdr = document.createElement('div');
-    hdr.className = 'roster-hdr';
-    hdr.textContent = `Connected Relatives & Public Roles (${profs.length} people)`;
-    roster.appendChild(hdr);
-    const wrap = document.createElement('div');
-    wrap.className = 'table-wrap';
-    wrap.style.maxHeight = '360px';
-    const tbl = document.createElement('table');
-    const thead = document.createElement('thead');
-    const hr = document.createElement('tr');
-    for (const h of ['Person (Relation)', 'Political Affiliation', 'Charity Ties', 'Company Ties']) {
-      const th = document.createElement('th'); th.textContent = h; hr.appendChild(th);
+  try {
+    const data = await fetchJson('/api/poi/family-network?id=' + encodeURIComponent(nodeId) + '&max_depth=5&max_people=60&enrich_sec=' + sec, 'graph');
+    showStatus('');
+    const titleEl = document.getElementById('graph-title');
+    const loops = (data.kinship_ngo_overlap_loops || []).length;
+    titleEl.textContent = `Family & Board Map: ${data.label || nodeId} (${data.unique_people_count || 0} relatives, ${loops} shared organization links)`;
+    const wikiUrl = typeof data.wikipedia_url === 'string' ? data.wikipedia_url : '';
+    if (wikiUrl.startsWith('https://en.wikipedia.org/')) {
+      titleEl.appendChild(document.createTextNode(' '));
+      const a = document.createElement('a');
+      a.href = wikiUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.style.color = 'var(--navy)';
+      a.textContent = '(Wikipedia Source)';
+      titleEl.appendChild(a);
     }
-    thead.appendChild(hr); tbl.appendChild(thead);
-    const tb = document.createElement('tbody');
-    for (const p of profs) {
-      const tr = document.createElement('tr');
-      const td1 = document.createElement('td'); td1.textContent = `${p.name} (${p.relation_to_root})`;
-      const td2 = document.createElement('td');
-      const pb = document.createElement('span');
-      pb.className = p.party === 'REPUBLICAN' ? 'pill warn' : p.party === 'DEMOCRAT' ? 'pill info' : 'pill';
-      pb.textContent = p.party || 'Unlisted';
-      td2.appendChild(pb);
-      if ((p.office_tiers || []).length) {
-        td2.appendChild(document.createTextNode(' ' + p.office_tiers.join(', ')));
+    renderCytoscape(data.elements || []);
+    const roster = document.getElementById('family-roster');
+    roster.replaceChildren();
+    const profs = data.people_profiles || [];
+    if (profs.length > 0) {
+      roster.style.display = 'block';
+      const hdr = document.createElement('div');
+      hdr.className = 'roster-hdr';
+      hdr.textContent = `Connected Relatives & Public Roles (${profs.length} people)`;
+      roster.appendChild(hdr);
+      const wrap = document.createElement('div');
+      wrap.className = 'table-wrap';
+      wrap.style.maxHeight = '360px';
+      const tbl = document.createElement('table');
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      for (const h of ['Person (Relation)', 'Political Affiliation', 'Charity Ties', 'Company Ties']) {
+        const th = document.createElement('th'); th.textContent = h; hr.appendChild(th);
       }
-      const td3 = document.createElement('td');
-      td3.textContent = (p.ngo_ties || []).slice(0, 3).map(n => n.org_name).join('; ') || '—';
-      const td4 = document.createElement('td');
-      td4.textContent = (p.corporate_ties || []).slice(0, 3).map(c => c.company_name).join('; ') || '—';
-      tr.append(td1, td2, td3, td4);
-      tb.appendChild(tr);
+      thead.appendChild(hr); tbl.appendChild(thead);
+      const tb = document.createElement('tbody');
+      for (const p of profs) {
+        const tr = document.createElement('tr');
+        const td1 = document.createElement('td'); td1.textContent = `${p.name} (${p.relation_to_root})`;
+        const td2 = document.createElement('td');
+        const pb = document.createElement('span');
+        pb.className = p.party === 'REPUBLICAN' ? 'pill warn' : p.party === 'DEMOCRAT' ? 'pill info' : 'pill';
+        pb.textContent = p.party || 'Unlisted';
+        td2.appendChild(pb);
+        if ((p.office_tiers || []).length) {
+          td2.appendChild(document.createTextNode(' ' + p.office_tiers.join(', ')));
+        }
+        const td3 = document.createElement('td');
+        td3.textContent = (p.ngo_ties || []).slice(0, 3).map(n => n.org_name).join('; ') || '—';
+        const td4 = document.createElement('td');
+        td4.textContent = (p.corporate_ties || []).slice(0, 3).map(c => c.company_name).join('; ') || '—';
+        tr.append(td1, td2, td3, td4);
+        tb.appendChild(tr);
+      }
+      tbl.appendChild(tb);
+      wrap.appendChild(tbl);
+      roster.appendChild(wrap);
+    } else {
+      roster.style.display = 'none';
     }
-    tbl.appendChild(tb);
-    wrap.appendChild(tbl);
-    roster.appendChild(wrap);
-  } else {
-    roster.style.display = 'none';
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    showStatus(`Could not build family connection map: ${err.message}`, { isError: true });
   }
 }
 
 async function doPoiSearch() {
   const q = document.getElementById('poi-q').value.trim();
   if (!q) return;
-  const res = await (await fetch('/api/poi/search?q=' + encodeURIComponent(q))).json();
-  const first = (res.results || [])[0];
-  await loadPoiGraph((first && first.node_id) || q);
+  try {
+    const res = await fetchJson('/api/poi/search?q=' + encodeURIComponent(q), 'poi-search');
+    const first = (res.results || [])[0];
+    await loadPoiGraph((first && first.node_id) || q);
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    showStatus(`Public-figure search failed: ${err.message}`, { isError: true });
+  }
 }
 
 async function doPoiFamilySearch() {
   const q = document.getElementById('poi-q').value.trim();
   if (!q) return;
-  const res = await (await fetch('/api/poi/search?q=' + encodeURIComponent(q))).json();
-  const first = (res.results || [])[0];
-  await loadPoiFamilyNetwork((first && first.node_id) || q);
+  try {
+    const res = await fetchJson('/api/poi/search?q=' + encodeURIComponent(q), 'poi-search');
+    const first = (res.results || [])[0];
+    await loadPoiFamilyNetwork((first && first.node_id) || q);
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    showStatus(`Family search failed: ${err.message}`, { isError: true });
+  }
 }
 
 function zoomGraph(factor) {
@@ -1319,20 +1476,37 @@ function toggleWheelZoom() {
   const btn = document.getElementById('wheel-btn');
   btn.textContent = wheelZoomEnabled ? 'Scroll Zoom: On' : 'Scroll Zoom: Off';
   btn.classList.toggle('active', wheelZoomEnabled);
+  btn.setAttribute('aria-pressed', String(wheelZoomEnabled));
   if (cy) cy.userZoomingEnabled(wheelZoomEnabled);
 }
 
 function renderCytoscape(elements) {
+  const container = document.getElementById('cy');
+  if (cy) { cy.destroy(); cy = null; }
+  container.replaceChildren();
+  if (typeof cytoscape === 'undefined') {
+    const box = document.createElement('div');
+    box.className = 'empty-state';
+    box.textContent = 'Interactive connection map library is unavailable offline.';
+    container.appendChild(box);
+    return;
+  }
+  if (!elements || elements.length === 0) {
+    const box = document.createElement('div');
+    box.className = 'empty-state';
+    box.textContent = 'No connected grants, affiliates, or officers were found for this lookup.';
+    container.appendChild(box);
+    return;
+  }
   const isDark = document.body.classList.contains('dark');
   const colors = {
     agency:'#2563eb', target_entity:'#dc2626', schedule_r_affiliate:'#d97706',
     subgrantee:'#16a34a', officer:'#9333ea', poi_person:'#9333ea', poi_org:'#16a34a',
     party_republican:'#dc2626', party_democrat:'#2563eb', party_independent:'#9333ea', company:'#d97706'
   };
-  if (cy) cy.destroy();
   cy = cytoscape({
-    container: document.getElementById('cy'),
-    elements: elements,
+    container,
+    elements,
     userZoomingEnabled: wheelZoomEnabled,
     style: [
       {
@@ -1376,129 +1550,162 @@ function renderCytoscape(elements) {
   });
 }
 
+function makeRowInteractive(tr, onActivate) {
+  tr.tabIndex = 0;
+  tr.setAttribute('role', 'button');
+  tr.addEventListener('click', onActivate);
+  tr.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onActivate();
+    }
+  });
+}
+
 async function loadLeads(det) {
   const tbody = document.querySelector('#leads-tbl tbody');
   const countEl = document.getElementById('queue-count');
   tbody.replaceChildren();
-  if (det === 'POI_PATHS') {
-    const data = await (await fetch('/api/poi/paths?limit=60')).json();
-    const paths = data.paths || [];
-    countEl.textContent = `${paths.length} public-figure links`;
-    for (const p of paths) {
-      const usd = formatHumanUsd(p.usaid_exposure_const_2026 || 0);
-      const chain = p.person_a_id === p.person_b_id ? `${p.person_a_name} → ${p.org_name}` : `${p.person_a_name} → ${p.person_b_name} → ${p.org_name}`;
+  countEl.textContent = 'Loading...';
+  try {
+    if (det === 'POI_PATHS') {
+      const data = await fetchJson('/api/poi/paths?limit=60', 'leads');
+      const paths = data.paths || [];
+      countEl.textContent = `${paths.length} public-figure links`;
+      for (const p of paths) {
+        const usd = formatHumanUsd(p.usaid_exposure_const_2026 || 0);
+        const chain = p.person_a_id === p.person_b_id ? `${p.person_a_name} → ${p.org_name}` : `${p.person_a_name} → ${p.person_b_name} → ${p.org_name}`;
+        const tr = document.createElement('tr');
+        makeRowInteractive(tr, () => {
+          loadPoiGraph(String(p.person_a_id || ''));
+          document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
+        });
+        const td1 = document.createElement('td');
+        const sp = document.createElement('span');
+        sp.className = 'pill warn';
+        sp.textContent = humanizeFlag(p.path_type || '');
+        td1.appendChild(sp);
+        const td2 = document.createElement('td'); td2.textContent = chain;
+        const td3 = document.createElement('td'); td3.textContent = String(p.relation_chain || '').replaceAll('_', ' ');
+        const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
+        tr.append(td1, td2, td3, td4);
+        tbody.appendChild(tr);
+      }
+      return;
+    }
+    const data = await fetchJson('/api/leads?detector=' + encodeURIComponent(det) + '&limit=50', 'leads');
+    const leads = data.leads || [];
+    countEl.textContent = `Top ${leads.length} flagged records`;
+    for (const l of leads) {
+      const id = String(l.ein || l.uei || '');
+      const ein = String(l.ein || '');
+      const usd = formatHumanUsd(l.constant_dollars || 0);
+      const ev = l.evidence || {};
+      const friendlyTarget = ev.org_name || ev.recipient_name || ev.phy_addr_norm || String(l.award_identifier || 'Federal Award');
       const tr = document.createElement('tr');
-      tr.addEventListener('click', () => {
-        loadPoiGraph(String(p.person_a_id || ''));
-        document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
-      });
+      if (id) {
+        makeRowInteractive(tr, () => {
+          loadGraph(id);
+          if (ein) loadCaptureCurve(ein);
+          document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
+        });
+      }
       const td1 = document.createElement('td');
       const sp = document.createElement('span');
-      sp.className = 'pill warn';
-      sp.textContent = humanizeFlag(p.path_type || '');
+      sp.className = 'pill amber';
+      sp.textContent = humanizeFlag(l.status_flag || '');
       td1.appendChild(sp);
-      const td2 = document.createElement('td'); td2.textContent = chain;
-      const td3 = document.createElement('td'); td3.textContent = String(p.relation_chain || '').replaceAll('_', ' ');
+      const td2 = document.createElement('td'); td2.textContent = String(friendlyTarget);
+      const td3 = document.createElement('td'); td3.textContent = id ? `ID ${id}` : String(l.award_identifier || '—');
       const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
       tr.append(td1, td2, td3, td4);
       tbody.appendChild(tr);
     }
-    return;
-  }
-  const data = await (await fetch('/api/leads?detector=' + encodeURIComponent(det) + '&limit=50')).json();
-  const leads = data.leads || [];
-  countEl.textContent = `Top ${leads.length} flagged records`;
-  for (const l of leads) {
-    const id = String(l.ein || l.uei || '');
-    const ein = String(l.ein || '');
-    const usd = formatHumanUsd(l.constant_dollars || 0);
-    const ev = l.evidence || {};
-    const friendlyTarget = ev.org_name || ev.recipient_name || ev.phy_addr_norm || String(l.award_identifier || 'Federal Award');
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    countEl.textContent = 'Unavailable';
     const tr = document.createElement('tr');
-    tr.addEventListener('click', () => {
-      if (id) {
-        loadGraph(id);
-        if (ein) loadCaptureCurve(ein);
-        document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
-      }
-    });
-    const td1 = document.createElement('td');
-    const sp = document.createElement('span');
-    sp.className = 'pill amber';
-    sp.textContent = humanizeFlag(l.status_flag || '');
-    td1.appendChild(sp);
-    const td2 = document.createElement('td'); td2.textContent = String(friendlyTarget);
-    const td3 = document.createElement('td'); td3.textContent = id ? `ID ${id}` : String(l.award_identifier || '—');
-    const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
-    tr.append(td1, td2, td3, td4);
+    const td = document.createElement('td');
+    td.colSpan = 4;
+    td.textContent = `Could not load watchlist rows: ${err.message}`;
+    tr.appendChild(td);
     tbody.appendChild(tr);
   }
 }
 
-async function loadDocs() {
-  docsBundle = await (await fetch('/api/dossiers')).json();
+function populateBriefSelect(digests) {
   const sel = document.getElementById('doc-select');
   sel.replaceChildren();
-  const digests = (storiesBundle && storiesBundle.dossier_digests) || [];
   digests.forEach((d, i) => {
     const opt = document.createElement('option');
-    opt.value = `digest:${i}`;
+    opt.value = String(i);
     opt.textContent = `${d.title} (${humanizeFlag(d.category)})`;
-    sel.appendChild(opt);
-  });
-  (docsBundle.engagements || []).forEach((e, i) => {
-    if (!e.has_memorandum) return;
-    const firstLine = (e.memorandum_markdown || '').split('\n')[0].replace(/^#\s*/, '').replaceAll('`', '').trim();
-    const opt = document.createElement('option');
-    opt.value = `eng:${i}`;
-    opt.textContent = firstLine || `Deep-Dive Audit: EIN ${String(e.ein || '')}`;
     sel.appendChild(opt);
   });
   renderSelectedDoc();
 }
 
-async function renderSelectedDoc() {
-  const val = document.getElementById('doc-select').value;
-  const mb = document.getElementById('mermaid-box');
-  const body = document.getElementById('doc-body');
+function renderSelectedDoc() {
+  const idx = Number(document.getElementById('doc-select').value);
+  const digests = (storiesBundle && storiesBundle.dossier_digests) || [];
+  const d = digests[idx];
   const dTitle = document.getElementById('digest-title');
   const dSum = document.getElementById('digest-summary');
-  if (!val || !docsBundle) return;
-  const [kind, idx] = val.split(':');
-  if (kind === 'digest') {
-    const d = (storiesBundle.dossier_digests || [])[Number(idx)];
-    if (!d) return;
-    dTitle.textContent = d.title;
-    dSum.textContent = d.plain_summary;
-    body.textContent = d.raw_markdown;
-    const match = (docsBundle.dossiers || []).find(x => x.packet_id === d.packet_id);
-    if (match && match.mermaid) {
+  const mb = document.getElementById('mermaid-box');
+  const body = document.getElementById('doc-body');
+  if (!d) {
+    dTitle.textContent = 'No audit briefs available';
+    dSum.textContent = '';
+    return;
+  }
+  dTitle.textContent = d.title;
+  dSum.textContent = d.plain_summary;
+  mb.replaceChildren();
+  const drawer = document.getElementById('tech-drawer');
+  if (drawer.open) {
+    loadSelectedDocDetail();
+  } else {
+    body.textContent = 'Expand this panel to load the full technical record on demand.';
+  }
+}
+
+async function loadSelectedDocDetail() {
+  const idx = Number(document.getElementById('doc-select').value);
+  const digests = (storiesBundle && storiesBundle.dossier_digests) || [];
+  const d = digests[idx];
+  if (!d) return;
+  const mb = document.getElementById('mermaid-box');
+  const body = document.getElementById('doc-body');
+  const cacheKey = `${d.kind}:${d.item_id}`;
+  body.textContent = 'Loading full technical audit record...';
+  mb.replaceChildren();
+  try {
+    let detail = detailCache.get(cacheKey);
+    if (!detail) {
+      detail = await fetchJson(
+        `/api/dossier-detail?kind=${encodeURIComponent(d.kind)}&id=${encodeURIComponent(d.item_id)}`,
+        'detail'
+      );
+      detailCache.set(cacheKey, detail);
+    }
+    body.textContent = detail.markdown || '';
+    if (detail.mermaid && typeof mermaid !== 'undefined') {
       try {
-        const { svg } = await mermaid.render('mmd_' + Date.now(), match.mermaid);
+        const { svg } = await mermaid.render('mmd_' + Date.now(), detail.mermaid);
         mb.innerHTML = svg;
       } catch (_err) {
-        mb.innerHTML = '';
+        mb.replaceChildren();
       }
-    } else {
-      mb.innerHTML = '';
     }
-  } else {
-    const e = (docsBundle.engagements || [])[Number(idx)];
-    if (!e) return;
-    const raw = e.memorandum_markdown || JSON.stringify(e.manifest, null, 2);
-    const lines = raw.split('\n').map(s => s.trim()).filter(Boolean);
-    const heading = (lines[0] || `Deep-Dive Audit (EIN ${e.ein})`).replace(/^#\s*/, '').replaceAll('`', '');
-    const plainLines = lines.filter(l => !l.startsWith('#') && !l.startsWith('|') && !l.includes('sha256:')).slice(0, 3);
-    dTitle.textContent = heading;
-    dSum.textContent = plainLines.join(' ').replaceAll('`', '').slice(0, 420) || 'Full nonprofit audit memorandum available in the technical appendix below.';
-    mb.innerHTML = '';
-    body.textContent = raw;
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    body.textContent = `Could not load technical record: ${err.message}`;
   }
 }
 
 async function quickInspect(ein) {
   document.getElementById('q').value = ein;
-  await Promise.all([loadGraph(ein), loadCaptureCurve(ein)]);
+  await Promise.allSettled([loadGraph(ein), loadCaptureCurve(ein)]);
   document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
 }
 
@@ -1512,13 +1719,26 @@ async function doSearch() {
   const q = document.getElementById('q').value.trim();
   if (!q) return;
   showStatus(`Looking up "${q}" across public filings...`);
-  const res = await (await fetch('/api/search?q=' + encodeURIComponent(q))).json();
-  showStatus('');
-  const first = (res.results || [])[0];
-  const target = (first && (first.ein || first.uei)) || q;
-  await loadGraph(target);
-  if (first && first.ein) await loadCaptureCurve(first.ein);
-  document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
+  try {
+    const res = await fetchJson('/api/search?q=' + encodeURIComponent(q), 'search');
+    showStatus('');
+    const first = (res.results || [])[0];
+    if (!first) {
+      showStatus(`No matching charity or contractor found for "${q}". Try an EIN or shorter name.`);
+      return;
+    }
+    const target = first.ein || first.uei || q;
+    await loadGraph(target);
+    if (first.ein) {
+      await loadCaptureCurve(first.ein);
+    } else {
+      renderChartMessage(`Found ${first.name || target}, which does not file U.S. charity Form 990 tax returns. See its federal connections in the map below.`);
+    }
+    document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    showStatus(`Lookup failed: ${err.message}`, { isError: true });
+  }
 }
 
 init();
