@@ -443,18 +443,19 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
     assert "canceled from the unspent tab" in translate_federal_text("Only $300K was de-obligated.")
     assert "clawed back" not in translate_federal_text("Only $300K was de-obligated.")
     assert "original-year dollars" in translate_federal_text("$27.5B nominal paid out")
-    assert "maximum credit limit" in translate_federal_text("award ceiling")
+    assert "maximum spending cap (credit limit" in translate_federal_text("award ceiling")
     assert "unused credit-limit headroom" in translate_federal_text("unfunded ceiling")
-    assert "tax-exempt charity" in translate_federal_text("501(c)(3) charity")
+    assert translate_federal_text("501(c)(3) charity") == "Tax-exempt charity (501(c)(3))"
+    assert translate_federal_text("a 501(c)(3) charity") == "a tax-exempt charity (501(c)(3))"
     # Strict case-sensitivity on PEACE: 'Peace Corps' must NEVER become Ukraine payroll!
     assert translate_federal_text("Peace Corps volunteers support peace talks.") == "Peace Corps volunteers support peace talks."
     # No green checkmark on audits (use 📋 / 🧮 instead); USAID OIG -> Internal Watchdog
     assert "📋 Federal Grant Audit (Single Audit)" in translate_federal_text("Single Audit flagged $8.9M")
     assert "✅" not in translate_federal_text("Single Audit flagged $8.9M by Independent CPA auditors")
-    assert "🚨 USAID Internal Watchdog (OIG)" in translate_federal_text("USAID OIG reviewed records")
-    # No trailing-noun stutter on FOIA request / IRS Form 990 filing
+    assert "🚨 USAID Internal Watchdog (USAID OIG)" in translate_federal_text("USAID OIG reviewed records")
+    # No trailing-noun stutter on FOIA request / IRS Form 990 filing + emoji-aware a/an agreement
     assert translate_federal_text("without a single FOIA request") == "without a single 📂 Public-Records Request (FOIA)"
-    assert translate_federal_text("filed an IRS Form 990 return") == "filed an 🧾 Nonprofit Tax Filing (IRS 990)"
+    assert translate_federal_text("filed an IRS Form 990 return") == "filed a 🧾 Nonprofit Tax Filing (IRS 990)"
     # Possessive smoothing + new drilldown cast members (IBRD, Gavi, ESOP, FEC, Super PAC)
     assert "Congressional Watchdog's (GAO)" in translate_federal_text("GAO's 2024 report")
     assert "🏦 World Bank (IBRD)" in translate_federal_text("IBRD account")
@@ -477,7 +478,8 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
     # Idempotency check: translating twice must NEVER double-wrap icons
     assert translate_federal_text(gao_sample) == gao_sample
     assert "U.S. anti-coup aid law" in translate_federal_text("Section 7008 bars direct assistance.")
-    assert "insider & family business deals list" in translate_federal_text("Schedule L related-party disclosures")
+    assert translate_federal_text("Schedule L related-party disclosures") == "Insider & family business deals list (Schedule L)"
+    assert translate_federal_text("via Schedule L related-party disclosures") == "via insider & family business deals list (Schedule L)"
 
     # Translated stories must contain zero raw agency codes or accounting jargon
     st = translate_payload(get_investigative_stories())
@@ -518,6 +520,89 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
     assert "(072)" not in wb["kicker"]
     assert wb["sections"][1]["items"][0]["award_id"] == "ASST_NON_7200EE22IO00002_072"
     assert "usaspending.gov/award/ASST_NON_7200EE22IO00002_072" in wb["sections"][1]["items"][0]["usaspending_url"]
+
+
+def test_cast_first_mention_only_across_bare_and_possessive_orders() -> None:
+    from workbench.translator import translate_plain_english
+
+    poss_first = translate_plain_english(
+        "GAO's 2024 audit found PEACE trust fund gaps; GAO later briefed Congress on PEACE."
+    )
+    assert poss_first == (
+        "The 🔍 Congressional Watchdog's (GAO) 2024 audit found "
+        "🇺🇦 Ukraine Gov Payroll & Pension Fund (PEACE) gaps; "
+        "GAO later briefed Congress on PEACE."
+    )
+
+    bare_first = translate_plain_english(
+        "GAO briefed Congress in May, and GAO's October report confirmed it."
+    )
+    assert bare_first == (
+        "🔍 Congress's Watchdog (GAO) briefed Congress in May, "
+        "and GAO's October report confirmed it."
+    )
+
+
+def test_possessive_determiner_and_trailing_noun_dedup() -> None:
+    from workbench.translator import translate_plain_english
+
+    out = translate_plain_english(
+        "In the GAO's report and on DOGE's receipt wall, they cited an IRS Form 990 return, "
+        "a FOIA request, an HHS grant, and a Super PAC."
+    )
+    assert "the the" not in out.lower()
+    assert "Request (FOIA) request" not in out
+    assert "Filing (IRS 990) return" not in out
+    assert "a 🧾 Nonprofit Tax Filing (IRS 990)" in out
+    assert "a 🏥 U.S. Health Dept. (HHS) grant" in out
+    assert "an 📣 Unlimited-Donations Political Group (Super PAC)" in out
+
+
+def test_case_guards_variation_selectors_and_no_green_checkmark() -> None:
+    from workbench.translator import translate_plain_english
+
+    out = translate_plain_english(
+        "Peace Corps volunteers joined peace talks while USAID OIG and SIGAR reviewed "
+        "Single Audit reports, IDA disaster aid, and IBRD/IDA transfers. OIG followed up."
+    )
+    assert "Peace Corps" in out and "peace talks" in out
+    assert "🇺🇦" not in out
+    assert "IDA disaster aid" in out  # bare USAID IDA account is never mislabeled World Bank
+    assert "🏦 World Bank (IBRD / IDA)" in out
+    assert "🚨 USAID Internal Watchdog (USAID OIG)" in out
+    assert out.endswith("OIG followed up.")  # generic OIG suppressed after USAID OIG
+    assert "✅" not in out and "📋 Federal Grant Audit (Single Audit)" in out
+    assert "🛡\ufe0f" in out
+
+
+def test_deobligation_nominal_esop_and_strict_idempotency() -> None:
+    from workbench.translator import translate_plain_english
+
+    raw = (
+        "The firm's ESOP bought appraised ESOP stock, filed Form 990 (Schedule L and Part VII-B), "
+        "and Mod P0011 de-obligated $300K in nominal USD across Senate LDA filings and FEC records."
+    )
+    once = translate_plain_english(raw)
+    twice = translate_plain_english(once)
+    assert once == twice
+    assert "👷 Employee Retirement Stock Plan (ESOP) bought employee retirement stock" in once
+    assert "(insider & family business deals list (Schedule L) and top outside contractors list (Part VII-B))" in once
+    assert "canceled from the unspent tab" in once and "clawed back" not in once
+    assert "original-year dollars (not adjusted for inflation)" in once
+
+
+def test_html_tooltips_xss_safe_and_reversible() -> None:
+    from workbench.translator import translate_plain_english
+
+    html_out = translate_plain_english(
+        "GAO checked $300K de-obligated <script>alert(1)</script>.",
+        html_tooltips=True,
+    )
+    assert "<script>" not in html_out
+    assert "&lt;script&gt;" in html_out
+    assert 'data-official="GAO"' in html_out
+    assert 'data-official="de-obligated"' in html_out
+
 
 
 

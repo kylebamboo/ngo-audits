@@ -2,27 +2,76 @@
 
 Translates raw federal agency codes (`USAID 072`, `State 019`, `DFC 077`), Treasury
 ledger shorthand (`File C`, `Nominal Obligated`, `FIF Trustee`), contract credit-limit
-terms, IRS Form 990 letters, and Washington watchdogs (`GAO`, `SIGAR`, `OIG`, `PEACE`,
-`ARTF`, `DOGE`, `FOIA`, `Gavi`, `ESOP`, `IBRD`, `FEC`, `Super PAC`) into clear
+terms, IRS Form 990 schedule letters, and Washington watchdogs (`GAO`, `SIGAR`, `OIG`,
+`PEACE`, `ARTF`, `DOGE`, `FOIA`, `Gavi`, `ESOP`, `IBRD`, `FEC`, `Super PAC`) into clear
 everyday reporting language.
 
 Key engineering safeguards:
-  - Expands each emoji + nickname Cast Member ONCE per card/dossier (`seen_cast`),
-    keeping repeat mentions in the same card crisp (`GAO`, `DOGE`, `PEACE`).
-  - Consumes optional trailing duplicate nouns (`FOIA request`, `Form 990 filing`,
-    `PEACE trust fund`) to prevent stutters.
-  - Matches `PEACE` strictly case-sensitively so 'Peace Corps' is never touched.
-  - Smooths possessives (`GAO's`, `DOGE's`, `Gavi's`).
-  - Uses explicit `\uFE0F` color variation selectors on `🛡️`, `✂️`, `🏛️`, `📋`.
+  - Earliest-offset `count=1` selection per canonical `cast_id` (bare vs. possessive).
+  - Sentinel token stashing (`\\x00SPAN_N\\x00`) prevents later rules from corrupting badges.
+  - Parenthetical badge guard (`_is_badge_wrapped`) skips `(GAO)` / `(Schedule L)` on
+    repeat passes while still translating multi-item clauses like `(Schedule L and Part VII-B)`.
+  - Emoji-aware `a`/`an` article agreement (`an IRS Form 990` -> `a 🧾 Nonprofit Tax Filing`).
+  - Explicit `\\uFE0F` variation selectors on `🛡️`, `✂️`, `🏛️`, `🗳️` and agency-scoped OIG
+    suppression (once `USAID OIG` expands, bare `OIG` stays compact).
+  - Strict two-pass idempotency (`translate(translate(x)) == translate(x)`).
+  - Optional XSS-safe `<abbr class="ledger-term">` mode (`html_tooltips=True`).
   - Preserves machine IDs (`award_id`, `ein`, `uei`, `usaspending_url`, `markdown`).
 """
 
 from __future__ import annotations
 
+import html
 import re
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any
 
-# Keys that MUST NEVER be altered because they carry exact machine identifiers, URLs, or technical appendices
+
+@dataclass(frozen=True)
+class CastVariant:
+    pattern: re.Pattern[str]
+    plain: str
+    official_gloss: str
+    is_possessive: bool = False
+
+
+@dataclass(frozen=True)
+class JargonRule:
+    pattern: re.Pattern[str]
+    plain: str
+    official_gloss: str
+    proper_trigger: bool = False
+
+
+@dataclass(frozen=True)
+class _StashedSpan:
+    plain: str
+    raw: str
+    official_gloss: str
+
+
+# Explicit U+FE0F variation selectors prevent monochrome wireframe dingbats on Windows/tablets.
+SHIELD = "🛡\ufe0f"
+SCISSORS = "✂\ufe0f"
+CLASSICAL_BLDG = "🏛\ufe0f"
+BALLOT = "🗳\ufe0f"
+
+_SPECIFIC_OIG_IDS = frozenset({"USAID_OIG", "STATE_OIG", "HHS_OIG"})
+_CLAUSE_START_RE = re.compile(r"(?:^|[.!?]\s+|—\s+|:\s+)$")
+_TOKEN_SPLIT_RE = re.compile(r"(\x00SPAN_\d+\x00)")
+
+# Repair article agreement when an acronym ("an IRS Form 990", "a Super PAC") expands.
+_AN_TO_A_RE = re.compile(
+    r"\b([Aa])n(\s+(?:<abbr[^>]*>)?(?:[^\w\s<]\ufe0f?\s*)?)"
+    r"(Nonprofit|World\s+Bank|U\.S\.|Federal|Public-Records|Global|Contractor)"
+)
+_A_TO_AN_RE = re.compile(
+    r"\b([Aa])(\s+(?:<abbr[^>]*>)?(?:[^\w\s<]\ufe0f?\s*)?)"
+    r"(Employee|Unlimited-Donations|Afghan|Internal)"
+)
+
+# Keys that MUST NEVER be altered because they carry exact machine identifiers, URLs, or technical appendices.
 _PRESERVE_KEYS = {
     "id",
     "ein",
@@ -49,193 +98,950 @@ _PRESERVE_KEYS = {
     "action",
 }
 
-# Always-on terminology rules (agency codes, Treasury cash vs. credit limits, Form 990 letters)
-_BASE_TRANSLATION_RULES: list[tuple[re.Pattern[str], str]] = [
-    # Agency code combinations -> natural agency names
-    (re.compile(r"\(\s*USAID\s*\(?072\)?\s*\+\s*State(?:\s+Dept\.?)?\s*\(?019\)?\s*\)", re.I), "(USAID and the U.S. State Department)"),
-    (re.compile(r"\bUSAID\s*\(?072\)?\s*\+\s*State(?:\s+Dept\.?)?\s*\(?019\)?", re.I), "USAID & U.S. State Department"),
-    (re.compile(r"\bState\s+Department\s*\(019,\s*not\s+USAID\s*072\)", re.I), "U.S. State Department (not USAID)"),
-    (re.compile(r"\bState\s+Department\s*\(019\)", re.I), "U.S. State Department"),
-    (re.compile(r"\bState\s+Dept\.?\s*\(019\)", re.I), "U.S. State Dept."),
-    (re.compile(r"\bState\s*\(019\)|\bState\s+019\b", re.I), "U.S. State Dept."),
-    (re.compile(r"\bUSAID\s*\(072\)|\bUSAID\s+072\b", re.I), "USAID"),
-    (re.compile(r"\bDFC\s*/\s*OPIC\s*\(077\)|\bDFC\s*\(077\)|\bDFC\s+077\b", re.I), "U.S. Development Finance Corp."),
-    # Treasury / USAspending accounting shorthand -> clear cash vs. inflation language
-    (re.compile(r"\bTreasury\s+File\s+C\s+Actual\s+Outlays\b", re.I), "cash actually paid out by the Treasury"),
-    (re.compile(r"\bActual\s+Outlays\s*\(File\s*C\)", re.I), "Cash Actually Paid Out"),
-    (re.compile(r"\brecorded\s+Treasury\s+File\s+C\s+outlays\b", re.I), "cash actually paid out by the Treasury"),
-    (re.compile(r"\bactual\s+Treasury\s+File\s+C\s+outlays\b", re.I), "cash actually paid out by the Treasury"),
-    (re.compile(r"\bFile\s+C\s+outlays\b", re.I), "cash actually paid out"),
-    (re.compile(r"\bActual\s*/\s*Eff\.\s*Outlays\b", re.I), "Cash Paid Out"),
-    (re.compile(r"\bActual\s+Outlays\b", re.I), "Cash Paid Out"),
-    (re.compile(r"\bDATA\s+Act\s+File\s+C\s+reporting\b", re.I), "2017 federal payment-tracking rules"),
-    (re.compile(r"\bPre-2017\s+File\s+C\s+reporting\s+(?:era|gap)\b", re.I), "before 2017 payment tracking began"),
-    (re.compile(r"\bpre-File\s+C\s+era\b", re.I), "before 2017 payment tracking"),
-    (re.compile(r"\bNominal\s+Obligated\b", re.I), "Promised (Original-Year $)"),
-    (re.compile(r"\bTotal\s+Nominal\b", re.I), "Total (Original-Year $)"),
-    (re.compile(r"\bVisible\s+WB\s+Nominal\b", re.I), "World Bank (Original-Year $)"),
-    (re.compile(r"\bNominal\s*\+\s*actual\s+Treasury\s+cash\s+paid\s+out\b", re.I), "Original-Year $ vs. Cash Paid Out"),
-    (re.compile(r"\bNominal:\s*", re.I), "Original-Year $: "),
-    (re.compile(r"\bOutlays:\s*", re.I), "Cash Paid Out: "),
-    (re.compile(r"\b2026\s+CPI-Adjusted\b", re.I), "Today's Dollars (Inflation-Adjusted)"),
-    (re.compile(r"\bFAIN:\s*", re.I), "Federal Award ID: "),
-    # Obligated / de-obligated / nominal / disbursed / credit-card limits
-    (re.compile(r"\(\s*\$0(?:\.00)?\s+obligated\s+after\s+Aug\s+2021\s*\)", re.I), "(not a single new dollar promised after Aug 2021)"),
-    (re.compile(r"\(\s*\$0(?:\.00)?\s+obligated\s+after\s*\)", re.I), "(not a single new dollar added after)"),
-    (re.compile(r";\s*\$0(?:\.00)?\s+obligated\s+after\s+Aug\s+2021", re.I), "; $0 in new money promised after Aug 2021"),
-    (re.compile(r"\$0(?:\.00)?\s+was\s+obligated\s+after\b", re.I), "$0 in new money was promised after"),
-    (re.compile(r"\$0(?:\.00)?\s+obligated\s+after\b", re.I), "$0 in new money promised after"),
-    (re.compile(r"\bde-obligated\b", re.I), "canceled from the unspent tab"),
-    (re.compile(r"\bde-obligation\b", re.I), "unspent-tab cancellation"),
-    (re.compile(r"\bnever\s+obligated\b", re.I), "never actually approved or funded"),
-    (re.compile(r"\bever\s+obligated\s+onto\b", re.I), "ever put onto"),
-    (re.compile(r"\bobligated\s+onto\b", re.I), "put onto"),
-    (re.compile(r"\bobligated\s+dollars\b", re.I), "promised dollars"),
-    (re.compile(r"\bnet\s+nominal\s+obligations\b", re.I), "new funding promised (original-year dollars)"),
-    (re.compile(r"\bnominal\s+obligations\b", re.I), "promised funding (original-year dollars)"),
-    (re.compile(r"\bnew\s+USAID\s+obligations\b", re.I), "new USAID funding"),
-    (re.compile(r"\bpost-Assad\s+obligations\s+drop\b", re.I), "post-Assad funding drops"),
-    (re.compile(r"\bpost-Assad\s+obligations\b", re.I), "post-Assad funding"),
-    (re.compile(r"\bhistorical\s+obligations\b", re.I), "earlier promised funding"),
-    (re.compile(r"\bunliquidated\s+obligations?\b|\bULO\b", re.I), "promised money still sitting unspent"),
-    (re.compile(r"\bobligated\b", re.I), "promised"),
-    (re.compile(r"\bobligations\b", re.I), "promised funding"),
-    (re.compile(r"\bUSAID\s+Disbursed\b"), "USAID Paid Out"),
-    (re.compile(r"\b100%\s+disbursed\b", re.I), "100% paid out"),
-    (re.compile(r"\bfully\s+disbursed\b", re.I), "100% paid out"),
-    (re.compile(r"\bactually\s+disbursed\b", re.I), "actually paid out"),
-    (re.compile(r"\bdisbursed\s+cash\b", re.I), "cash paid out"),
-    (re.compile(r"\bdisbursed\b", re.I), "paid out"),
-    (re.compile(r"\bnominal\s+promised\b", re.I), "promised (original-year dollars)"),
-    (re.compile(r"\s+nominal\b", re.I), " (original-year dollars)"),
-    (re.compile(r"\bnominal\s+", re.I), "original-year "),
-    # Credit-card limits & federal contract jargon
-    (re.compile(r"\bpaper\s+maximum\s+ceilings\b", re.I), "maximum credit limits (spending caps, not cash)"),
-    (re.compile(r"\bpaper\s+ceilings\b", re.I), "maximum credit limits"),
-    (re.compile(r"\bunspent\s+paper\s+ceilings\b", re.I), "unused credit-limit headroom"),
-    (re.compile(r"\bunused\s+ceiling\b|\bunfunded\s+ceiling\b|\bunfunded\s+cap\b|\bunexercised\s+options?\b", re.I), "unused credit-limit headroom"),
-    (re.compile(r"\bbase\s+and\s+all\s+options\b|\baward\s+ceiling\b|\bcontract\s+ceiling\b", re.I), "maximum credit limit (spending cap, not cash)"),
-    (re.compile(r"\bcooperative\s+agreement\b", re.I), "federal grant"),
-    (re.compile(r"\bdelivery\s+order\b", re.I), "individual purchase order"),
-    (re.compile(r"\bIDIQ\b|\bGWAC\b", re.I), "pre-approved vendor catalog"),
-    # Form 990 letters & charity jargon
-    (re.compile(r"\b501\(c\)\(3\)\s+charit(y|ies)\b", re.I), r"tax-exempt charit\1"),
-    (re.compile(r"\b501\(c\)\(3\)\b", re.I), "tax-exempt charity"),
-    (re.compile(r"\bPart\s+VII-A\b", re.I), "executive & board pay list"),
-    (re.compile(r"\bPart\s+VII-B\s+contractor\s+list\b", re.I), "top outside contractors list"),
-    (re.compile(r"\bPart\s+VII-B\b", re.I), "top outside contractors list"),
-    (re.compile(r"\bSchedule\s+I\b", re.I), "grants passed along to other groups"),
-    (re.compile(r"\bSchedule\s+L\s+related-party\s+disclosures?\b", re.I), "insider & family business deals list"),
-    (re.compile(r"\bIRS\s+Schedule\s+L\s+Insider\s+Deal\b", re.I), "Insider & Family Business Deal"),
-    (re.compile(r"\bSchedule\s+L\s+insider\s+deal(s?)\b", re.I), r"insider & family business deal\1"),
-    (re.compile(r"\bSchedule\s+R\s+affiliate\s+filings\b", re.I), "sister & subsidiary companies list"),
-    (re.compile(r"\(Schedule\s+F\)", re.I), "(IRS overseas report)"),
-    (re.compile(r"\(Line\s+11g\)", re.I), "(outside consultants)"),
-    (re.compile(r"\bIRS\s+Part\s+VII\s*/\s*FFATA\b", re.I), "IRS & federal pay filings"),
-    (re.compile(r"\bFFATA\s+filings\b", re.I), "federal contractor pay filings"),
-    (re.compile(r"\bmanagement\s+and\s+general\s+(?:expenses|overhead)\b", re.I), "headquarters & admin overhead"),
-    (re.compile(r"\bNICRA\b", re.I), "overhead markup rate"),
-    (re.compile(r"\bpass-through\s+accounts?\b", re.I), "middleman bank accounts"),
-    (re.compile(r"\bpass-through\b", re.I), "middleman transfer"),
-    (re.compile(r"'Miscellaneous\s+Foreign\s+Awardees'", re.I), "'recipient name hidden on public government records'"),
-    (re.compile(r"\btranches\b", re.I), "installments"),
-    (re.compile(r"\btranche\b", re.I), "installment"),
-    (re.compile(r"\bon-budget\s+Afghan\s+ministries\b", re.I), "Afghan government accounts directly"),
-    (re.compile(r"\boff-budget\s+through\b", re.I), "around the regime through"),
-    (re.compile(r"\boff-budget\s+humanitarian\b", re.I), "non-government humanitarian"),
-    (re.compile(r"\boff-budget\b", re.I), "outside government accounts"),
-    (re.compile(r"\bcloseout\s+mod\b", re.I), "closeout paperwork"),
-    (re.compile(r"\bfunding\s+mods\b", re.I), "funding additions"),
-    (re.compile(r"\bcost-recovery\s+treasury\s+(?:fees|basis)\b", re.I), "at-cost bank handling fees"),
-    (re.compile(r"\bcost-recovery\s+financial\s+trustee\b", re.I), "at-cost bank escrow holder"),
-    (re.compile(r"\bresidual\s+Afghan\s+funds\b", re.I), "leftover Afghan funds"),
-    (re.compile(r"\bresidual\s+funds\b", re.I), "leftover funds"),
-    (re.compile(r"\bdelayed\s+executive\s+coup\s+certifications\b", re.I), "slow White House coup rulings"),
-    (re.compile(r"\bcheckpoint/FX\s+diversion\s+risks?\b", re.I), "checkpoint tolls and currency-exchange skimming"),
-    (re.compile(r"\bcheckpoint\s+or\s+FX\s+diversion\s+risk\b", re.I), "checkpoint tolls and currency-exchange skimming"),
-    (re.compile(r"\bverification\s+gaps\b", re.I), "double-checking gaps"),
-    (re.compile(r"\bnotwithstanding\s+authorities\b", re.I), "emergency-aid exceptions"),
-    (re.compile(r"'notwithstanding'\s+humanitarian", re.I), "emergency humanitarian"),
-    (re.compile(r"\bnom\b", re.I), "original-year $"),
-    # World Bank & UN multilateral jargon
-    (re.compile(r"\bFinancial\s+Intermediary\s+Fund\s*\(FIF\)\s+trustee\b", re.I), "bank escrow trustee"),
-    (re.compile(r"\bFinancial\s+Intermediary\s+Funds?\s*\(FIFs?\)", re.I), "World Bank escrow accounts"),
-    (re.compile(r"\bFinancial\s+Intermediary\s+Fund\b", re.I), "World Bank escrow account"),
-    (re.compile(r"\bFIF\s+trustee\s+accounts?\b", re.I), "World Bank escrow accounts"),
-    (re.compile(r"\bFIF\s+trustee\b", re.I), "Bank Escrow Account"),
-    (re.compile(r"\bPandemic\s+Fund\s+FIF\b", re.I), "Pandemic Fund escrow account"),
-    (re.compile(r"\bPandemic\s+Preparedness\s*&\s*Response\s+FIF\b", re.I), "Pandemic Preparedness & Response Escrow Fund"),
-    (re.compile(r"\bSovereign\s+Reimbursement\b", re.I), "Direct Gov. Payroll"),
-    # Statutory & contract codes
-    (re.compile(r"\s*\(P\.L\.\s*117-128\)", re.I), ""),
-    (re.compile(r"\bSection\s+7008\s+Coup\s+State\b", re.I), "Post-Coup Military Junta"),
-    (re.compile(r"\bSection\s+7008\b", re.I), "U.S. anti-coup aid law"),
-    (re.compile(r"\bIRC\s+Section\s+409\(o\)", re.I), "federal ESOP payout rules"),
-    (re.compile(r"\bForeign\s+Aid\s+Transparency\s+Act\s*\(FATAA\)", re.I), "2016 federal aid-transparency law"),
-    (re.compile(r"\bState\s+19\.510\s+and\s+HHS\s+ORR\b", re.I), "State Dept. and HHS refugee resettlement grants"),
-    (re.compile(r"\bMod\s+P00023\b", re.I), "An Aug 15, 2025 contract update"),
-    (re.compile(r"\bPY2025\s+Form\s+5500\b", re.I), "2025 Labor Dept. Filing"),
-    (re.compile(r"\bForm\s+5500\b", re.I), "Labor Dept. retirement filing"),
-    (re.compile(r"\bUSAspending\s+prime\s+awards\b", re.I), "federal award records"),
-]
 
-# First-mention-per-card Cast of Characters rules:
-# Tuple: (cast_key, compiled_regex, first_mention_replacement)
-# Each cast_key expands AT MOST ONCE per card/dossier (count=1) so repeat mentions stay breezy!
-# Longest-match ordering & strict case sensitivity on `PEACE` prevent false matches ('Peace Corps').
-_CAST_FIRST_MENTION_RULES: list[tuple[str, re.Pattern[str], str]] = [
-    # Inspectors General (longest match FIRST before standalone OIG)
-    ("USAID_OIG", re.compile(r"(?<!\()\bUSAID\s+OIG\b(?!\))"), "🚨 USAID Internal Watchdog (OIG)"),
-    ("STATE_OIG", re.compile(r"(?<!\()\bState\s+OIG\b(?!\))"), "🚨 State Dept. Internal Watchdog (OIG)"),
-    ("HHS_OIG", re.compile(r"(?<!\()\bHHS\s+OIG\b(?!\))"), "🚨 Health Dept. Internal Watchdog (OIG)"),
-    # GAO (handle possessive cleanly before bare GAO)
-    ("GAO", re.compile(r"(?<!\()\bGAO's\b(?!\))"), "the 🔍 Congressional Watchdog's (GAO)"),
-    ("GAO", re.compile(r"(?<!\()\bGAO\b(?!\))"), "🔍 Congress's Watchdog (GAO)"),
-    # SIGAR (explicit \uFE0F color variation selector)
-    ("SIGAR", re.compile(r"(?<!\()\bSIGAR's\b(?!\))"), "the \U0001F6E1\uFE0F Afghanistan Aid Watchdog's (SIGAR)"),
-    ("SIGAR", re.compile(r"(?<!\()\bSIGAR\b(?!\))"), "\U0001F6E1\uFE0F Afghanistan Aid Watchdog (SIGAR)"),
-    # DOGE (noun phrase wall/tracker vs actor team; explicit \uFE0F on scissors)
-    ("DOGE", re.compile(r"\bDOGE\s+(?:receipt|termination)\s+wall\b", re.I), "\u2702\uFE0F 2025 Federal Cuts Tracker (DOGE)"),
-    ("DOGE", re.compile(r"(?<!\()\bDOGE's\b(?!\))"), "the \u2702\uFE0F 2025 Federal Cuts Team's (DOGE)"),
-    ("DOGE", re.compile(r"(?<!\()\bDOGE\b(?!\))"), "\u2702\uFE0F 2025 Federal Cuts Team (DOGE)"),
-    # PEACE — strictly CASE-SENSITIVE so 'Peace Corps' / 'peace talks' NEVER match!
-    ("PEACE", re.compile(r"\bUkraine(?:'s)?\s+PEACE(?:\s+(?:payroll\s+fund|budget\s+support|trust\s+fund|fund))?\b"), "🇺🇦 Ukraine Gov Payroll & Pension Fund (PEACE)"),
-    ("PEACE", re.compile(r"(?<!\()\bPEACE(?:\s+(?:reimbursements|budget-support\s+data|trust\s+fund|fund))?\b(?!\))"), "🇺🇦 Ukraine Gov Payroll & Pension Fund (PEACE)"),
-    # ARTF (explicit \uFE0F on classical building)
-    ("ARTF", re.compile(r"\bAfghanistan's\s+ARTF\b", re.I), "\U0001F3DB\uFE0F Afghan Reconstruction Fund (ARTF)"),
-    ("ARTF", re.compile(r"\bWorld\s+Bank\s*\(ARTF\)", re.I), "\U0001F3DB\uFE0F World Bank Afghan Fund (ARTF)"),
-    ("ARTF", re.compile(r"(?<!\()\bARTF\b(?!\))"), "\U0001F3DB\uFE0F Afghan Reconstruction Fund (ARTF)"),
-    # World Bank IBRD / IDA
-    ("IBRD", re.compile(r"(?<!\()\b(?:IBRD\s*/\s*IDA|IBRD)\b(?!\))"), "🏦 World Bank (IBRD)"),
-    # Gavi (handle possessive + consume optional ", the Vaccine Alliance")
-    ("GAVI", re.compile(r"(?<!\()\bGavi's\b(?!\))"), "💉 Global Vaccine Alliance's (Gavi)"),
-    ("GAVI", re.compile(r"(?<!\()\bGavi(?:,\s+the\s+Vaccine\s+Alliance)?\b(?!\))"), "💉 Global Vaccine Alliance (Gavi)"),
-    # ESOP (consume optional 'stock' phrases cleanly)
-    ("ESOP", re.compile(r"\bappraised\s+ESOP\s+stock\b", re.I), "👷 Employee Retirement Stock Plan (ESOP)"),
-    ("ESOP", re.compile(r"\bESOP\s+drop\b", re.I), "👷 Employee Retirement Stock Plan (ESOP) drop"),
-    ("ESOP", re.compile(r"(?<!\()\bESOPs?\b(?!\))"), "👷 Employee Retirement Stock Plan (ESOP)"),
-    # FOIA (consume trailing 'request(s)' or 'targets' to avoid stutters!)
-    ("FOIA", re.compile(r"\bFOIA\s+targets\b", re.I), "📂 Public-Records Targets (FOIA)"),
-    ("FOIA", re.compile(r"(?<!\()\bFOIA(?:\s+requests?)?\b(?!\))", re.I), "📂 Public-Records Request (FOIA)"),
-    # IRS Form 990 (consume trailing 'returns?' / 'filings?' to avoid stutters!)
-    ("FORM990", re.compile(r"\b(?:IRS\s+)?Form\s+990(?:\s+(?:returns?|filings?))?\b", re.I), "🧾 Nonprofit Tax Filing (IRS 990)"),
-    # Single Audit & Independent CPA Auditors (📋 / 🧮 — NEVER ✅ green checkmark!)
-    ("CPA_AUDIT", re.compile(r"\bIndependent\s+CPA\s+auditors\b", re.I), "🧮 Independent CPA Auditors"),
-    ("SINGLE_AUDIT", re.compile(r"\b(?:federal\s+)?Single\s+Audits?\b", re.I), "📋 Federal Grant Audit (Single Audit)"),
-    # Political giving & Lobbying
-    ("SUPER_PAC", re.compile(r"(?<!\()\bSuper\s+PACs?\b(?!\))", re.I), "📣 Unlimited-Donations Political Group (Super PAC)"),
-    ("FEC", re.compile(r"(?<!\()\bFEC\b(?!\))"), "🗳️ Federal Campaign Records (FEC)"),
-    ("SENATE_LDA", re.compile(r"\bSenate\s+LDA(?:\s+(?:lobbying\s+)?filings?)?\b", re.I), "\U0001F3DB\uFE0F Senate Lobbying Filings"),
-    # Multilateral & Domestic Agencies
-    ("CGIAR", re.compile(r"(?<!\()\bCGIAR\b(?!\))"), "🌱 Global Crop Research Fund (CGIAR)"),
-    ("GPE", re.compile(r"(?<!\()\bGPE\b(?!\))"), "📚 Global Education Fund (GPE)"),
-    ("WFP", re.compile(r"(?<!\()\bWFP\b(?!\))"), "🌾 UN World Food Programme (WFP)"),
-    ("HHS", re.compile(r"(?<!\()\bHHS\b(?!\))"), "🏥 U.S. Health Dept. (HHS)"),
-    # USAspending (never match inside a URL like https://www.usaspending.gov)
-    ("USASPENDING", re.compile(r"(?<!/)(?<!\.)\bUSAspending(?:\.gov)?\b(?!/)"), "💵 Official Federal Spending Ledger (USAspending.gov)"),
-]
+def _is_badge_wrapped(text: str, start: int, end: int) -> bool:
+    """Return True only when the matched span sits directly inside '(...)'."""
+    return start > 0 and end < len(text) and text[start - 1] == "(" and text[end] == ")"
 
-# Concise reader glossary exposed via GET /api/glossary and rendered in the UI Plain-Terms Key
+
+def _apply_case(
+    source: str,
+    replacement: str,
+    before: str,
+    *,
+    proper_trigger: bool,
+) -> str:
+    if not replacement or not replacement[0].islower():
+        return replacement
+    should_cap = bool(_CLAUSE_START_RE.search(before)) if proper_trigger else source[0].isupper()
+    return replacement[0].upper() + replacement[1:] if should_cap else replacement
+
+
+# Ordered registry: each canonical cast_id expands at most once per card/block.
+# Earliest character offset wins per card; ties at the same offset break by longest match.
+CAST_REGISTRY: OrderedDict[str, tuple[CastVariant, ...]] = OrderedDict(
+    [
+        # --- Watchdogs (agency-specific OIGs run ahead of generic OIG) ---
+        (
+            "USAID_OIG",
+            (
+                CastVariant(
+                    re.compile(r"(?P<det>\b[Tt]he\s+)?\bUSAID\s+OIG's\b"),
+                    "🚨 USAID Internal Watchdog's (USAID OIG)",
+                    "USAID Office of Inspector General (USAID OIG)",
+                    is_possessive=True,
+                ),
+                CastVariant(
+                    re.compile(r"\bUSAID(?:'s)?\s+OIG\b"),
+                    "🚨 USAID Internal Watchdog (USAID OIG)",
+                    "USAID Office of Inspector General (USAID OIG)",
+                ),
+            ),
+        ),
+        (
+            "STATE_OIG",
+            (
+                CastVariant(
+                    re.compile(r"\bState(?:\s+Dept\.?)?\s+OIG\b"),
+                    "🚨 State Dept. Internal Watchdog (State OIG)",
+                    "Department of State Office of Inspector General (State OIG)",
+                ),
+            ),
+        ),
+        (
+            "HHS_OIG",
+            (
+                CastVariant(
+                    re.compile(r"\bHHS\s+OIG\b"),
+                    "🚨 Health Dept. Internal Watchdog (HHS OIG)",
+                    "HHS Office of Inspector General (HHS OIG)",
+                ),
+            ),
+        ),
+        (
+            "OIG_GENERIC",
+            (
+                CastVariant(
+                    re.compile(r"\bOIG\b"),
+                    "🚨 Internal Watchdog (OIG)",
+                    "Office of Inspector General (OIG)",
+                ),
+            ),
+        ),
+        (
+            "GAO",
+            (
+                CastVariant(
+                    re.compile(r"(?P<det>\b[Tt]he\s+)?\bGAO's\b"),
+                    "🔍 Congressional Watchdog's (GAO)",
+                    "U.S. Government Accountability Office (GAO)",
+                    is_possessive=True,
+                ),
+                CastVariant(
+                    re.compile(r"\bGAO\b"),
+                    "🔍 Congress's Watchdog (GAO)",
+                    "U.S. Government Accountability Office (GAO)",
+                ),
+            ),
+        ),
+        (
+            "SIGAR",
+            (
+                CastVariant(
+                    re.compile(r"(?P<det>\b[Tt]he\s+)?\bSIGAR's\b"),
+                    f"{SHIELD} Afghanistan Aid Watchdog's (SIGAR)",
+                    "Special Inspector General for Afghanistan Reconstruction (SIGAR)",
+                    is_possessive=True,
+                ),
+                CastVariant(
+                    re.compile(r"\bSIGAR\b"),
+                    f"{SHIELD} Afghanistan Aid Watchdog (SIGAR)",
+                    "Special Inspector General for Afghanistan Reconstruction (SIGAR)",
+                ),
+            ),
+        ),
+        (
+            "DOGE",
+            (
+                CastVariant(
+                    re.compile(r"(?P<det>\b[Tt]he\s+)?\bDOGE's\b"),
+                    f"{SCISSORS} 2025 Federal Cuts Team's (DOGE)",
+                    "Department of Government Efficiency (DOGE)",
+                    is_possessive=True,
+                ),
+                CastVariant(
+                    re.compile(r"\bDOGE\b"),
+                    f"{SCISSORS} 2025 Federal Cuts Team (DOGE)",
+                    "Department of Government Efficiency (DOGE)",
+                ),
+            ),
+        ),
+        # --- Multilateral Funds & Agencies (case-sensitive on PEACE/ARTF; no bare IDA) ---
+        (
+            "PEACE",
+            (
+                CastVariant(
+                    re.compile(
+                        r"\bUkraine(?:'s)?\s+PEACE(?:\s+(?:payroll\s+fund|budget\s+support|[Tt]rust\s+[Ff]und|[Ff]und))?\b"
+                    ),
+                    "🇺🇦 Ukraine Gov Payroll & Pension Fund (PEACE)",
+                    "World Bank Public Expenditures for Administrative Capacity Endurance (PEACE)",
+                ),
+                CastVariant(
+                    re.compile(r"\bPEACE(?:\s+(?:[Tt]rust\s+[Ff]und|[Ff]und))?\b"),
+                    "🇺🇦 Ukraine Gov Payroll & Pension Fund (PEACE)",
+                    "World Bank Public Expenditures for Administrative Capacity Endurance (PEACE)",
+                ),
+            ),
+        ),
+        (
+            "ARTF",
+            (
+                CastVariant(
+                    re.compile(r"\bAfghanistan's\s+ARTF\b"),
+                    f"{CLASSICAL_BLDG} Afghan Reconstruction Fund (ARTF)",
+                    "World Bank Afghanistan Reconstruction Trust Fund (ARTF)",
+                ),
+                CastVariant(
+                    re.compile(r"\bARTF(?:\s+(?:[Tt]rust\s+[Ff]und|[Ff]und))?\b"),
+                    f"{CLASSICAL_BLDG} Afghan Reconstruction Fund (ARTF)",
+                    "World Bank Afghanistan Reconstruction Trust Fund (ARTF)",
+                ),
+            ),
+        ),
+        (
+            "WORLD_BANK_IBRD",
+            (
+                CastVariant(
+                    re.compile(r"\bIBRD\s*/\s*IDA\b"),
+                    "🏦 World Bank (IBRD / IDA)",
+                    "International Bank for Reconstruction & Development / IDA",
+                ),
+                CastVariant(
+                    re.compile(r"\bIBRD\b"),
+                    "🏦 World Bank (IBRD)",
+                    "International Bank for Reconstruction and Development (IBRD)",
+                ),
+            ),
+        ),
+        (
+            "GAVI",
+            (
+                CastVariant(
+                    re.compile(r"(?P<det>\b[Tt]he\s+)?\b(?:Gavi|GAVI)'s\b"),
+                    "💉 Global Vaccine Alliance's (Gavi)",
+                    "Gavi, the Vaccine Alliance",
+                    is_possessive=True,
+                ),
+                CastVariant(
+                    re.compile(r"\b(?:Gavi|GAVI)(?:,\s+the\s+Vaccine\s+Alliance|\s+Alliance)?\b"),
+                    "💉 Global Vaccine Alliance (Gavi)",
+                    "Gavi, the Vaccine Alliance",
+                ),
+            ),
+        ),
+        (
+            "WFP",
+            (
+                CastVariant(
+                    re.compile(r"\bWFP\b"),
+                    "🌾 UN World Food Programme (WFP)",
+                    "United Nations World Food Programme (WFP)",
+                ),
+            ),
+        ),
+        (
+            "CGIAR",
+            (
+                CastVariant(
+                    re.compile(r"\bCGIAR(?:\s+(?:trust\s+)?funds?)?\b"),
+                    "🌱 Global Crop Research Fund (CGIAR)",
+                    "CGIAR Global Agricultural Research Partnership",
+                ),
+            ),
+        ),
+        (
+            "GPE",
+            (
+                CastVariant(
+                    re.compile(r"\bGPE\b"),
+                    "📚 Global Education Fund (GPE)",
+                    "Global Partnership for Education (GPE)",
+                ),
+            ),
+        ),
+        # --- Records, Tax Filings, Audits & Political Ledgers ---
+        (
+            "FOIA",
+            (
+                CastVariant(
+                    re.compile(r"\bFOIA\s+[Rr]equests\b"),
+                    "📂 Public-Records Requests (FOIA)",
+                    "Freedom of Information Act (FOIA) requests",
+                ),
+                CastVariant(
+                    re.compile(r"\bFOIA(?:\s+[Rr]equest)?\b"),
+                    "📂 Public-Records Request (FOIA)",
+                    "Freedom of Information Act (FOIA)",
+                ),
+            ),
+        ),
+        (
+            "IRS_990",
+            (
+                CastVariant(
+                    re.compile(
+                        r"\b(?:IRS\s+)?Form\s+990s\b"
+                        r"|\b(?:IRS\s+)?(?:Form\s+)?990\s+(?:returns|filings)\b"
+                    ),
+                    "🧾 Nonprofit Tax Filings (IRS 990)",
+                    "IRS Form 990 Return of Organization Exempt From Income Tax",
+                ),
+                CastVariant(
+                    re.compile(
+                        r"\b(?:IRS\s+)?Form\s+990(?:\s+(?:return|filing))?\b"
+                        r"|\bIRS\s+990(?:\s+(?:return|filing))?\b"
+                    ),
+                    "🧾 Nonprofit Tax Filing (IRS 990)",
+                    "IRS Form 990 Return of Organization Exempt From Income Tax",
+                ),
+            ),
+        ),
+        (
+            "SINGLE_AUDIT",
+            (
+                CastVariant(
+                    re.compile(r"\b(?:federal\s+)?Single\s+Audits\b"),
+                    "📋 Federal Grant Audits (Single Audit)",
+                    "2 CFR Part 200 Subpart F Single Audit",
+                ),
+                CastVariant(
+                    re.compile(r"\b(?:federal\s+)?Single\s+Audit(?:\s+(?:reports?|filings?))?\b"),
+                    "📋 Federal Grant Audit (Single Audit)",
+                    "2 CFR Part 200 Subpart F Single Audit",
+                ),
+            ),
+        ),
+        (
+            "CPA_AUDITORS",
+            (
+                CastVariant(
+                    re.compile(r"\b(?:[Ii]ndependent\s+)?CPA\s+auditors\b"),
+                    "🧮 Independent CPA Auditors",
+                    "Independent Certified Public Accountant (CPA) auditors",
+                ),
+            ),
+        ),
+        (
+            "HHS",
+            (
+                CastVariant(
+                    re.compile(r"\bHHS\b"),
+                    "🏥 U.S. Health Dept. (HHS)",
+                    "U.S. Department of Health and Human Services (HHS)",
+                ),
+            ),
+        ),
+        (
+            "SENATE_LDA",
+            (
+                CastVariant(
+                    re.compile(
+                        r"\bSenate\s+LDA(?:\s+(?:lobbying\s+)?(?:filings?|disclosures?))?\b"
+                    ),
+                    f"{CLASSICAL_BLDG} Senate Lobbying Filings (LDA)",
+                    "Lobbying Disclosure Act (Senate LDA) filings",
+                ),
+            ),
+        ),
+        (
+            "SUPER_PAC",
+            (
+                CastVariant(
+                    re.compile(r"\bSuper\s+PACs\b"),
+                    "📣 Unlimited-Donations Political Groups (Super PACs)",
+                    "Independent-expenditure-only political committees (Super PACs)",
+                ),
+                CastVariant(
+                    re.compile(r"\bSuper\s+PAC\b"),
+                    "📣 Unlimited-Donations Political Group (Super PAC)",
+                    "Independent-expenditure-only political committee (Super PAC)",
+                ),
+            ),
+        ),
+        (
+            "FEC",
+            (
+                CastVariant(
+                    re.compile(r"\bFEC(?:\s+(?:filings?|records?))?\b"),
+                    f"{BALLOT} Federal Campaign Records (FEC)",
+                    "Federal Election Commission (FEC) contributor records",
+                ),
+            ),
+        ),
+        (
+            "ESOP",
+            (
+                CastVariant(
+                    re.compile(r"(?<!appraised\s)\bESOPs?(?:\s+plans?)?\b(?!\s+stock)"),
+                    "👷 Employee Retirement Stock Plan (ESOP)",
+                    "Employee Stock Ownership Plan (ESOP)",
+                ),
+            ),
+        ),
+        (
+            "USASPENDING",
+            (
+                CastVariant(
+                    re.compile(r"(?<!/)(?<!\.)\bUSAspending(?:\.gov)?\b(?!/)"),
+                    "💵 Official Federal Spending Ledger (USAspending.gov)",
+                    "USAspending.gov federal award ledger",
+                ),
+            ),
+        ),
+        (
+            "UEI",
+            (
+                CastVariant(
+                    re.compile(r"\bUEI\b"),
+                    "Contractor ID (UEI)",
+                    "SAM.gov Unique Entity Identifier (UEI)",
+                ),
+            ),
+        ),
+    ]
+)
+
+JARGON_RULES: tuple[JargonRule, ...] = (
+    # --- Federal agency code combinations ---
+    JargonRule(
+        re.compile(r"\(\s*USAID\s*\(?072\)?\s*\+\s*State(?:\s+Dept\.?)?\s*\(?019\)?\s*\)", re.IGNORECASE),
+        "(USAID and the U.S. State Department)",
+        "USAID (072) + Department of State (019)",
+    ),
+    JargonRule(
+        re.compile(r"\bUSAID\s*\(?072\)?\s*\+\s*State(?:\s+Dept\.?)?\s*\(?019\)?", re.IGNORECASE),
+        "USAID & U.S. State Department",
+        "USAID (072) + Department of State (019)",
+    ),
+    JargonRule(
+        re.compile(r"\bState\s+Department\s*\(019,\s*not\s+USAID\s*072\)", re.IGNORECASE),
+        "U.S. State Department (not USAID)",
+        "Department of State (019), excluding USAID (072)",
+    ),
+    JargonRule(
+        re.compile(r"\bState\s+Department\s*\(019\)", re.IGNORECASE),
+        "U.S. State Department",
+        "Department of State (agency code 019)",
+    ),
+    JargonRule(
+        re.compile(r"\bState\s+Dept\.?\s*\(019\)", re.IGNORECASE),
+        "U.S. State Dept.",
+        "Department of State (agency code 019)",
+    ),
+    JargonRule(
+        re.compile(r"\bState\s*\(019\)|\bState\s+019\b", re.IGNORECASE),
+        "U.S. State Dept.",
+        "Department of State (agency code 019)",
+    ),
+    JargonRule(
+        re.compile(r"\bUSAID\s*\(072\)|\bUSAID\s+072\b", re.IGNORECASE),
+        "USAID",
+        "U.S. Agency for International Development (agency code 072)",
+    ),
+    JargonRule(
+        re.compile(r"\bDFC\s*/\s*OPIC\s*\(077\)|\bDFC\s*\(077\)|\bDFC\s+077\b", re.IGNORECASE),
+        "U.S. Development Finance Corp.",
+        "U.S. International Development Finance Corporation (agency code 077)",
+    ),
+    # --- Treasury File C & payment tracking ---
+    JargonRule(
+        re.compile(r"\bTreasury\s+File\s+C\s+Actual\s+Outlays\b", re.IGNORECASE),
+        "cash actually paid out by the Treasury",
+        "Treasury File C Actual Outlays",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bActual\s+Outlays\s*\(File\s*C\)", re.IGNORECASE),
+        "Cash Actually Paid Out",
+        "Treasury File C Actual Outlays",
+    ),
+    JargonRule(
+        re.compile(r"\b(?:recorded|actual)\s+Treasury\s+File\s+C\s+outlays\b", re.IGNORECASE),
+        "cash actually paid out by the Treasury",
+        "Treasury File C Actual Outlays",
+    ),
+    JargonRule(
+        re.compile(r"\bFile\s+C\s+outlays\b", re.IGNORECASE),
+        "cash actually paid out",
+        "Treasury File C outlays",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bActual\s*/\s*Eff\.\s*Outlays\b", re.IGNORECASE),
+        "Cash Paid Out",
+        "Treasury File C / Effective Outlays",
+    ),
+    JargonRule(
+        re.compile(r"\bDATA\s+Act\s+File\s+C\s+reporting\b", re.IGNORECASE),
+        "2017 federal payment-tracking rules",
+        "DATA Act File C outlay reporting",
+    ),
+    JargonRule(
+        re.compile(r"\bPre-2017\s+File\s+C\s+reporting\s+(?:era|gap)\b", re.IGNORECASE),
+        "before 2017 payment tracking began",
+        "Pre-2017 DATA Act File C reporting gap",
+    ),
+    JargonRule(
+        re.compile(r"\bpre-File\s+C\s+era\b", re.IGNORECASE),
+        "before 2017 payment tracking",
+        "Pre-2017 File C reporting era",
+    ),
+    JargonRule(
+        re.compile(r"\bFAIN:\s*", re.IGNORECASE),
+        "Federal Award ID: ",
+        "Federal Award Identification Number (FAIN)",
+    ),
+    # --- Preserved domain phrases ---
+    JargonRule(
+        re.compile(r"\(\s*\$0(?:\.00)?\s+obligated\s+after\b", re.IGNORECASE),
+        "(not a single new dollar added after",
+        "$0 in post-cutoff federal obligations",
+    ),
+    JargonRule(
+        re.compile(r"\$0(?:\.00)?\s+was\s+obligated\s+after\b", re.IGNORECASE),
+        "$0 in new money was promised after",
+        "$0 in post-cutoff federal obligations",
+    ),
+    JargonRule(
+        re.compile(r"\$0(?:\.00)?\s+obligated\s+after\b", re.IGNORECASE),
+        "$0 in new money promised after",
+        "$0 in post-cutoff federal obligations",
+    ),
+    JargonRule(
+        re.compile(r"\bappraised\s+ESOP\s+stock\b", re.IGNORECASE),
+        "employee retirement stock",
+        "Appraised Employee Stock Ownership Plan (ESOP) shares",
+    ),
+    JargonRule(
+        re.compile(r"\bcost-recovery\s+treasury\s+(?:fees|basis)\b", re.IGNORECASE),
+        "at-cost bank handling fees",
+        "World Bank FIF cost-recovery trustee administration fees",
+    ),
+    JargonRule(
+        re.compile(r"\bcost-recovery\s+financial\s+trustee\b", re.IGNORECASE),
+        "at-cost bank escrow holder",
+        "World Bank FIF cost-recovery financial trustee",
+    ),
+    JargonRule(
+        re.compile(r"\bdelayed\s+executive\s+coup\s+certifications\b", re.IGNORECASE),
+        "slow White House coup rulings",
+        "Delayed Section 7008 executive coup determinations",
+    ),
+    JargonRule(
+        re.compile(r"\bcheckpoint(?:/|\s+or\s+)FX\s+diversion\s+risks?\b", re.IGNORECASE),
+        "checkpoint tolls and currency-exchange skimming",
+        "Checkpoint taxation and official-rate FX conversion diversion",
+    ),
+    JargonRule(
+        re.compile(r"\bcloseout\s+mods?\b", re.IGNORECASE),
+        "closeout paperwork",
+        "Contract/grant closeout modifications",
+    ),
+    JargonRule(
+        re.compile(r"\bfunding\s+mods\b", re.IGNORECASE),
+        "funding additions",
+        "Award funding modifications",
+    ),
+    JargonRule(
+        re.compile(r"\bresidual\s+Afghan\s+funds\b", re.IGNORECASE),
+        "leftover Afghan funds",
+        "Residual unexpended Afghan award balances",
+    ),
+    JargonRule(
+        re.compile(r"\bresidual\s+funds\b", re.IGNORECASE),
+        "leftover funds",
+        "Residual unexpended award balances",
+    ),
+    # --- Budget, credit-limit & inflation terms ---
+    JargonRule(
+        re.compile(r"\bde-obligated\b", re.IGNORECASE),
+        "canceled from the unspent tab",
+        "De-obligated (unspent obligated authority canceled in Treasury)",
+    ),
+    JargonRule(
+        re.compile(r"\bde-obligations?\b", re.IGNORECASE),
+        "unspent-funding cancellation",
+        "De-obligation (31 U.S.C. § 1501 reduction of unspent obligation)",
+    ),
+    JargonRule(
+        re.compile(r"\bunliquidated\s+obligations?(?:\s*\(ULO\))?\b|\bULO\b"),
+        "promised money still sitting unspent (ULO)",
+        "Unliquidated Obligations (ULO)",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bunfunded\s+(?:multi-year\s+|option\s+|TEC\s+)?(?:ceilings?|caps?)\b|\bunused\s+ceiling\b|\bunexercised\s+options?\b", re.IGNORECASE),
+        "unused credit-limit headroom (money never put in the account)",
+        "Unfunded award/option ceiling (TEC / Base and All Options)",
+    ),
+    JargonRule(
+        re.compile(r"\bpaper\s+maximum\s+ceilings?\b|\b(?:award|paper|contract)\s+ceilings?\b|\bbase\s+and\s+all\s+options\b", re.IGNORECASE),
+        "maximum spending cap (credit limit, not funded cash)",
+        "Total Estimated Cost (TEC) / Base and All Options Value",
+    ),
+    JargonRule(
+        re.compile(r"\bNominal\s+Obligated\b", re.IGNORECASE),
+        "Promised (Original-Year $)",
+        "Nominal Obligated USD (unadjusted for inflation)",
+    ),
+    JargonRule(
+        re.compile(r"\bTotal\s+Nominal\b", re.IGNORECASE),
+        "Total (Original-Year $)",
+        "Total Nominal USD",
+    ),
+    JargonRule(
+        re.compile(r"\bVisible\s+WB\s+Nominal\b", re.IGNORECASE),
+        "World Bank (Original-Year $)",
+        "Visible World Bank Nominal USD",
+    ),
+    JargonRule(
+        re.compile(r"\bNominal\s*\+\s*actual\s+Treasury\s+cash\s+paid\s+out\b", re.IGNORECASE),
+        "Original-Year $ vs. Cash Paid Out",
+        "Nominal Obligations vs. Actual Treasury Outlays",
+    ),
+    JargonRule(
+        re.compile(r"\bNominal:\s*", re.IGNORECASE),
+        "Original-Year $: ",
+        "Nominal (unadjusted) USD",
+    ),
+    JargonRule(
+        re.compile(r"\bOutlays:\s*", re.IGNORECASE),
+        "Cash Paid Out: ",
+        "Treasury File C Outlays",
+    ),
+    JargonRule(
+        re.compile(r"\b2026\s+CPI-Adjusted\b", re.IGNORECASE),
+        "Today's Dollars (Inflation-Adjusted)",
+        "Constant 2026 CPI-Adjusted USD",
+    ),
+    JargonRule(
+        re.compile(r"\bnominal\s+(?:USD|dollars?)\b", re.IGNORECASE),
+        "original-year dollars (not adjusted for inflation)",
+        "Nominal (unadjusted) USD",
+    ),
+    JargonRule(
+        re.compile(r"\bnet\s+nominal\s+obligations\b", re.IGNORECASE),
+        "new funding promised (original-year dollars)",
+        "Net nominal federal obligations",
+    ),
+    JargonRule(
+        re.compile(r"\bnominal\s+obligations\b", re.IGNORECASE),
+        "promised funding (original-year dollars)",
+        "Nominal federal obligations",
+    ),
+    JargonRule(
+        re.compile(r"\bactual\s+outlays\b|\bcumulative\s+outlays\b", re.IGNORECASE),
+        "cash actually paid out",
+        "Treasury File C cumulative outlays",
+    ),
+    JargonRule(
+        re.compile(r"\bUSAID\s+Disbursed\b"),
+        "USAID Paid Out",
+        "USAID Disbursed Outlays",
+    ),
+    JargonRule(
+        re.compile(r"\b100%\s+disbursed\b|\bfully\s+disbursed\b", re.IGNORECASE),
+        "100% paid out",
+        "100% disbursed from Treasury",
+    ),
+    JargonRule(
+        re.compile(r"\bdisbursed\s+cash\b", re.IGNORECASE),
+        "cash paid out",
+        "Disbursed Treasury cash",
+    ),
+    JargonRule(
+        re.compile(r"\bdisbursed\b", re.IGNORECASE),
+        "paid out",
+        "Disbursed / outlayed from Treasury",
+    ),
+    JargonRule(
+        re.compile(r"\bnever\s+obligated\b", re.IGNORECASE),
+        "never actually approved or funded",
+        "Never legally obligated onto the award ledger",
+    ),
+    JargonRule(
+        re.compile(r"\bever\s+obligated\s+onto\b", re.IGNORECASE),
+        "ever put onto",
+        "Legally obligated onto the award ledger",
+    ),
+    JargonRule(
+        re.compile(r"\bobligated\s+onto\b", re.IGNORECASE),
+        "put onto",
+        "Legally obligated onto the award ledger",
+    ),
+    JargonRule(
+        re.compile(r"\bpost-Assad\s+obligations\s+drop\b", re.IGNORECASE),
+        "post-Assad funding drops",
+        "Post-Assad federal obligations drop",
+    ),
+    JargonRule(
+        re.compile(r"\bpost-Assad\s+obligations\b", re.IGNORECASE),
+        "post-Assad funding",
+        "Post-Assad federal obligations",
+    ),
+    JargonRule(
+        re.compile(r"\bnew\s+USAID\s+obligations\b", re.IGNORECASE),
+        "new USAID funding",
+        "New USAID obligations",
+    ),
+    JargonRule(
+        re.compile(r"\bhistorical\s+obligations\b", re.IGNORECASE),
+        "earlier promised funding",
+        "Historical federal obligations",
+    ),
+    JargonRule(
+        re.compile(r"\bobligations\b", re.IGNORECASE),
+        "promised funding",
+        "Federal action obligations (31 U.S.C. § 1501)",
+    ),
+    JargonRule(
+        re.compile(r"\bobligated\b", re.IGNORECASE),
+        "promised",
+        "Legally obligated onto the award ledger",
+    ),
+    JargonRule(
+        re.compile(r"\bnominal\b", re.IGNORECASE),
+        "original-year dollars",
+        "Nominal (unadjusted for inflation)",
+    ),
+    JargonRule(
+        re.compile(r"\bnom\b", re.IGNORECASE),
+        "original-year $",
+        "Nominal (unadjusted for inflation)",
+    ),
+    JargonRule(
+        re.compile(r"\btranches\b", re.IGNORECASE),
+        "installments",
+        "Funding tranches",
+    ),
+    JargonRule(
+        re.compile(r"\btranche\b", re.IGNORECASE),
+        "installment",
+        "Funding tranche",
+    ),
+    JargonRule(
+        re.compile(r"\bcooperative\s+agreement\b", re.IGNORECASE),
+        "federal grant",
+        "Federal cooperative agreement",
+    ),
+    JargonRule(
+        re.compile(r"\bdelivery\s+order\b", re.IGNORECASE),
+        "individual purchase order",
+        "Federal delivery order",
+    ),
+    JargonRule(
+        re.compile(r"\bIDIQ\b|\bGWAC\b"),
+        "pre-approved vendor catalog",
+        "Indefinite Delivery / Indefinite Quantity (IDIQ) or GWAC vehicle",
+        proper_trigger=True,
+    ),
+    # --- Form 990 schedule letters & indirect-cost terms ---
+    JargonRule(
+        re.compile(r"\bSchedule\s+L\s+related-party\s+disclosures?\b", re.IGNORECASE),
+        "insider & family business deals list (Schedule L)",
+        "IRS Form 990 Schedule L (Transactions With Interested Persons)",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bIRS\s+Schedule\s+L\s+Insider\s+Deal\b", re.IGNORECASE),
+        "Insider & Family Business Deal (Schedule L)",
+        "IRS Form 990 Schedule L Insider Transaction",
+    ),
+    JargonRule(
+        re.compile(r"\bSchedule\s+L\s+insider\s+deals\b", re.IGNORECASE),
+        "insider & family business deals (Schedule L)",
+        "IRS Form 990 Schedule L Insider Deals",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bSchedule\s+L\s+insider\s+deal\b", re.IGNORECASE),
+        "insider & family business deal (Schedule L)",
+        "IRS Form 990 Schedule L Insider Deal",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bSchedule\s+L(?:\s+Part\s+IV)?\b"),
+        "insider & family business deals list (Schedule L)",
+        "IRS Form 990 Schedule L (Transactions With Interested Persons)",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bSchedule\s+R\s+affiliate\s+filings?\b", re.IGNORECASE),
+        "sister & subsidiary companies list (Schedule R)",
+        "IRS Form 990 Schedule R (Related Organizations)",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bSchedule\s+R(?:\s+Part\s+(?:I|II|IV))?\b"),
+        "sister & subsidiary companies list (Schedule R)",
+        "IRS Form 990 Schedule R (Related Organizations)",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bSchedule\s+I\b"),
+        "pass-along grants list (Schedule I)",
+        "IRS Form 990 Schedule I (Grants to Organizations)",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\(Schedule\s+F\)", re.IGNORECASE),
+        "(IRS overseas report)",
+        "IRS Form 990 Schedule F (Activities Outside the United States)",
+    ),
+    JargonRule(
+        re.compile(r"\(Line\s+11g\)", re.IGNORECASE),
+        "(outside consultants)",
+        "IRS Form 990 Part IX Line 11g (Other Fees for Services)",
+    ),
+    JargonRule(
+        re.compile(r"\bPart\s+VII-A\b"),
+        "executive & board pay list (Part VII-A)",
+        "IRS Form 990 Part VII Section A (Officers, Directors, Trustees)",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bPart\s+VII-B(?:\s+contractor\s+list)?\b"),
+        "top outside contractors list (Part VII-B)",
+        "IRS Form 990 Part VII Section B (Independent Contractors)",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bNICRA\b"),
+        "overhead markup fee (NICRA)",
+        "Negotiated Indirect Cost Rate Agreement (NICRA)",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\b501\(c\)\(3\)\s+charities\b", re.IGNORECASE),
+        "tax-exempt charities (501(c)(3))",
+        "Internal Revenue Code § 501(c)(3) public charities",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\b501\(c\)\(3\)\s+charity\b", re.IGNORECASE),
+        "tax-exempt charity (501(c)(3))",
+        "Internal Revenue Code § 501(c)(3) public charity",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\b501\(c\)\(3\)\b"),
+        "tax-exempt charity (501(c)(3))",
+        "Internal Revenue Code § 501(c)(3) public charity",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(
+            r"\bMiscellaneous\s+Foreign\s+Awardees\b(?!\s*\(recipient\s+hidden)",
+            re.IGNORECASE,
+        ),
+        "Miscellaneous Foreign Awardees (recipient hidden on public records)",
+        "USAspending masked recipient bucket ('Miscellaneous Foreign Awardees')",
+    ),
+    # --- Multilateral, statutory & policy terms ---
+    JargonRule(
+        re.compile(r"\bon-budget\s+Afghan\s+ministries\b", re.IGNORECASE),
+        "Afghan government accounts directly",
+        "On-budget direct funding to Afghan ministries",
+    ),
+    JargonRule(
+        re.compile(r"\boff-budget\s+through\b", re.IGNORECASE),
+        "around the regime through",
+        "Off-budget funding routed outside sovereign ministries",
+    ),
+    JargonRule(
+        re.compile(r"\boff-budget\s+humanitarian\b", re.IGNORECASE),
+        "non-government humanitarian",
+        "Off-budget humanitarian delivery",
+    ),
+    JargonRule(
+        re.compile(r"\boff-budget\b", re.IGNORECASE),
+        "outside government accounts",
+        "Off-budget aid outside host-government treasuries",
+    ),
+    JargonRule(
+        re.compile(r"\bpass-through\s+accounts?\b", re.IGNORECASE),
+        "middleman bank accounts",
+        "Pass-through intermediary accounts",
+    ),
+    JargonRule(
+        re.compile(r"\bpass-through\b", re.IGNORECASE),
+        "middleman transfer",
+        "Pass-through transfer",
+    ),
+    JargonRule(
+        re.compile(r"\bverification\s+gaps\b", re.IGNORECASE),
+        "double-checking gaps",
+        "Expenditure verification gaps",
+    ),
+    JargonRule(
+        re.compile(r"\bnotwithstanding\s+authorities\b", re.IGNORECASE),
+        "emergency-aid exceptions",
+        "Statutory 'notwithstanding' humanitarian waiver authorities",
+    ),
+    JargonRule(
+        re.compile(r"'notwithstanding'\s+humanitarian", re.IGNORECASE),
+        "emergency humanitarian",
+        "Statutory 'notwithstanding' humanitarian exemption",
+    ),
+    JargonRule(
+        re.compile(r"\bFinancial\s+Intermediary\s+Fund\s*\(FIF\)\s+trustee\b", re.IGNORECASE),
+        "bank escrow trustee",
+        "World Bank Financial Intermediary Fund (FIF) trustee",
+    ),
+    JargonRule(
+        re.compile(r"\bFinancial\s+Intermediary\s+Funds?\s*\(FIFs?\)", re.IGNORECASE),
+        "World Bank escrow accounts",
+        "World Bank Financial Intermediary Funds (FIFs)",
+    ),
+    JargonRule(
+        re.compile(r"\bFinancial\s+Intermediary\s+Fund\b", re.IGNORECASE),
+        "World Bank escrow account",
+        "World Bank Financial Intermediary Fund (FIF)",
+    ),
+    JargonRule(
+        re.compile(r"\bFIF\s+trustee\s+accounts?\b", re.IGNORECASE),
+        "World Bank escrow accounts",
+        "World Bank FIF trustee accounts",
+    ),
+    JargonRule(
+        re.compile(r"\bFIF\s+trustee\b", re.IGNORECASE),
+        "Bank Escrow Account",
+        "World Bank Financial Intermediary Fund (FIF) trustee",
+    ),
+    JargonRule(
+        re.compile(r"\bPandemic\s+Fund\s+FIF\b", re.IGNORECASE),
+        "Pandemic Fund escrow account",
+        "World Bank Pandemic Fund FIF",
+    ),
+    JargonRule(
+        re.compile(r"\bPandemic\s+Preparedness\s*&\s*Response\s+FIF\b", re.IGNORECASE),
+        "Pandemic Preparedness & Response Escrow Fund",
+        "World Bank Pandemic Preparedness & Response FIF",
+    ),
+    JargonRule(
+        re.compile(r"\bSovereign\s+Reimbursement\b", re.IGNORECASE),
+        "Direct Gov. Payroll",
+        "Sovereign expenditure reimbursement",
+    ),
+    JargonRule(
+        re.compile(r"\(P\.L\.\s*117-128\)", re.IGNORECASE),
+        "(2022 Ukraine aid law)",
+        "Public Law 117-128 (Additional Ukraine Supplemental Appropriations Act, 2022)",
+    ),
+    JargonRule(
+        re.compile(r"\bSection\s+7008\s+Coup\s+State\b", re.IGNORECASE),
+        "Post-Coup Military Junta",
+        "Section 7008 Coup Restriction State",
+    ),
+    JargonRule(
+        re.compile(r"\bSection\s+7008\b", re.IGNORECASE),
+        "U.S. anti-coup aid law",
+        "Section 7008 of the Annual Foreign Operations Appropriations Act",
+    ),
+    JargonRule(
+        re.compile(r"\bIRC\s+Section\s+409\(o\)", re.IGNORECASE),
+        "federal ESOP payout rules",
+        "Internal Revenue Code § 409(o) ESOP distribution deferral rules",
+    ),
+    JargonRule(
+        re.compile(r"\bForeign\s+Aid\s+Transparency\s+Act\s*\(FATAA\)", re.IGNORECASE),
+        "2016 federal aid-transparency law",
+        "Foreign Aid Transparency and Accountability Act of 2016 (FATAA)",
+    ),
+    JargonRule(
+        re.compile(r"\bState\s+19\.510\b", re.IGNORECASE),
+        "State Dept. refugee grants",
+        "Department of State Assistance Listing 19.510 (U.S. Refugee Admissions Program)",
+    ),
+    JargonRule(
+        re.compile(r"\bORR\b"),
+        "Refugee Resettlement Office",
+        "HHS Office of Refugee Resettlement (ORR)",
+    ),
+    JargonRule(
+        re.compile(r"\bMod\s+P00023\b", re.IGNORECASE),
+        "An Aug 15, 2025 contract update",
+        "Contract Modification P00023",
+    ),
+    JargonRule(
+        re.compile(r"\bPY2025\s+Form\s+5500\b", re.IGNORECASE),
+        "2025 Labor Dept. Filing",
+        "Plan Year 2025 Department of Labor Form 5500",
+    ),
+    JargonRule(
+        re.compile(r"\bForm\s+5500\b", re.IGNORECASE),
+        "Labor Dept. retirement filing",
+        "Department of Labor ERISA Form 5500",
+    ),
+    JargonRule(
+        re.compile(r"\bIRS\s+Part\s+VII\s*/\s*FFATA\b", re.IGNORECASE),
+        "IRS & federal pay filings",
+        "IRS Form 990 Part VII / FFATA Executive Compensation Filings",
+    ),
+    JargonRule(
+        re.compile(r"\bFFATA\s+filings\b", re.IGNORECASE),
+        "federal contractor pay filings",
+        "Federal Funding Accountability and Transparency Act (FFATA) filings",
+    ),
+    JargonRule(
+        re.compile(r"\bmanagement\s+and\s+general\s+(?:expenses|overhead)\b", re.IGNORECASE),
+        "headquarters & admin overhead",
+        "IRS Form 990 Part IX Management & General Overhead",
+    ),
+)
+
+# Concise reader glossary exposed via GET /api/glossary and rendered in the UI Watchdogs Key.
 PLAIN_TERMS_GLOSSARY: list[dict[str, str]] = [
     {
         "plain": "🔍 Congress's Watchdog (GAO)",
@@ -243,12 +1049,12 @@ PLAIN_TERMS_GLOSSARY: list[dict[str, str]] = [
         "meaning": "Congress's independent referee checking whether federal agencies actually verified where taxpayer money went.",
     },
     {
-        "plain": "\U0001F6E1\uFE0F Afghanistan Aid Watchdog (SIGAR)",
+        "plain": f"{SHIELD} Afghanistan Aid Watchdog (SIGAR)",
         "technical": "Special Inspector General for Afghanistan Reconstruction",
         "meaning": "Special federal detective team created by Congress to track U.S. reconstruction dollars in Afghanistan.",
     },
     {
-        "plain": "🚨 USAID Internal Watchdog (OIG)",
+        "plain": "🚨 USAID Internal Watchdog (USAID OIG)",
         "technical": "Office of Inspector General",
         "meaning": "Internal federal auditors and investigators running both management reviews and fraud probes.",
     },
@@ -258,8 +1064,8 @@ PLAIN_TERMS_GLOSSARY: list[dict[str, str]] = [
         "meaning": "World Bank account reimbursing Ukrainian public-sector salaries (teachers, first responders) and state pensions.",
     },
     {
-        "plain": "\u2702\uFE0F 2025 Federal Cuts Team (DOGE)",
-        "technical": "DOGE Termination & Receipt Wall",
+        "plain": f"{SCISSORS} 2025 Federal Cuts Team (DOGE)",
+        "technical": "Department of Government Efficiency (DOGE)",
         "meaning": "The 2025 federal cuts effort and public savings tracker we cross-check against real Treasury cash ledgers.",
     },
     {
@@ -290,29 +1096,124 @@ PLAIN_TERMS_GLOSSARY: list[dict[str, str]] = [
 ]
 
 
-def translate_federal_text(text: str, *, seen_cast: set[str] | None = None) -> str:
-    """Translate raw federal codes & jargon; expand each Cast Member emoji/nickname once per seen_cast scope."""
+def translate_plain_english(
+    text: str,
+    *,
+    html_tooltips: bool = False,
+    seen_cast: set[str] | None = None,
+) -> str:
+    """Translate federal budget, audit, and Form 990 jargon into everyday English.
+
+    Expands each Cast-of-Characters acronym on first mention per card/block, shields
+    replaced tokens from nested re-matching, and remains strictly idempotent.
+    """
     if not text or not isinstance(text, str):
         return text
-    out = text
-    # 1. Apply always-on agency, cash, credit-limit & Form 990 translations
-    for pat, repl in _BASE_TRANSLATION_RULES:
-        out = pat.sub(repl, out)
 
-    # 2. Apply first-mention-per-card Cast of Characters expansions
-    scoped_seen = seen_cast if seen_cast is not None else set()
-    for cast_key, pat, repl in _CAST_FIRST_MENTION_RULES:
-        if cast_key in scoped_seen:
+    stashed: list[_StashedSpan] = []
+    suppressed_cast: set[str] = seen_cast if seen_cast is not None else set()
+
+    # Pre-suppress any cast member whose expanded label is already present (idempotency).
+    for cast_id, variants in CAST_REGISTRY.items():
+        if any(v.plain in text for v in variants):
+            suppressed_cast.add(cast_id)
+            if cast_id in _SPECIFIC_OIG_IDS:
+                suppressed_cast.add("OIG_GENERIC")
+
+    def _stash(plain: str, raw: str, gloss: str) -> str:
+        idx = len(stashed)
+        stashed.append(_StashedSpan(plain=plain, raw=raw, official_gloss=gloss))
+        return f"\x00SPAN_{idx}\x00"
+
+    working = text
+
+    # Pass 1: Cast of Characters (earliest non-parenthesized mention per cast_id wins).
+    for cast_id, variants in CAST_REGISTRY.items():
+        if cast_id in suppressed_cast:
             continue
-        new_out, n_subs = pat.subn(repl, out, count=1)
-        if n_subs > 0:
-            out = new_out
-            scoped_seen.add(cast_key)
 
-    # Clean double spaces or stray punctuation spacing
-    out = re.sub(r" {2,}", " ", out)
-    out = re.sub(r"\s+([,.;:])", r"\1", out)
-    return out.strip()
+        best: tuple[int, int, re.Match[str], CastVariant] | None = None
+        for variant in variants:
+            for m in variant.pattern.finditer(working):
+                if _is_badge_wrapped(working, m.start(), m.end()):
+                    continue
+                cand_key = (m.start(), -m.end())
+                if best is None or cand_key < (best[0], best[1]):
+                    best = (m.start(), -m.end(), m, variant)
+                break
+
+        if best is None:
+            continue
+
+        _, _, match, winner = best
+        suppressed_cast.add(cast_id)
+        if cast_id in _SPECIFIC_OIG_IDS:
+            suppressed_cast.add("OIG_GENERIC")
+
+        raw_span = match.group(0)
+        if winner.is_possessive:
+            det = match.groupdict().get("det") or ""
+            if det:
+                prefix = det
+            else:
+                before = working[: match.start()]
+                prefix = "The " if _CLAUSE_START_RE.search(before) else "the "
+            rendered = f"{prefix}{winner.plain}"
+        else:
+            rendered = winner.plain
+
+        token = _stash(rendered, raw_span, winner.official_gloss)
+        working = working[: match.start()] + token + working[match.end() :]
+
+    # Pass 2: Jargon phrases across remaining un-stashed text.
+    for jrule in JARGON_RULES:
+        out_parts: list[str] = []
+        cursor = 0
+        for m in jrule.pattern.finditer(working):
+            if _is_badge_wrapped(working, m.start(), m.end()):
+                continue
+            before = working[: m.start()]
+            out_parts.append(working[cursor : m.start()])
+            raw_hit = m.group(0)
+            rendered_jargon = _apply_case(
+                raw_hit,
+                jrule.plain,
+                before,
+                proper_trigger=jrule.proper_trigger,
+            )
+            out_parts.append(_stash(rendered_jargon, raw_hit, jrule.official_gloss))
+            cursor = m.end()
+        if cursor:
+            out_parts.append(working[cursor:])
+            working = "".join(out_parts)
+
+    # Pass 3: Unpack stashed spans (plain text or XSS-safe <abbr> tooltips).
+    out_chunks: list[str] = []
+    for part in _TOKEN_SPLIT_RE.split(working):
+        if part.startswith("\x00SPAN_") and part.endswith("\x00"):
+            span = stashed[int(part[6:-1])]
+            if html_tooltips:
+                p_esc = html.escape(span.plain, quote=True)
+                r_esc = html.escape(span.raw, quote=True)
+                g_esc = html.escape(span.official_gloss, quote=True)
+                out_chunks.append(
+                    f'<abbr class="ledger-term" data-plain="{p_esc}" '
+                    f'data-official="{r_esc}" title="Official ledger term: {g_esc}">'
+                    f"{html.escape(span.plain)}</abbr>"
+                )
+            else:
+                out_chunks.append(span.plain)
+        else:
+            out_chunks.append(html.escape(part) if html_tooltips else part)
+
+    result = "".join(out_chunks)
+    result = _AN_TO_A_RE.sub(r"\1\2\3", result)
+    result = _A_TO_AN_RE.sub(r"\1n\2\3", result)
+    return result
+
+
+# Backwards-compatible alias used across workbench API and tests.
+translate_federal_text = translate_plain_english
 
 
 def translate_payload(
@@ -320,19 +1221,23 @@ def translate_payload(
     *,
     key: str | None = None,
     seen_cast: set[str] | None = None,
+    html_tooltips: bool = False,
 ) -> Any:
     """Recursively translate reader-facing strings with per-card first-mention cast scoping."""
     if key in _PRESERVE_KEYS:
         return obj
     if isinstance(obj, str):
-        return translate_federal_text(obj, seen_cast=seen_cast)
+        return translate_plain_english(obj, html_tooltips=html_tooltips, seen_cast=seen_cast)
     if isinstance(obj, list):
-        # Each story card / lead row gets its own fresh per-card first-mention scope!
+        # Each story card / lead row gets its own fresh per-card first-mention scope.
         if key in ("featured_stories", "leads", "dossier_digests"):
-            return [translate_payload(item, seen_cast=set()) for item in obj]
-        return [translate_payload(item, seen_cast=seen_cast) for item in obj]
+            return [translate_payload(item, seen_cast=set(), html_tooltips=html_tooltips) for item in obj]
+        return [translate_payload(item, seen_cast=seen_cast, html_tooltips=html_tooltips) for item in obj]
     if isinstance(obj, dict):
-        # Top-level drilldown response gets one shared first-mention scope across its sheet
+        # Top-level drilldown response gets one shared first-mention scope across its sheet.
         scope = seen_cast if seen_cast is not None else (set() if "headline" in obj else None)
-        return {k: translate_payload(v, key=str(k), seen_cast=scope) for k, v in obj.items()}
+        return {
+            k: translate_payload(v, key=str(k), seen_cast=scope, html_tooltips=html_tooltips)
+            for k, v in obj.items()
+        }
     return obj
