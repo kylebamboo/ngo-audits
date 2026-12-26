@@ -28,6 +28,7 @@ from workbench.queries import (
     search_entities,
     search_poi_nodes,
 )
+from workbench.translator import PLAIN_TERMS_GLOSSARY, translate_payload
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -131,12 +132,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 q = (qs.get("q") or [""])[0]
                 self._send_json({"results": search_entities(q)})
                 return
+            if path == "/api/glossary":
+                self._send_json({"terms": PLAIN_TERMS_GLOSSARY})
+                return
             if path == "/api/leads":
                 det = (qs.get("detector") or ["d02_termination_ledger_mismatch"])[0]
                 if det == "PEOPLE_CONNECTORS" and not self._require_loopback():
                     return
                 lim = self._parse_int_param(qs, "limit", 100, 1, 500)
-                self._send_json({"detector": det, "leads": get_detector_leads(det, limit=lim)})
+                self._send_json(translate_payload({"detector": det, "leads": get_detector_leads(det, limit=lim)}))
                 return
             if path == "/api/org-people":
                 if not self._require_loopback():
@@ -151,7 +155,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 is_loopback = (self.client_address[0] if self.client_address else "") in ("127.0.0.1", "::1")
                 if kind == "person" and not self._require_loopback():
                     return
-                self._send_json(get_investigative_drilldown(kind, tid, include_stage1c=is_loopback))
+                self._send_json(translate_payload(get_investigative_drilldown(kind, tid, include_stage1c=is_loopback)))
                 return
             if path == "/api/graph":
                 ident = (qs.get("id") or ["521943638"])[0]
@@ -165,7 +169,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(get_dossiers_and_engagements())
                 return
             if path == "/api/stories":
-                self._send_json(get_investigative_stories())
+                self._send_json(translate_payload(get_investigative_stories()))
                 return
             if path == "/api/dossier-detail":
                 kind = (qs.get("kind") or [""])[0]

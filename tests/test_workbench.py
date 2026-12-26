@@ -429,5 +429,43 @@ def test_investigative_drilldown_lenses_and_journalism_style() -> None:
     assert blocked.get("error") == "forbidden"
 
 
+def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -> None:
+    """Ensure reader-facing API payloads translate agency/accounting codes while keeping exact IDs & URLs intact."""
+    from workbench.drilldown import get_investigative_drilldown
+    from workbench.queries import get_investigative_stories
+    from workbench.translator import translate_federal_text, translate_payload
+
+    assert (
+        translate_federal_text("USAspending summarizes U.S. foreign assistance (USAID 072 + State 019) via File C outlays.")
+        == "USAspending summarizes U.S. foreign assistance (USAID and the U.S. State Department) via actual Treasury cash paid out."
+    )
+    assert "U.S. anti-coup aid law" in translate_federal_text("Section 7008 bars direct assistance.")
+    assert "IRS insider-deal disclosures" in translate_federal_text("Schedule L related-party disclosures")
+
+    # Translated stories must contain zero raw agency codes (072)/(019) or File C / P.L. 117-128 jargon
+    st = translate_payload(get_investigative_stories())
+    for s in st["featured_stories"]:
+        blob = " ".join(
+            [
+                str(s.get("headline", "")),
+                str(s.get("deck", "")),
+                str(s.get("what_we_found", "")),
+                str(s.get("why_it_matters", "")),
+                str(s.get("open_question", "")),
+                str(s.get("verdict_badge", "")),
+                *(str(b.get("event", "")) for b in (s.get("timeline") or [])),
+            ]
+        )
+        for raw_jargon in ("(072)", "USAID 072", "(019)", "State 019", "File C", "P.L. 117-128", "IRC Section 409(o)", "State 19.510"):
+            assert raw_jargon not in blob, f"Untranslated jargon {raw_jargon!r} in story {s['id']}"
+
+    # Drilldown keeps exact USAspending award_id & URL intact while translating headline/metrics
+    wb = translate_payload(get_investigative_drilldown("wb_bucket", "UKRAINE_PEACE"))
+    assert "(072)" not in wb["kicker"]
+    assert wb["sections"][1]["items"][0]["award_id"] == "ASST_NON_7200EE22IO00002_072"
+    assert "usaspending.gov/award/ASST_NON_7200EE22IO00002_072" in wb["sections"][1]["items"][0]["usaspending_url"]
+
+
+
 
 
