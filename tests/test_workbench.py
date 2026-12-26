@@ -56,6 +56,16 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert r_dos.status_code == 200
             assert "dossiers" in r_dos.json() and "engagements" in r_dos.json()
 
+            r_stories = client.get(f"{base}/api/stories")
+            assert r_stories.status_code == 200
+            st = r_stories.json()
+            assert len(st["featured_stories"]) >= 5
+            assert "huggingface.co/datasets/kylebamboo/usaid-full-history" in st["hf_dataset_url"]
+            for story in st["featured_stories"]:
+                blob = f"{story['headline']} {story['deck']} {story['what_we_found']}"
+                assert "sha256:" not in blob.lower()
+                assert "xml_xpath" not in blob.lower()
+
             # Input validation & XSS hardening regressions (C3/M1)
             r_bad_lim = client.get(f"{base}/api/leads", params={"limit": "notanint"})
             assert r_bad_lim.status_code == 400
@@ -64,12 +74,35 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert "innerHTML = `POI:" not in r_html.text
             assert 'onclick="loadPoiGraph(' not in r_html.text
 
-            # Responsive single-column UX & natural vertical scroll regressions
+            # Responsive single-column UX, plain-English rounding, & natural vertical scroll regressions
             assert 'name="viewport"' in r_html.text
             assert not re.search(r"(?<![a-z-])height\s*:\s*100vh", r_html.text)
             assert "grid-template-columns:1fr1fr" not in r_html.text.replace(" ", "")
             assert "overflow-y: auto" in r_html.text
             assert "userZoomingEnabled: wheelZoomEnabled" in r_html.text
+            assert "huggingface.co/datasets/kylebamboo/usaid-full-history" in r_html.text
+            assert "formatHumanUsd" in r_html.text
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_plain_english_human_rounding_and_hash_stripping() -> None:
+    from workbench.queries import format_human_usd, summarize_dossier_plain_english
+
+    assert format_human_usd(3_120_000_000) == "$3.1 Billion"
+    assert format_human_usd(454_996_694.85) == "$455.0 Million"
+    assert format_human_usd(191_148) == "$191 Thousand"
+    assert format_human_usd(-191_148) == "-$191 Thousand"
+
+    raw_md = (
+        "# Verified Forensic Dossier — `12345678-1234-1234-1234-1234567890ab`\n\n"
+        "- The charity reported $932,265.00 in revenue and $1,123,413.00 in expenses identically in two years (`sha256:8f4187c8724a`).\n"
+        "- `[XML_XPATH]` `ReturnData/IRS990/TotalRevenueCurrentYear` (`sha256:deadbeef`): raw xml\n"
+    )
+    brief = summarize_dossier_plain_english(raw_md)
+    assert "sha256:" not in brief["summary"].lower()
+    assert "xml_xpath" not in brief["summary"].lower()
+    assert "$932 Thousand" in brief["summary"]
+    assert "$1.1 Million" in brief["summary"]
+

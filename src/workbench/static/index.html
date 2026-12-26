@@ -3,33 +3,61 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>USAID Full-History Forensic Workbench (1946–2026)</title>
+  <title>Follow the Foreign-Aid Dollar — Public Audit Report (1946–2026)</title>
   <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
   <style>
     :root {
-      --bg: #0b0f16;
-      --surface: #131922;
-      --surface-2: #1b2330;
-      --border: #2c3747;
-      --text: #eef3f8;
-      --muted: #9aa7b8;
-      --accent: #60a5fa;
-      --accent-soft: rgba(96, 165, 250, 0.16);
-      --warn: #f87171;
-      --warn-soft: rgba(248, 113, 113, 0.16);
-      --ok: #4ade80;
-      --ok-soft: rgba(74, 222, 128, 0.16);
-      --amber: #fbbf24;
+      --bg: #f6f5f0;
+      --paper: #ffffff;
+      --paper-alt: #f0eee7;
+      --ink: #14181f;
+      --ink-soft: #3a4250;
+      --muted: #5c6675;
+      --border: #dcd8cc;
+      --navy: #1d4ed8;
+      --navy-soft: #e8effe;
+      --crimson: #b91c1c;
+      --crimson-soft: #fdecec;
+      --forest: #166534;
+      --forest-soft: #e8f7ee;
+      --amber: #92400e;
+      --amber-soft: #fef3c7;
+      --chart-bg: #ffffff;
+      --chart-grid: #e7e5dc;
+      --graph-bg: #f8f7f2;
+      --shadow: 0 2px 10px rgba(20, 24, 31, 0.05);
       --radius: 14px;
+    }
+
+    body.dark {
+      --bg: #0c1017;
+      --paper: #141a24;
+      --paper-alt: #1b2432;
+      --ink: #f1f5f9;
+      --ink-soft: #cbd5e1;
+      --muted: #94a3b8;
+      --border: #2b3648;
+      --navy: #60a5fa;
+      --navy-soft: rgba(96, 165, 250, 0.16);
+      --crimson: #f87171;
+      --crimson-soft: rgba(248, 113, 113, 0.16);
+      --forest: #4ade80;
+      --forest-soft: rgba(74, 222, 128, 0.16);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.16);
+      --chart-bg: #141a24;
+      --chart-grid: #243044;
+      --graph-bg: #0f1520;
+      --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
     }
 
     *, *::before, *::after { box-sizing: border-box; }
 
     html {
       scroll-behavior: smooth;
-      font-size: 16px;
+      font-size: 17px;
     }
 
     body {
@@ -37,233 +65,440 @@
       min-height: 100vh;
       overflow-y: auto;
       overflow-x: hidden;
-      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
-      color: var(--text);
-      line-height: 1.55;
+      color: var(--ink);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.65;
       -webkit-font-smoothing: antialiased;
     }
 
-    /* Sticky Top Navigation & Global Search */
-    header.topbar {
+    h1, h2, h3, .serif {
+      font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, serif;
+      letter-spacing: -0.015em;
+    }
+
+    /* Sticky Editorial Navigation */
+    header.masthead {
       position: sticky;
       top: 0;
       z-index: 40;
-      background: rgba(19, 25, 34, 0.94);
-      backdrop-filter: blur(10px);
+      background: var(--paper);
       border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow);
     }
 
-    .topbar-inner {
-      max-width: 1360px;
+    .masthead-inner {
+      max-width: 1080px;
       margin: 0 auto;
-      padding: 14px clamp(16px, 3vw, 28px);
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    .topbar-row {
+      padding: 12px clamp(16px, 3vw, 28px);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 14px;
       flex-wrap: wrap;
     }
 
-    .brand {
+    .site-brand {
       display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-
-    .brand h1 {
-      margin: 0;
-      font-size: clamp(20px, 2.2vw, 25px);
-      font-weight: 750;
-      letter-spacing: -0.015em;
-      color: #ffffff;
-    }
-
-    .brand .subtitle {
-      font-size: 13.5px;
-      color: var(--muted);
-    }
-
-    .search-box {
-      display: flex;
-      align-items: center;
+      align-items: baseline;
       gap: 10px;
-      flex: 1 1 320px;
-      max-width: 520px;
+      text-decoration: none;
+      color: var(--ink);
     }
 
-    .search-box input {
-      flex: 1 1 auto;
-      min-width: 0;
+    .site-brand strong {
+      font-family: Georgia, serif;
+      font-size: 20px;
+      font-weight: 700;
     }
 
-    .nav-pills {
+    .site-brand span {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--crimson);
+    }
+
+    .nav-links {
       display: flex;
       align-items: center;
       gap: 8px;
       flex-wrap: wrap;
     }
 
-    .nav-pill {
+    .nav-link {
+      text-decoration: none;
+      color: var(--ink-soft);
+      font-size: 14.5px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 999px;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .nav-link:hover {
+      background: var(--paper-alt);
+      color: var(--ink);
+    }
+
+    .hf-cta {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       text-decoration: none;
-      color: var(--text);
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 7px 14px;
+      background: var(--ink);
+      color: var(--paper);
       font-size: 14px;
-      font-weight: 600;
-      transition: border-color 0.15s ease, background 0.15s ease;
-    }
-
-    .nav-pill:hover, .nav-pill:focus-visible {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-      outline: none;
-    }
-
-    /* Controls */
-    input, select, button {
-      font-family: inherit;
-      font-size: 15px;
-      min-height: 42px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--text);
-      padding: 9px 14px;
-    }
-
-    input::placeholder { color: #748399; }
-
-    input:focus-visible, select:focus-visible, button:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-
-    button {
-      cursor: pointer;
-      background: #238636;
-      border-color: #2ea043;
-      color: #ffffff;
       font-weight: 650;
-      white-space: nowrap;
-      transition: filter 0.15s ease, background 0.15s ease;
+      padding: 8px 14px;
+      border-radius: 999px;
     }
 
-    button:hover { filter: brightness(1.08); }
+    .hf-cta:hover { opacity: 0.9; }
 
-    button.sec {
-      background: var(--surface-2);
-      border-color: var(--border);
-      color: var(--text);
-      font-weight: 600;
-    }
-
-    button.sec:hover {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-
-    button.sec.active {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-      color: #ffffff;
-    }
-
-    /* Main Single-Column Flow Container */
-    main.shell {
-      max-width: 1360px;
+    /* Single-Column Centered Reading Container */
+    main.page {
+      max-width: 1080px;
       margin: 0 auto;
-      padding: 22px clamp(14px, 3vw, 28px) 72px;
+      padding: 28px clamp(16px, 3.5vw, 28px) 84px;
       display: flex;
       flex-direction: column;
-      gap: 26px;
+      gap: 36px;
     }
 
-    /* KPI Strip */
-    .kpi-strip {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
-      gap: 14px;
-    }
-
-    .kpi-card {
-      background: var(--surface);
+    /* Editorial Hero */
+    .hero {
+      background: var(--paper);
       border: 1px solid var(--border);
+      border-top: 5px solid var(--crimson);
       border-radius: var(--radius);
-      padding: 16px 18px;
+      padding: clamp(24px, 4vw, 40px);
+      box-shadow: var(--shadow);
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 18px;
     }
 
-    .kpi-label {
+    .kicker {
+      display: inline-block;
       font-size: 13px;
-      font-weight: 600;
+      font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.08em;
+      color: var(--crimson);
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(28px, 4vw, 42px);
+      line-height: 1.15;
+      color: var(--ink);
+    }
+
+    .hero .lead {
+      margin: 0;
+      font-size: clamp(17px, 2vw, 20px);
+      color: var(--ink-soft);
+      max-width: 78ch;
+      line-height: 1.6;
+    }
+
+    .search-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+    }
+
+    .search-row input {
+      flex: 1 1 280px;
+      min-width: 0;
+    }
+
+    .quick-picks {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 14px;
       color: var(--muted);
     }
 
-    .kpi-val {
-      font-size: clamp(24px, 2.5vw, 30px);
-      font-weight: 800;
-      letter-spacing: -0.02em;
-      color: var(--accent);
+    .chip {
+      border: 1px solid var(--border);
+      background: var(--paper-alt);
+      color: var(--ink);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      min-height: 36px;
+      cursor: pointer;
+    }
+
+    .chip:hover {
+      border-color: var(--navy);
+      background: var(--navy-soft);
+      color: var(--navy);
+    }
+
+    /* Form Controls */
+    input, select, button {
+      font-family: inherit;
+      font-size: 16px;
+      min-height: 46px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--paper);
+      color: var(--ink);
+      padding: 10px 15px;
+    }
+
+    input::placeholder { color: var(--muted); }
+
+    input:focus-visible, select:focus-visible, button:focus-visible {
+      outline: 3px solid var(--navy);
+      outline-offset: 2px;
+    }
+
+    button.primary {
+      background: var(--navy);
+      border-color: var(--navy);
+      color: #ffffff;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    button.primary:hover { filter: brightness(1.06); }
+
+    button.sec {
+      background: var(--paper-alt);
+      border-color: var(--border);
+      color: var(--ink);
+      font-weight: 650;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    button.sec:hover, button.sec.active {
+      border-color: var(--navy);
+      background: var(--navy-soft);
+      color: var(--navy);
+    }
+
+    /* Big-Number Overview Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+    }
+
+    .kpi-card {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .kpi-card .num {
+      font-family: Georgia, serif;
+      font-size: clamp(28px, 3vw, 36px);
+      font-weight: 700;
+      line-height: 1.1;
+      color: var(--navy);
+    }
+
+    .kpi-card.alert .num { color: var(--crimson); }
+    .kpi-card.ok .num { color: var(--forest); }
+
+    .kpi-card .label {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .kpi-card .desc {
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    /* Section Headings */
+    .section-block {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      scroll-margin-top: 86px;
+    }
+
+    .section-intro {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border-bottom: 2px solid var(--ink);
+      padding-bottom: 12px;
+    }
+
+    .section-intro h2 {
+      margin: 0;
+      font-size: clamp(24px, 2.8vw, 31px);
+      line-height: 1.2;
+    }
+
+    .section-intro p {
+      margin: 0;
+      font-size: 16.5px;
+      color: var(--ink-soft);
+      max-width: 75ch;
+    }
+
+    /* Investigative Story Cards */
+    .story-list {
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    article.story-card {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: clamp(20px, 3vw, 30px);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .story-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+
+    .story-headline-col {
+      flex: 1 1 460px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .story-headline-col h3 {
+      margin: 0;
+      font-size: clamp(21px, 2.3vw, 27px);
+      line-height: 1.25;
+      color: var(--ink);
+    }
+
+    .story-stat-box {
+      flex: 0 0 auto;
+      background: var(--crimson-soft);
+      border: 1px solid rgba(185, 28, 28, 0.22);
+      border-radius: 12px;
+      padding: 14px 18px;
+      min-width: 210px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .story-stat-box .big {
+      font-family: Georgia, serif;
+      font-size: 28px;
+      font-weight: 700;
+      color: var(--crimson);
       line-height: 1.15;
     }
 
-    .kpi-card.gap .kpi-val { color: var(--warn); }
-    .kpi-card.ok .kpi-val { color: var(--ok); }
-
-    /* Single-Unit Display Sections */
-    section.card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      overflow: hidden;
-      scroll-margin-top: 136px;
+    .story-stat-box .sub {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-soft);
     }
 
-    .card-hdr {
+    .story-deck {
+      margin: 0;
+      font-size: 17.5px;
+      color: var(--ink);
+      line-height: 1.6;
+    }
+
+    .story-points {
       display: flex;
       flex-direction: column;
-      gap: 12px;
-      padding: 18px 20px;
-      background: var(--surface-2);
-      border-bottom: 1px solid var(--border);
+      gap: 10px;
+      background: var(--paper-alt);
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin: 0;
+      list-style: none;
     }
 
-    .card-hdr-top {
+    .story-points li {
+      font-size: 16px;
+      color: var(--ink-soft);
+      line-height: 1.55;
+    }
+
+    .story-points li strong {
+      color: var(--ink);
+    }
+
+    .story-footer {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
+      padding-top: 4px;
     }
 
-    .card-title {
-      margin: 0;
-      font-size: clamp(18px, 1.8vw, 21px);
+    .pill {
+      display: inline-block;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 13.5px;
+      font-weight: 700;
+      background: var(--forest-soft);
+      color: var(--forest);
+    }
+
+    .pill.warn { background: var(--crimson-soft); color: var(--crimson); }
+    .pill.info { background: var(--navy-soft); color: var(--navy); }
+    .pill.amber { background: var(--amber-soft); color: var(--amber); }
+
+    /* Interactive Cards (Chart, Graph, Watchlist, Briefs) */
+    .panel-card {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .panel-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 16px 20px;
+      background: var(--paper-alt);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-title {
+      font-size: 17px;
       font-weight: 750;
-      color: #ffffff;
-    }
-
-    .card-meta {
-      font-size: 14.5px;
-      font-weight: 600;
-      color: var(--accent);
-      word-break: break-word;
+      color: var(--ink);
     }
 
     .toolbar {
@@ -273,29 +508,21 @@
       flex-wrap: wrap;
     }
 
-    .toolbar input {
-      flex: 1 1 240px;
-      min-width: 180px;
-    }
-
-    .toolbar select {
-      flex: 1 1 280px;
-      max-width: 100%;
-    }
+    .toolbar input { flex: 1 1 230px; min-width: 180px; }
+    .toolbar select { flex: 1 1 300px; max-width: 100%; }
 
     .checkbox-pill {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      min-height: 42px;
+      min-height: 46px;
       padding: 0 14px;
       border-radius: 10px;
       border: 1px solid var(--border);
-      background: var(--bg);
-      font-size: 14.5px;
-      color: var(--text);
+      background: var(--paper);
+      font-size: 15px;
+      font-weight: 600;
       cursor: pointer;
-      user-select: none;
     }
 
     .checkbox-pill input[type="checkbox"] {
@@ -303,30 +530,25 @@
       height: 18px;
       min-height: 18px;
       margin: 0;
-      accent-color: var(--accent);
     }
 
-    .card-body {
-      padding: 18px 20px;
+    #chart {
+      width: 100%;
+      height: clamp(420px, 52vh, 560px);
     }
 
-    .card-body.flush {
-      padding: 0;
-    }
-
-    /* Cytoscape Graph Stage */
     #cy {
       width: 100%;
-      height: clamp(460px, 60vh, 680px);
-      background: radial-gradient(circle at top, #101724 0%, #0b0f16 70%);
+      height: clamp(460px, 58vh, 660px);
+      background: var(--graph-bg);
     }
 
-    .graph-hint {
-      padding: 10px 20px;
+    .graph-caption {
+      padding: 12px 20px;
       border-top: 1px solid var(--border);
-      background: #0f141d;
+      background: var(--paper-alt);
+      font-size: 14px;
       color: var(--muted);
-      font-size: 13.5px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -345,78 +567,70 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      font-size: 13px;
-      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
     }
 
     .dot {
-      width: 11px;
-      height: 11px;
+      width: 12px;
+      height: 12px;
       border-radius: 50%;
       display: inline-block;
     }
 
-    /* Plotly Stage */
-    #chart {
-      width: 100%;
-      height: clamp(420px, 52vh, 560px);
-    }
-
-    /* Tables (Horizontal Scroll Safe, Generous Sizing) */
+    /* Clean Readable Tables */
     .table-wrap {
       width: 100%;
       overflow-x: auto;
-      max-height: 540px;
+      max-height: 560px;
       overflow-y: auto;
-      border-top: 1px solid var(--border);
     }
 
     #family-roster {
       display: none;
       border-top: 1px solid var(--border);
-      background: #0e131b;
     }
 
     .roster-hdr {
-      padding: 12px 20px;
-      font-size: 14.5px;
-      font-weight: 700;
-      color: var(--text);
-      background: var(--surface-2);
+      padding: 14px 20px;
+      font-size: 16px;
+      font-weight: 750;
+      background: var(--paper-alt);
       border-bottom: 1px solid var(--border);
     }
 
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 15px;
-      min-width: 640px;
+      font-size: 16px;
+      min-width: 620px;
     }
 
     thead th {
       position: sticky;
       top: 0;
       z-index: 2;
-      background: #161e2b;
+      background: var(--paper-alt);
       color: var(--muted);
-      font-size: 13px;
-      font-weight: 700;
+      font-size: 13.5px;
+      font-weight: 750;
       text-transform: uppercase;
       letter-spacing: 0.04em;
       text-align: left;
-      padding: 13px 16px;
+      padding: 14px 18px;
       border-bottom: 1px solid var(--border);
     }
 
     tbody td {
-      padding: 13px 16px;
-      border-bottom: 1px solid #1e2736;
+      padding: 15px 18px;
+      border-bottom: 1px solid var(--border);
+      color: var(--ink);
       vertical-align: middle;
-      color: var(--text);
     }
 
     tbody tr:hover {
-      background: #1c2636;
+      background: var(--navy-soft);
       cursor: pointer;
     }
 
@@ -424,31 +638,54 @@
       text-align: right;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
-      font-weight: 650;
+      font-weight: 750;
     }
 
-    .badge {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 6px;
-      font-size: 12.5px;
-      font-weight: 700;
-      background: var(--accent-soft);
-      color: var(--accent);
+    /* Plain-English Archive & Collapsible Technical Appendix */
+    .digest-body {
+      padding: 22px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .digest-headline {
+      margin: 0;
+      font-size: 22px;
       line-height: 1.3;
-      word-break: break-word;
     }
 
-    .badge.ok { background: var(--ok-soft); color: var(--ok); }
-    .badge.warn { background: var(--warn-soft); color: var(--warn); }
+    .digest-summary {
+      margin: 0;
+      font-size: 17px;
+      color: var(--ink-soft);
+      line-height: 1.65;
+    }
 
-    /* Dossiers & Mermaid */
-    #mermaid-box {
-      margin-bottom: 18px;
-      padding: 16px;
-      background: #0d121a;
+    details.tech-drawer {
       border: 1px solid var(--border);
       border-radius: 10px;
+      background: var(--paper-alt);
+      overflow: hidden;
+    }
+
+    details.tech-drawer summary {
+      padding: 13px 18px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .tech-content {
+      padding: 16px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--paper);
+    }
+
+    #mermaid-box {
+      margin-bottom: 14px;
       overflow-x: auto;
     }
 
@@ -458,154 +695,193 @@
       white-space: pre-wrap;
       word-break: break-word;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 15px;
-      line-height: 1.7;
+      font-size: 14px;
+      line-height: 1.6;
       margin: 0;
-      padding: 20px 22px;
-      background: #0d121a;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      color: #dbe4ef;
-      max-height: 680px;
+      max-height: 460px;
       overflow-y: auto;
+      color: var(--ink-soft);
     }
 
-    #doc-body.expanded {
-      max-height: none;
+    /* Footer Data Note */
+    footer.data-note {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 26px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 15px;
+      color: var(--ink-soft);
     }
 
-    .status-banner {
+    .status-toast {
       display: none;
-      padding: 10px 16px;
+      padding: 12px 18px;
       border-radius: 10px;
-      background: var(--accent-soft);
-      border: 1px solid var(--accent);
-      color: #ffffff;
-      font-size: 14.5px;
+      background: var(--navy-soft);
+      border: 1px solid var(--navy);
+      color: var(--ink);
+      font-size: 15.5px;
+      font-weight: 600;
     }
 
     @media (max-width: 720px) {
-      .topbar-inner { padding: 12px 14px; }
-      .search-box { max-width: 100%; }
-      .card-hdr { padding: 14px 16px; }
-      .card-body { padding: 14px 16px; }
-      #cy { height: 420px; }
-      #chart { height: 380px; }
-      #doc-body { font-size: 14px; padding: 14px 16px; }
+      html { font-size: 16px; }
+      .masthead-inner { padding: 10px 14px; }
+      .story-stat-box { width: 100%; }
+      #cy { height: 400px; }
+      #chart { height: 370px; }
     }
   </style>
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="topbar-row">
-        <div class="brand">
-          <h1>USAID Forensic Engine (1946–2026)</h1>
-          <span class="subtitle">Single-column forensic audit workbench &bull; Ephemeral DuckDB + ZSTD Parquet</span>
-        </div>
-        <div class="search-box">
-          <input id="q" placeholder="Search EIN, UEI, or NGO name (e.g. 521943638)" />
-          <button onclick="doSearch()">Inspect</button>
-        </div>
-      </div>
-      <nav class="nav-pills" aria-label="Dashboard sections">
-        <a class="nav-pill" href="#sec-graph">1. Entity &amp; POI Graph</a>
-        <a class="nav-pill" href="#sec-charts">2. Reconciliation &amp; Capture</a>
-        <a class="nav-pill" href="#sec-queue">3. Detector Queue</a>
-        <a class="nav-pill" href="#sec-dossiers">4. Verified Dossiers</a>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a class="site-brand" href="#">
+        <strong>Follow the Foreign-Aid Dollar</strong>
+        <span>Public Audit</span>
+      </a>
+      <nav class="nav-links" aria-label="Report sections">
+        <a class="nav-link" href="#sec-stories">Key Findings</a>
+        <a class="nav-link" href="#sec-charts">Spending Over Time</a>
+        <a class="nav-link" href="#sec-graph">Connections Map</a>
+        <a class="nav-link" href="#sec-queue">Watchlist</a>
+        <a class="nav-link" href="#sec-dossiers">More Briefs</a>
+        <button id="theme-btn" class="sec" style="min-height:36px;padding:6px 12px;font-size:14px;" onclick="toggleTheme()">Dark Mode</button>
+        <a id="hf-top-link" class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Raw Data (Hugging Face) &#8599;</a>
       </nav>
     </div>
   </header>
 
-  <main class="shell">
-    <div id="status-banner" class="status-banner"></div>
+  <main class="page">
+    <div id="status-toast" class="status-toast"></div>
 
-    <!-- Macro KPI Cards -->
-    <section id="kpis" class="kpi-strip" aria-label="Macro ledger totals">
-      <div class="kpi-card"><span class="kpi-label">Loading ledger totals</span><span class="kpi-val">...</span></div>
+    <!-- Editorial Hero -->
+    <section class="hero">
+      <span class="kicker">Independent Public-Record Investigation &bull; 1946–2026</span>
+      <h1>Where U.S. Foreign-Aid Money Goes — And Where the Public Books Don't Match</h1>
+      <p class="lead">
+        We cross-checked 80 years of federal foreign-aid spending, millions of government contracts, charity tax returns,
+        and independent CPA audits. Every number below is rounded for plain reading; zero allegations of intent or fraud are made —
+        only verifiable differences between official public filings.
+      </p>
+      <div class="search-row">
+        <input id="q" placeholder="Look up any charity, contractor, or EIN (e.g. JSI, Bancroft, CARE, 521943638)" />
+        <button class="primary" onclick="doSearch()">Look Up Organization</button>
+      </div>
+      <div class="quick-picks">
+        <span>Try an example:</span>
+        <button class="chip" onclick="quickInspect('042679824')">JSI (Boston HQ)</button>
+        <button class="chip" onclick="quickInspect('541955545')">Bancroft Global</button>
+        <button class="chip" onclick="quickInspect('521943638')">CEPPS</button>
+        <button class="chip" onclick="quickInspect('134080201')">Church World Service</button>
+        <button class="chip" onclick="quickPoi('Tim Kaine')">Tim Kaine (Family Map)</button>
+      </div>
     </section>
 
-    <!-- Section 1: Multi-Hop Entity & Wikipedia POI Graph -->
-    <section id="sec-graph" class="card">
-      <div class="card-hdr">
-        <div class="card-hdr-top">
-          <h2 class="card-title">1. Multi-Hop Entity &amp; Wikipedia POI Graph</h2>
-          <span id="graph-title" class="card-meta">EIN 521943638</span>
-        </div>
-        <div class="toolbar">
-          <input id="poi-q" placeholder="POI name or QID (e.g. Tim Kaine)" />
-          <button class="sec" onclick="doPoiSearch()">POI Ego Graph</button>
-          <button class="sec" onclick="doPoiFamilySearch()" title="5-level BFS family tree (L0->L5), deduped with shared NGO/company overlap loops &amp; political ties">Family Tree (5L)</button>
-          <label class="checkbox-pill" title="Include SEC EDGAR corporate ties during 5-level family traversal">
-            <input id="sec-enrich" type="checkbox" />
-            <span>SEC Ties</span>
-          </label>
-          <button class="sec" onclick="zoomGraph(1.25)">Zoom +</button>
-          <button class="sec" onclick="zoomGraph(0.8)">Zoom &minus;</button>
-          <button class="sec" onclick="fitGraph()">Fit</button>
-          <button id="wheel-btn" class="sec" onclick="toggleWheelZoom()">Scroll Zoom: Off</button>
-        </div>
+    <!-- Big-Number Plain-English Summary Strip -->
+    <section id="kpis" class="kpi-grid" aria-label="Big picture numbers">
+      <div class="kpi-card"><span class="num">...</span><span class="label">Loading federal totals</span></div>
+    </section>
+
+    <!-- Section 1: Featured Investigative Reporting Stories -->
+    <section id="sec-stories" class="section-block">
+      <div class="section-intro">
+        <h2>Top Findings in Plain English</h2>
+        <p>Each report below was cross-checked across official IRS, Treasury, Labor Department, and federal contract files and reviewed by three independent AI auditors working blind.</p>
       </div>
-      <div class="card-body flush">
+      <div id="story-list" class="story-list">
+        <article class="story-card"><p class="story-deck">Loading investigative summaries...</p></article>
+      </div>
+    </section>
+
+    <!-- Section 2: Spending Over Time (Plotly) -->
+    <section id="sec-charts" class="section-block">
+      <div class="section-intro">
+        <h2>Follow the Money Over Time</h2>
+        <p>Compare what agencies reported spending in total against award-by-award records, independent CPA audits, and reported 2025 contract cuts — or zoom into a single charity's overhead trend.</p>
+      </div>
+      <div class="panel-card">
+        <div class="panel-bar">
+          <span id="chart-heading" class="panel-title">Total Foreign-Aid Spending vs. Audits &amp; Cuts (2001–2026)</span>
+          <div class="toolbar">
+            <button id="btn-macro" class="sec active" onclick="renderMacroChart()">Overall Aid Trend</button>
+            <button id="btn-curve" class="sec" onclick="loadCaptureCurve(currentEin)">Selected Charity Overhead</button>
+          </div>
+        </div>
+        <div id="chart"></div>
+      </div>
+    </section>
+
+    <!-- Section 3: Interactive Connections Map (Cytoscape) -->
+    <section id="sec-graph" class="section-block">
+      <div class="section-intro">
+        <h2>Who Is Connected to Whom?</h2>
+        <p>See how federal agencies, charities, affiliates, sub-grantees, and public figures connect. Search an organization above or explore a public official's family and board network below.</p>
+      </div>
+      <div class="panel-card">
+        <div class="panel-bar">
+          <span id="graph-title" class="panel-title">CEPPS (EIN 521943638)</span>
+          <div class="toolbar">
+            <input id="poi-q" placeholder="Search public official (e.g. Tim Kaine)" />
+            <button class="sec" onclick="doPoiSearch()">Official Map</button>
+            <button class="sec" onclick="doPoiFamilySearch()" title="5-level family tree with political, charity, and corporate ties">5-Level Family</button>
+            <label class="checkbox-pill" title="Include SEC corporate ties during family search">
+              <input id="sec-enrich" type="checkbox" />
+              <span>Include SEC</span>
+            </label>
+            <button class="sec" onclick="zoomGraph(1.25)">Zoom +</button>
+            <button class="sec" onclick="zoomGraph(0.8)">Zoom &minus;</button>
+            <button class="sec" onclick="fitGraph()">Reset View</button>
+            <button id="wheel-btn" class="sec" onclick="toggleWheelZoom()">Scroll Zoom: Off</button>
+          </div>
+        </div>
         <div id="cy"></div>
-        <div class="graph-hint">
-          <span>Drag to pan &bull; Use Zoom +/&minus;/Fit buttons or toggle Scroll Zoom so page scrolling stays smooth.</span>
+        <div class="graph-caption">
+          <span>Drag to move around &bull; Scroll Zoom stays off so page scrolling stays effortless.</span>
           <div class="legend">
-            <span class="legend-item"><i class="dot" style="background:#f85149;"></i>Target / GOP</span>
-            <span class="legend-item"><i class="dot" style="background:#58a6ff;"></i>Agency / Dem</span>
-            <span class="legend-item"><i class="dot" style="background:#3fb950;"></i>Subgrantee / NGO</span>
-            <span class="legend-item"><i class="dot" style="background:#d29922;"></i>Affiliate / Corp</span>
-            <span class="legend-item"><i class="dot" style="background:#bc8cff;"></i>Officer / POI</span>
+            <span class="legend-item"><i class="dot" style="background:#dc2626;"></i>Main Group / GOP</span>
+            <span class="legend-item"><i class="dot" style="background:#2563eb;"></i>Agency / Dem</span>
+            <span class="legend-item"><i class="dot" style="background:#16a34a;"></i>Grantee / Charity</span>
+            <span class="legend-item"><i class="dot" style="background:#d97706;"></i>Affiliate / Company</span>
+            <span class="legend-item"><i class="dot" style="background:#9333ea;"></i>Leader / Official</span>
           </div>
         </div>
         <div id="family-roster"></div>
       </div>
     </section>
 
-    <!-- Section 2: Cross-Ledger Reconciliation & Capture Curve -->
-    <section id="sec-charts" class="card">
-      <div class="card-hdr">
-        <div class="card-hdr-top">
-          <h2 class="card-title">2. Cross-Ledger Reconciliation &amp; Capture Curve</h2>
-          <div class="toolbar">
-            <button id="btn-macro" class="sec active" onclick="renderMacroChart()">Macro 2001–2026</button>
-            <button id="btn-curve" class="sec" onclick="loadCaptureCurve(currentEin)">NGO Capture Curve</button>
-          </div>
-        </div>
+    <!-- Section 4: Red-Flag Watchlist -->
+    <section id="sec-queue" class="section-block">
+      <div class="section-intro">
+        <h2>Red-Flag Watchlist</h2>
+        <p>Browse individual public-record mismatches by category. Click any row to jump straight to that organization's chart and connection map.</p>
       </div>
-      <div class="card-body flush">
-        <div id="chart"></div>
-      </div>
-    </section>
-
-    <!-- Section 3: Live Detector Queue & Wikipedia POI Paths -->
-    <section id="sec-queue" class="card">
-      <div class="card-hdr">
-        <div class="card-hdr-top">
-          <h2 class="card-title">3. Fail-Closed Detector Queue &amp; Wikipedia POI Paths</h2>
-          <span id="queue-count" class="card-meta"></span>
-        </div>
-        <div class="toolbar">
-          <select id="det-select" onchange="loadLeads(this.value)" aria-label="Select detector queue">
-            <option value="d01_vanishing_field_dollar">d01_v4: Two-Arm Capture Drift</option>
-            <option value="d02_termination_ledger_mismatch" selected>d02: DOGE vs USAspending</option>
-            <option value="d03_award_reincarnation">d03: USAID -&gt; State/DFC</option>
-            <option value="d04_capacity_and_notch_bunching">d04: Missing Audit &amp; Hours</option>
-            <option value="d05_table_clone_and_entropy">d05: Table Clones</option>
-            <option value="d10_co_located_hybrids_and_vendor_self_dealing">d10: Co-Located 501(c)(3) / For-Profit Hybrids</option>
-            <option value="POI_PATHS">Stage 1C: Wikipedia POI Paths (Local)</option>
+      <div class="panel-card">
+        <div class="panel-bar">
+          <select id="det-select" onchange="loadLeads(this.value)" aria-label="Choose red-flag category">
+            <option value="d02_termination_ledger_mismatch" selected>Canceled Contracts vs. Actual Spending</option>
+            <option value="d01_vanishing_field_dollar">Charities Where Overhead Grew While Overseas Aid Shrank</option>
+            <option value="d03_award_reincarnation">Canceled Programs That Reappeared at Another Agency</option>
+            <option value="d04_capacity_and_notch_bunching">Missing Independent Audits &amp; Unusual Executive Hours</option>
+            <option value="d05_table_clone_and_entropy">Tax Returns Copied Dollar-for-Dollar Across Years</option>
+            <option value="d10_co_located_hybrids_and_vendor_self_dealing">Charities &amp; For-Profit Firms Sharing One Office</option>
+            <option value="POI_PATHS">Public Officials &amp; Family Ties to Aid Recipients (Local)</option>
           </select>
+          <span id="queue-count" class="pill info">Loading...</span>
         </div>
-      </div>
-      <div class="card-body flush">
         <div class="table-wrap">
           <table id="leads-tbl">
             <thead>
               <tr>
-                <th>Flag / Type</th>
-                <th>Award / Path</th>
-                <th>EIN / UEI / Relation</th>
-                <th class="num">2026 USD</th>
+                <th>What Was Flagged</th>
+                <th>Program / Organization</th>
+                <th>Public ID / Link</th>
+                <th class="num">Amount</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -614,64 +890,260 @@
       </div>
     </section>
 
-    <!-- Section 4: Verified Dossiers & Big 4 Binders -->
-    <section id="sec-dossiers" class="card">
-      <div class="card-hdr">
-        <div class="card-hdr-top">
-          <h2 class="card-title">4. Verified Dossiers &amp; Big 4 Binders</h2>
-          <button id="expand-doc-btn" class="sec" onclick="toggleDocExpand()">Expand Full Height</button>
-        </div>
-        <div class="toolbar">
-          <select id="doc-select" onchange="renderSelectedDoc()" aria-label="Select verified dossier"></select>
-        </div>
+    <!-- Section 5: Additional Audit Briefs + Collapsed Technical Appendix -->
+    <section id="sec-dossiers" class="section-block">
+      <div class="section-intro">
+        <h2>More Audit Briefs &amp; Researcher Appendix</h2>
+        <p>Every dossier is summarized in plain English first. If you are a journalist, CPA, or researcher who wants exact line numbers or raw files, expand the technical appendix or download the full archive on Hugging Face.</p>
       </div>
-      <div class="card-body">
-        <div id="mermaid-box"></div>
-        <pre id="doc-body">Loading verified dossiers...</pre>
+      <div class="panel-card">
+        <div class="panel-bar">
+          <span class="panel-title">Browse Verified Briefs</span>
+          <select id="doc-select" onchange="renderSelectedDoc()" aria-label="Choose audit brief" style="flex:1 1 320px;max-width:560px;"></select>
+        </div>
+        <div class="digest-body">
+          <h3 id="digest-title" class="digest-headline">Loading brief...</h3>
+          <p id="digest-summary" class="digest-summary">Preparing plain-English summary...</p>
+          <details class="tech-drawer">
+            <summary>For researchers: open full technical audit record &amp; verification diagram</summary>
+            <div class="tech-content">
+              <div id="mermaid-box"></div>
+              <pre id="doc-body">Loading technical memo...</pre>
+            </div>
+          </details>
+        </div>
       </div>
     </section>
+
+    <!-- Footer: Raw Dataset Download -->
+    <footer class="data-note">
+      <div>
+        <strong>Want every raw row, exact dollar figure, and cryptographic hash?</strong><br />
+        We publish the complete 1946–2026 ZSTD Parquet archive (32.6 Million public records) free on Hugging Face so any citizen, reporter, or auditor can verify every calculation independently.
+      </div>
+      <a class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Download Full Dataset on Hugging Face &#8599;</a>
+    </footer>
   </main>
 
 <script>
-mermaid.initialize({ startOnLoad: false, theme: 'dark' });
+mermaid.initialize({ startOnLoad: false, theme: 'neutral' });
 let overviewData = null;
 let docsBundle = null;
+let storiesBundle = null;
 let currentEin = '521943638';
 let cy = null;
 let wheelZoomEnabled = false;
 
-function setStatus(msg) {
-  const el = document.getElementById('status-banner');
+function formatHumanUsd(val) {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n) || n === 0) return '$0';
+  const sign = n < 0 ? '-' : '';
+  const a = Math.abs(n);
+  if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(1)} Billion`;
+  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(1)} Million`;
+  if (a >= 1e3) return `${sign}$${Math.round(a / 1e3).toLocaleString()} Thousand`;
+  return `${sign}$${Math.round(a).toLocaleString()}`;
+}
+
+function humanizeFlag(raw) {
+  const s = String(raw || '').toUpperCase();
+  const labels = [];
+  if (s.includes('FPDS_OPTION_CEILING_DESCOPE')) labels.push('Unspent Ceiling Counted as Savings');
+  if (s.includes('OUTLAYED_FUNDS_OVERCLAIM')) labels.push('Claimed Savings Above Unspent Funds');
+  if (s.includes('DECIMAL_SHIFT_OVERCLAIM')) labels.push('10x Decimal-Point Overstatement');
+  if (s.includes('POST_TERMINATION_POSITIVE_MOD')) labels.push('New Money Added After Cancellation');
+  if (s.includes('EXPIRED_PRE_2025')) labels.push('Already Expired Before 2025');
+  if (s.includes('OVERCLAIM_UNFUNDED_OR_OUTLAYED') && labels.length === 0) labels.push('Claimed Savings Exceeded Ledger Balance');
+  if (s.includes('UNDISCLOSED_C3_FORPROFIT_TWIN_SHELL')) labels.push('Shared Office: Charity + For-Profit');
+  if (s.includes('DISCLOSED_C3_FORPROFIT_HYBRID')) labels.push('Disclosed Shared-Office Affiliate');
+  if (s.includes('SAME_ROOF_FSRS_SUBAWARD')) labels.push('Sub-Grant Stayed Under Same Roof');
+  if (s.includes('CROSS_YEAR_TABLE_CLONE') || s.includes('TABLE_CLONE')) labels.push('Tax Numbers Copied Across Years');
+  if (s.includes('MISSING_SINGLE_AUDIT')) labels.push('No Independent Federal Audit Found');
+  if (s.includes('EXCESSIVE_HOURS')) labels.push('Unusual Weekly Executive Hours');
+  if (s.includes('REINCARNATION') || s.includes('STATE_ABSORPTION')) labels.push('Reappeared Under Another Agency');
+  if (s.includes('VANISHING') || s.includes('OVERHEAD') || s.includes('CAPTURE')) labels.push('Overhead Grew as Aid Shrank');
+  if (labels.length > 0) return labels.slice(0, 2).join(' • ');
+  return String(raw || 'Public-Record Mismatch').replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function showStatus(msg) {
+  const el = document.getElementById('status-toast');
   if (!msg) { el.style.display = 'none'; el.textContent = ''; return; }
   el.textContent = msg;
   el.style.display = 'block';
+}
+
+function toggleTheme() {
+  const isDark = document.body.classList.toggle('dark');
+  document.getElementById('theme-btn').textContent = isDark ? 'Light Mode' : 'Dark Mode';
+  if (overviewData) {
+    if (document.getElementById('btn-macro').classList.contains('active')) {
+      renderMacroChart();
+    } else {
+      loadCaptureCurve(currentEin);
+    }
+  }
+  if (cy) {
+    cy.style().selector('node').style({
+      'color': isDark ? '#f1f5f9' : '#14181f',
+      'text-outline-color': isDark ? '#0f1520' : '#f8f7f2'
+    }).selector('edge').style({
+      'color': isDark ? '#cbd5e1' : '#3a4250',
+      'text-background-color': isDark ? '#0f1520' : '#f8f7f2'
+    }).update();
+  }
 }
 
 async function init() {
   document.getElementById('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
   document.getElementById('poi-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doPoiSearch(); });
 
-  overviewData = await (await fetch('/api/overview')).json();
-  const t = overviewData.totals || {};
+  const [ov, st] = await Promise.all([
+    fetch('/api/overview').then(r => r.json()),
+    fetch('/api/stories').then(r => r.json()),
+  ]);
+  overviewData = ov;
+  storiesBundle = st;
+
+  renderKpis(ov.totals || {});
+  renderFeaturedStories(st.featured_stories || []);
+  renderMacroChart();
+  await Promise.all([loadGraph(currentEin), loadLeads('d02_termination_ledger_mismatch'), loadDocs()]);
+}
+
+function renderKpis(t) {
   const kpisEl = document.getElementById('kpis');
   kpisEl.replaceChildren();
   const cards = [
-    { label: 'ForeignAssistance.gov Oblig', val: `$${t.fa_oblig_bn || 0}B`, cls: '' },
-    { label: 'USAspending 072 Oblig', val: `$${t.usasp_oblig_bn || 0}B`, cls: '' },
-    { label: 'FA vs. USAspending Gap', val: `$${t.fa_vs_usasp_gap_bn || 0}B`, cls: 'gap' },
-    { label: 'FAC 98.* Audited', val: `$${t.fac_98_bn || 0}B`, cls: 'ok' },
-    { label: 'DOGE Claimed Savings', val: `$${t.doge_savings_bn || 0}B`, cls: 'gap' },
+    {
+      num: formatHumanUsd((t.fa_oblig_bn || 0) * 1e9),
+      label: 'Total Foreign Aid Reported',
+      desc: 'Overall foreign assistance reported by U.S. agencies (2001–2026).',
+      cls: ''
+    },
+    {
+      num: formatHumanUsd((t.usasp_oblig_bn || 0) * 1e9),
+      label: 'Tracked Award-by-Award',
+      desc: 'Individual USAID contracts and grants published in USAspending.',
+      cls: ''
+    },
+    {
+      num: formatHumanUsd((t.fa_vs_usasp_gap_bn || 0) * 1e9),
+      label: 'Agency vs. Award-Level Gap',
+      desc: 'Difference between top-line agency totals and public award records.',
+      cls: 'alert'
+    },
+    {
+      num: formatHumanUsd((t.fac_98_bn || 0) * 1e9),
+      label: 'Independently CPA-Audited',
+      desc: 'Foreign-aid spending verified in federal Single Audit filings.',
+      cls: 'ok'
+    },
+    {
+      num: formatHumanUsd((t.doge_savings_bn || 0) * 1e9),
+      label: 'Claimed Termination Savings',
+      desc: 'Reported 2025 contract & grant cuts checked against Treasury records.',
+      cls: 'alert'
+    },
   ];
   for (const c of cards) {
     const div = document.createElement('div');
     div.className = 'kpi-card' + (c.cls ? ' ' + c.cls : '');
-    const lbl = document.createElement('span'); lbl.className = 'kpi-label'; lbl.textContent = c.label;
-    const val = document.createElement('span'); val.className = 'kpi-val'; val.textContent = c.val;
-    div.append(lbl, val);
+    const n = document.createElement('span'); n.className = 'num'; n.textContent = c.num;
+    const l = document.createElement('span'); l.className = 'label'; l.textContent = c.label;
+    const d = document.createElement('span'); d.className = 'desc'; d.textContent = c.desc;
+    div.append(n, l, d);
     kpisEl.appendChild(div);
   }
-  renderMacroChart();
-  await Promise.all([loadGraph(currentEin), loadLeads('d02_termination_ledger_mismatch'), loadDocs()]);
+}
+
+function renderFeaturedStories(stories) {
+  const host = document.getElementById('story-list');
+  host.replaceChildren();
+  for (const s of stories) {
+    const art = document.createElement('article');
+    art.className = 'story-card';
+
+    const top = document.createElement('div');
+    top.className = 'story-top';
+
+    const hcol = document.createElement('div');
+    hcol.className = 'story-headline-col';
+    const kick = document.createElement('span'); kick.className = 'kicker'; kick.textContent = s.kicker || 'Investigation';
+    const h3 = document.createElement('h3'); h3.textContent = s.headline || '';
+    hcol.append(kick, h3);
+
+    const stat = document.createElement('div');
+    stat.className = 'story-stat-box';
+    const big = document.createElement('span'); big.className = 'big'; big.textContent = s.figure || '';
+    const sub = document.createElement('span'); sub.className = 'sub'; sub.textContent = s.figure_label || '';
+    stat.append(big, sub);
+
+    top.append(hcol, stat);
+
+    const deck = document.createElement('p');
+    deck.className = 'story-deck';
+    deck.textContent = s.deck || '';
+
+    const ul = document.createElement('ul');
+    ul.className = 'story-points';
+    const pts = [
+      ['What the records show: ', s.what_we_found],
+      ['Why it matters: ', s.why_it_matters],
+      ['What is still open: ', s.open_question],
+    ];
+    for (const [lead, body] of pts) {
+      if (!body) continue;
+      const li = document.createElement('li');
+      const b = document.createElement('strong'); b.textContent = lead;
+      li.append(b, document.createTextNode(body));
+      ul.appendChild(li);
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'story-footer';
+    const badge = document.createElement('span');
+    badge.className = 'pill';
+    badge.textContent = s.verdict_badge || 'Verified Public Record';
+
+    const actions = document.createElement('div');
+    actions.className = 'toolbar';
+    if (s.explore_ein) {
+      const btn = document.createElement('button');
+      btn.className = 'sec';
+      btn.style.minHeight = '38px';
+      btn.style.fontSize = '14.5px';
+      btn.textContent = 'See Charity Chart & Connections';
+      btn.addEventListener('click', () => quickInspect(s.explore_ein));
+      actions.appendChild(btn);
+    }
+    if (s.explore_detector) {
+      const btn2 = document.createElement('button');
+      btn2.className = 'sec';
+      btn2.style.minHeight = '38px';
+      btn2.style.fontSize = '14.5px';
+      btn2.textContent = 'Browse Watchlist Rows';
+      btn2.addEventListener('click', () => {
+        document.getElementById('det-select').value = s.explore_detector;
+        loadLeads(s.explore_detector);
+        document.getElementById('sec-queue').scrollIntoView({ behavior: 'smooth' });
+      });
+      actions.appendChild(btn2);
+    }
+
+    foot.append(badge, actions);
+    art.append(top, deck, ul, foot);
+    host.appendChild(art);
+  }
+}
+
+function chartColors() {
+  const dark = document.body.classList.contains('dark');
+  return {
+    bg: dark ? '#141a24' : '#ffffff',
+    grid: dark ? '#243044' : '#e7e5dc',
+    ink: dark ? '#f1f5f9' : '#14181f',
+  };
 }
 
 function setChartTab(activeId) {
@@ -681,49 +1153,53 @@ function setChartTab(activeId) {
 
 function renderMacroChart() {
   setChartTab('btn-macro');
+  document.getElementById('chart-heading').textContent = 'Total Foreign-Aid Spending vs. Audits & Cuts (2001–2026)';
   const rows = (overviewData && overviewData.reconciliation_by_year) || [];
   const x = rows.map(r => r.fiscal_year);
+  const c = chartColors();
   Plotly.newPlot('chart', [
-    { x, y: rows.map(r => r.fa_oblig_usd/1e9), name: 'FA.gov USAID Oblig ($B)', type: 'scatter', mode: 'lines+markers', line: { width: 3 }, marker: { size: 7 } },
-    { x, y: rows.map(r => r.usasp_oblig_usd/1e9), name: 'USAspending 072 Oblig ($B)', type: 'scatter', mode: 'lines+markers', line: { width: 3 }, marker: { size: 7 } },
-    { x, y: rows.map(r => r.fac_98_usd/1e9), name: 'FAC 98.* Audited ($B)', type: 'scatter', mode: 'lines', line: { width: 2.5 } },
-    { x, y: rows.map(r => r.doge_savings_usd/1e9), name: 'DOGE Claimed Savings ($B)', type: 'bar' }
+    { x, y: rows.map(r => r.fa_oblig_usd/1e9), name: 'Total Foreign Aid Reported', type: 'scatter', mode: 'lines+markers', line: { width: 3.5, color: '#1d4ed8' }, marker: { size: 7 }, hovertemplate: '%{x}: $%{y:.1f} Billion<extra>Total Reported</extra>' },
+    { x, y: rows.map(r => r.usasp_oblig_usd/1e9), name: 'Tracked Award-by-Award', type: 'scatter', mode: 'lines+markers', line: { width: 3.5, color: '#d97706' }, marker: { size: 7 }, hovertemplate: '%{x}: $%{y:.1f} Billion<extra>Award-by-Award</extra>' },
+    { x, y: rows.map(r => r.fac_98_usd/1e9), name: 'Independently CPA-Audited', type: 'scatter', mode: 'lines', line: { width: 3, color: '#16a34a' }, hovertemplate: '%{x}: $%{y:.1f} Billion<extra>CPA Audited</extra>' },
+    { x, y: rows.map(r => r.doge_savings_usd/1e9), name: 'Reported Canceled Savings', type: 'bar', marker: { color: '#dc2626' }, hovertemplate: '%{x}: $%{y:.1f} Billion<extra>Claimed Cuts</extra>' }
   ], {
-    paper_bgcolor: '#131922',
-    plot_bgcolor: '#0b0f16',
-    font: { color: '#eef3f8', size: 14 },
-    margin: { t: 48, r: 24, l: 64, b: 56 },
-    yaxis: { title: 'USD ($ Billions)', gridcolor: '#1e2736' },
-    xaxis: { title: 'Fiscal Year', gridcolor: '#1e2736' },
-    legend: { orientation: 'h', y: 1.14, font: { size: 13.5 } }
-  }, { responsive: true, scrollZoom: false });
+    paper_bgcolor: c.bg,
+    plot_bgcolor: c.bg,
+    font: { color: c.ink, size: 15 },
+    margin: { t: 54, r: 24, l: 82, b: 56 },
+    yaxis: { title: 'Dollars (Billions)', tickprefix: '$', ticksuffix: 'B', gridcolor: c.grid },
+    xaxis: { title: 'Year', gridcolor: c.grid },
+    legend: { orientation: 'h', y: 1.15, font: { size: 14 } }
+  }, { responsive: true, scrollZoom: false, displayModeBar: false });
 }
 
 async function loadCaptureCurve(ein) {
   setChartTab('btn-curve');
   const data = await (await fetch('/api/capture-curve?ein=' + encodeURIComponent(ein))).json();
   const s = data.series || [];
+  const c = chartColors();
+  const orgName = data.org_name || `EIN ${ein}`;
+  document.getElementById('chart-heading').textContent = `${orgName} — Overhead vs. Overseas Aid Over Time`;
   Plotly.newPlot('chart', [
-    { x: s.map(r => r.tax_year), y: s.map(r => r.overhead_plus_11g_pct), name: 'Mgmt + Line 11g (% Exp)', type:'scatter', mode:'lines+markers', line:{color:'#f87171', width:3}, marker:{size:8} },
-    { x: s.map(r => r.tax_year), y: s.map(r => r.sched_f_foreign_pct), name: 'Schedule F Foreign (% Exp)', type:'scatter', mode:'lines+markers', line:{color:'#4ade80', width:3}, marker:{size:8} },
-    { x: s.map(r => r.tax_year), y: s.map(r => r.govt_dependency_pct), name: 'Govt Grant Dependency (% Rev)', type:'scatter', mode:'lines', line:{color:'#60a5fa', dash:'dot', width:2.5} }
+    { x: s.map(r => r.tax_year), y: s.map(r => r.overhead_plus_11g_pct), name: 'Overhead & Outside Consultants (%)', type:'scatter', mode:'lines+markers', line:{color:'#dc2626', width:3.5}, marker:{size:8}, hovertemplate: '%{x}: %{y:.1f}%<extra>Overhead + Consultants</extra>' },
+    { x: s.map(r => r.tax_year), y: s.map(r => r.sched_f_foreign_pct), name: 'Money Sent Overseas (%)', type:'scatter', mode:'lines+markers', line:{color:'#16a34a', width:3.5}, marker:{size:8}, hovertemplate: '%{x}: %{y:.1f}%<extra>Overseas Aid</extra>' },
+    { x: s.map(r => r.tax_year), y: s.map(r => r.govt_dependency_pct), name: 'Share Funded by Taxpayers (%)', type:'scatter', mode:'lines', line:{color:'#1d4ed8', dash:'dot', width:3}, hovertemplate: '%{x}: %{y:.1f}%<extra>Taxpayer Funded</extra>' }
   ], {
-    title: { text: `${data.org_name || ein} — Multi-Decade Capture Curve`, font: { size: 17 } },
-    paper_bgcolor: '#131922',
-    plot_bgcolor: '#0b0f16',
-    font: { color: '#eef3f8', size: 14 },
-    margin: { t: 56, r: 24, l: 64, b: 64 },
-    yaxis: { title: 'Share (%)', gridcolor: '#1e2736' },
-    xaxis: { title: 'Tax Year', gridcolor: '#1e2736' },
-    legend: { orientation: 'h', y: -0.22, font: { size: 13.5 } }
-  }, { responsive: true, scrollZoom: false });
+    paper_bgcolor: c.bg,
+    plot_bgcolor: c.bg,
+    font: { color: c.ink, size: 15 },
+    margin: { t: 54, r: 24, l: 74, b: 64 },
+    yaxis: { title: 'Share of Budget (%)', ticksuffix: '%', gridcolor: c.grid },
+    xaxis: { title: 'Tax Year', gridcolor: c.grid },
+    legend: { orientation: 'h', y: 1.15, font: { size: 14 } }
+  }, { responsive: true, scrollZoom: false, displayModeBar: false });
 }
 
 async function loadGraph(ident) {
   document.getElementById('family-roster').style.display = 'none';
   const data = await (await fetch('/api/graph?id=' + encodeURIComponent(ident))).json();
   if (data.ein) currentEin = data.ein;
-  document.getElementById('graph-title').textContent = `${data.label || ident} (EIN ${data.ein || 'N/A'})`;
+  document.getElementById('graph-title').textContent = `${data.label || ident}`;
   renderCytoscape(data.elements || []);
 }
 
@@ -731,7 +1207,7 @@ async function loadPoiGraph(nodeId) {
   document.getElementById('family-roster').style.display = 'none';
   const data = await (await fetch('/api/poi/graph?id=' + encodeURIComponent(nodeId) + '&hops=2')).json();
   const titleEl = document.getElementById('graph-title');
-  titleEl.textContent = `POI: ${data.label || nodeId}`;
+  titleEl.textContent = `Public Figure: ${data.label || nodeId}`;
   const wikiUrl = typeof data.wikipedia_url === 'string' ? data.wikipedia_url : '';
   if (wikiUrl.startsWith('https://en.wikipedia.org/')) {
     titleEl.appendChild(document.createTextNode(' '));
@@ -739,8 +1215,8 @@ async function loadPoiGraph(nodeId) {
     a.href = wikiUrl;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
-    a.style.color = '#4ade80';
-    a.textContent = '[Wiki oldid]';
+    a.style.color = 'var(--navy)';
+    a.textContent = '(Wikipedia Source)';
     titleEl.appendChild(a);
   }
   renderCytoscape(data.elements || []);
@@ -748,12 +1224,12 @@ async function loadPoiGraph(nodeId) {
 
 async function loadPoiFamilyNetwork(nodeId) {
   const sec = document.getElementById('sec-enrich').checked ? '1' : '0';
-  setStatus(`Loading 5-level family graph for ${nodeId}...`);
+  showStatus(`Building 5-level family & board connection map for ${nodeId}...`);
   const data = await (await fetch('/api/poi/family-network?id=' + encodeURIComponent(nodeId) + '&max_depth=5&max_people=60&enrich_sec=' + sec)).json();
-  setStatus('');
+  showStatus('');
   const titleEl = document.getElementById('graph-title');
   const loops = (data.kinship_ngo_overlap_loops || []).length;
-  titleEl.textContent = `5L Family (${data.unique_people_count || 0} ppl, L0-L${data.max_level_reached || 0}, ${loops} shared NGO/corp loops): ${data.label || nodeId}`;
+  titleEl.textContent = `Family & Board Map: ${data.label || nodeId} (${data.unique_people_count || 0} relatives, ${loops} shared organization links)`;
   const wikiUrl = typeof data.wikipedia_url === 'string' ? data.wikipedia_url : '';
   if (wikiUrl.startsWith('https://en.wikipedia.org/')) {
     titleEl.appendChild(document.createTextNode(' '));
@@ -761,8 +1237,8 @@ async function loadPoiFamilyNetwork(nodeId) {
     a.href = wikiUrl;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
-    a.style.color = '#4ade80';
-    a.textContent = '[Wiki oldid]';
+    a.style.color = 'var(--navy)';
+    a.textContent = '(Wikipedia Source)';
     titleEl.appendChild(a);
   }
   renderCytoscape(data.elements || []);
@@ -773,7 +1249,7 @@ async function loadPoiFamilyNetwork(nodeId) {
     roster.style.display = 'block';
     const hdr = document.createElement('div');
     hdr.className = 'roster-hdr';
-    hdr.textContent = `Deduplicated 5-Level Family Roster (${profs.length} unique people)`;
+    hdr.textContent = `Connected Relatives & Public Roles (${profs.length} people)`;
     roster.appendChild(hdr);
     const wrap = document.createElement('div');
     wrap.className = 'table-wrap';
@@ -781,7 +1257,7 @@ async function loadPoiFamilyNetwork(nodeId) {
     const tbl = document.createElement('table');
     const thead = document.createElement('thead');
     const hr = document.createElement('tr');
-    for (const h of ['Person (Relation)', 'Party / Offices', 'NGO Ties', 'Companies / Orgs']) {
+    for (const h of ['Person (Relation)', 'Political Affiliation', 'Charity Ties', 'Company Ties']) {
       const th = document.createElement('th'); th.textContent = h; hr.appendChild(th);
     }
     thead.appendChild(hr); tbl.appendChild(thead);
@@ -791,8 +1267,8 @@ async function loadPoiFamilyNetwork(nodeId) {
       const td1 = document.createElement('td'); td1.textContent = `${p.name} (${p.relation_to_root})`;
       const td2 = document.createElement('td');
       const pb = document.createElement('span');
-      pb.className = p.party === 'REPUBLICAN' ? 'badge warn' : p.party === 'DEMOCRAT' ? 'badge' : 'badge ok';
-      pb.textContent = p.party || 'UNLISTED';
+      pb.className = p.party === 'REPUBLICAN' ? 'pill warn' : p.party === 'DEMOCRAT' ? 'pill info' : 'pill';
+      pb.textContent = p.party || 'Unlisted';
       td2.appendChild(pb);
       if ((p.office_tiers || []).length) {
         td2.appendChild(document.createTextNode(' ' + p.office_tiers.join(', ')));
@@ -835,7 +1311,7 @@ function zoomGraph(factor) {
 }
 
 function fitGraph() {
-  if (cy) cy.fit(undefined, 36);
+  if (cy) cy.fit(undefined, 40);
 }
 
 function toggleWheelZoom() {
@@ -847,10 +1323,11 @@ function toggleWheelZoom() {
 }
 
 function renderCytoscape(elements) {
+  const isDark = document.body.classList.contains('dark');
   const colors = {
-    agency:'#3b82f6', target_entity:'#f87171', schedule_r_affiliate:'#fbbf24',
-    subgrantee:'#4ade80', officer:'#c084fc', poi_person:'#c084fc', poi_org:'#4ade80',
-    party_republican:'#f87171', party_democrat:'#60a5fa', party_independent:'#c084fc', company:'#fbbf24'
+    agency:'#2563eb', target_entity:'#dc2626', schedule_r_affiliate:'#d97706',
+    subgrantee:'#16a34a', officer:'#9333ea', poi_person:'#9333ea', poi_org:'#16a34a',
+    party_republican:'#dc2626', party_democrat:'#2563eb', party_independent:'#9333ea', company:'#d97706'
   };
   if (cy) cy.destroy();
   cy = cytoscape({
@@ -862,40 +1339,40 @@ function renderCytoscape(elements) {
         selector: 'node',
         style: {
           'label': 'data(label)',
-          'color': '#eef3f8',
-          'font-size': '13px',
-          'font-weight': '600',
-          'text-outline-color': '#0b0f16',
-          'text-outline-width': 2.5,
+          'color': isDark ? '#f1f5f9' : '#14181f',
+          'font-size': '13.5px',
+          'font-weight': '700',
+          'text-outline-color': isDark ? '#0f1520' : '#f8f7f2',
+          'text-outline-width': 3,
           'text-valign': 'bottom',
-          'text-margin-y': 6,
+          'text-margin-y': 7,
           'text-wrap': 'wrap',
-          'text-max-width': '150px',
-          'background-color': ele => colors[ele.data('kind')] || '#9aa7b8',
-          'border-width': 2,
-          'border-color': '#0b0f16',
-          'width': '40px',
-          'height': '40px'
+          'text-max-width': '160px',
+          'background-color': ele => colors[ele.data('kind')] || '#64748b',
+          'border-width': 2.5,
+          'border-color': isDark ? '#0f1520' : '#ffffff',
+          'width': '42px',
+          'height': '42px'
         }
       },
       {
         selector: 'edge',
         style: {
           'label': 'data(label)',
-          'color': '#b6c2d2',
-          'font-size': '11.5px',
-          'text-background-color': '#0b0f16',
-          'text-background-opacity': 0.85,
+          'color': isDark ? '#cbd5e1' : '#3a4250',
+          'font-size': '12px',
+          'text-background-color': isDark ? '#0f1520' : '#f8f7f2',
+          'text-background-opacity': 0.9,
           'text-background-padding': '3px',
-          'width': 2,
-          'line-color': '#3a4960',
+          'width': 2.2,
+          'line-color': '#94a3b8',
           'target-arrow-shape': 'triangle',
-          'target-arrow-color': '#60a5fa',
+          'target-arrow-color': '#2563eb',
           'curve-style': 'bezier'
         }
       }
     ],
-    layout: { name: 'cose', animate: false, padding: 36, nodeRepulsion: 8000 }
+    layout: { name: 'cose', animate: false, padding: 40, nodeRepulsion: 9000 }
   });
 }
 
@@ -904,12 +1381,12 @@ async function loadLeads(det) {
   const countEl = document.getElementById('queue-count');
   tbody.replaceChildren();
   if (det === 'POI_PATHS') {
-    const data = await (await fetch('/api/poi/paths?limit=80')).json();
+    const data = await (await fetch('/api/poi/paths?limit=60')).json();
     const paths = data.paths || [];
-    countEl.textContent = `${paths.length} paths`;
+    countEl.textContent = `${paths.length} public-figure links`;
     for (const p of paths) {
-      const usd = p.usaid_exposure_const_2026 ? '$' + (p.usaid_exposure_const_2026/1e6).toFixed(1) + 'M' : '$0';
-      const chain = p.person_a_id === p.person_b_id ? `${p.person_a_name} -> ${p.org_name}` : `${p.person_a_name} -> ${p.person_b_name} -> ${p.org_name}`;
+      const usd = formatHumanUsd(p.usaid_exposure_const_2026 || 0);
+      const chain = p.person_a_id === p.person_b_id ? `${p.person_a_name} → ${p.org_name}` : `${p.person_a_name} → ${p.person_b_name} → ${p.org_name}`;
       const tr = document.createElement('tr');
       tr.addEventListener('click', () => {
         loadPoiGraph(String(p.person_a_id || ''));
@@ -917,39 +1394,41 @@ async function loadLeads(det) {
       });
       const td1 = document.createElement('td');
       const sp = document.createElement('span');
-      sp.className = 'badge warn';
-      sp.textContent = String(p.path_type || '');
+      sp.className = 'pill warn';
+      sp.textContent = humanizeFlag(p.path_type || '');
       td1.appendChild(sp);
       const td2 = document.createElement('td'); td2.textContent = chain;
-      const td3 = document.createElement('td'); td3.textContent = String(p.relation_chain || '');
+      const td3 = document.createElement('td'); td3.textContent = String(p.relation_chain || '').replaceAll('_', ' ');
       const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
       tr.append(td1, td2, td3, td4);
       tbody.appendChild(tr);
     }
     return;
   }
-  const data = await (await fetch('/api/leads?detector=' + encodeURIComponent(det) + '&limit=60')).json();
+  const data = await (await fetch('/api/leads?detector=' + encodeURIComponent(det) + '&limit=50')).json();
   const leads = data.leads || [];
-  countEl.textContent = `${leads.length} leads shown`;
+  countEl.textContent = `Top ${leads.length} flagged records`;
   for (const l of leads) {
     const id = String(l.ein || l.uei || '');
     const ein = String(l.ein || '');
-    const usd = l.constant_dollars ? '$' + (l.constant_dollars/1e6).toFixed(2) + 'M' : '$0';
+    const usd = formatHumanUsd(l.constant_dollars || 0);
+    const ev = l.evidence || {};
+    const friendlyTarget = ev.org_name || ev.recipient_name || ev.phy_addr_norm || String(l.award_identifier || 'Federal Award');
     const tr = document.createElement('tr');
     tr.addEventListener('click', () => {
       if (id) {
         loadGraph(id);
         if (ein) loadCaptureCurve(ein);
-        document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
+        document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
       }
     });
     const td1 = document.createElement('td');
     const sp = document.createElement('span');
-    sp.className = 'badge';
-    sp.textContent = String(l.status_flag || '');
+    sp.className = 'pill amber';
+    sp.textContent = humanizeFlag(l.status_flag || '');
     td1.appendChild(sp);
-    const td2 = document.createElement('td'); td2.textContent = String(l.award_identifier || '');
-    const td3 = document.createElement('td'); td3.textContent = id || '—';
+    const td2 = document.createElement('td'); td2.textContent = String(friendlyTarget);
+    const td3 = document.createElement('td'); td3.textContent = id ? `ID ${id}` : String(l.award_identifier || '—');
     const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
     tr.append(td1, td2, td3, td4);
     tbody.appendChild(tr);
@@ -960,16 +1439,19 @@ async function loadDocs() {
   docsBundle = await (await fetch('/api/dossiers')).json();
   const sel = document.getElementById('doc-select');
   sel.replaceChildren();
-  (docsBundle.dossiers || []).forEach((d, i) => {
+  const digests = (storiesBundle && storiesBundle.dossier_digests) || [];
+  digests.forEach((d, i) => {
     const opt = document.createElement('option');
-    opt.value = `dossier:${i}`;
-    opt.textContent = `Dossier: ${String(d.packet_id || '').slice(0, 8)} (${String(d.category || '')})`;
+    opt.value = `digest:${i}`;
+    opt.textContent = `${d.title} (${humanizeFlag(d.category)})`;
     sel.appendChild(opt);
   });
   (docsBundle.engagements || []).forEach((e, i) => {
+    if (!e.has_memorandum) return;
+    const firstLine = (e.memorandum_markdown || '').split('\n')[0].replace(/^#\s*/, '').replaceAll('`', '').trim();
     const opt = document.createElement('option');
     opt.value = `eng:${i}`;
-    opt.textContent = `Big 4 Engagement: EIN ${String(e.ein || '')}`;
+    opt.textContent = firstLine || `Deep-Dive Audit: EIN ${String(e.ein || '')}`;
     sel.appendChild(opt);
   });
   renderSelectedDoc();
@@ -979,45 +1461,64 @@ async function renderSelectedDoc() {
   const val = document.getElementById('doc-select').value;
   const mb = document.getElementById('mermaid-box');
   const body = document.getElementById('doc-body');
+  const dTitle = document.getElementById('digest-title');
+  const dSum = document.getElementById('digest-summary');
   if (!val || !docsBundle) return;
   const [kind, idx] = val.split(':');
-  if (kind === 'dossier') {
-    const d = docsBundle.dossiers[Number(idx)];
-    body.textContent = d.markdown;
-    if (d.mermaid) {
-      const { svg } = await mermaid.render('mmd_' + Date.now(), d.mermaid);
-      mb.innerHTML = svg;
+  if (kind === 'digest') {
+    const d = (storiesBundle.dossier_digests || [])[Number(idx)];
+    if (!d) return;
+    dTitle.textContent = d.title;
+    dSum.textContent = d.plain_summary;
+    body.textContent = d.raw_markdown;
+    const match = (docsBundle.dossiers || []).find(x => x.packet_id === d.packet_id);
+    if (match && match.mermaid) {
+      try {
+        const { svg } = await mermaid.render('mmd_' + Date.now(), match.mermaid);
+        mb.innerHTML = svg;
+      } catch (_err) {
+        mb.innerHTML = '';
+      }
     } else {
       mb.innerHTML = '';
     }
   } else {
-    const e = docsBundle.engagements[Number(idx)];
+    const e = (docsBundle.engagements || [])[Number(idx)];
+    if (!e) return;
+    const raw = e.memorandum_markdown || JSON.stringify(e.manifest, null, 2);
+    const lines = raw.split('\n').map(s => s.trim()).filter(Boolean);
+    const heading = (lines[0] || `Deep-Dive Audit (EIN ${e.ein})`).replace(/^#\s*/, '').replaceAll('`', '');
+    const plainLines = lines.filter(l => !l.startsWith('#') && !l.startsWith('|') && !l.includes('sha256:')).slice(0, 3);
+    dTitle.textContent = heading;
+    dSum.textContent = plainLines.join(' ').replaceAll('`', '').slice(0, 420) || 'Full nonprofit audit memorandum available in the technical appendix below.';
     mb.innerHTML = '';
-    body.textContent = e.memorandum_markdown || JSON.stringify(e.manifest, null, 2);
-    loadGraph(e.ein);
-    loadCaptureCurve(e.ein);
+    body.textContent = raw;
   }
 }
 
-function toggleDocExpand() {
-  const body = document.getElementById('doc-body');
-  const btn = document.getElementById('expand-doc-btn');
-  const expanded = body.classList.toggle('expanded');
-  btn.textContent = expanded ? 'Collapse Height' : 'Expand Full Height';
-  btn.classList.toggle('active', expanded);
+async function quickInspect(ein) {
+  document.getElementById('q').value = ein;
+  await Promise.all([loadGraph(ein), loadCaptureCurve(ein)]);
+  document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
+}
+
+async function quickPoi(name) {
+  document.getElementById('poi-q').value = name;
+  await doPoiFamilySearch();
+  document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
 }
 
 async function doSearch() {
   const q = document.getElementById('q').value.trim();
   if (!q) return;
-  setStatus(`Searching "${q}"...`);
+  showStatus(`Looking up "${q}" across public filings...`);
   const res = await (await fetch('/api/search?q=' + encodeURIComponent(q))).json();
-  setStatus('');
+  showStatus('');
   const first = (res.results || [])[0];
   const target = (first && (first.ein || first.uei)) || q;
   await loadGraph(target);
   if (first && first.ein) await loadCaptureCurve(first.ein);
-  document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
+  document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
 }
 
 init();

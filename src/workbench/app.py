@@ -15,6 +15,7 @@ from workbench.queries import (
     get_detector_leads,
     get_dossiers_and_engagements,
     get_entity_graph,
+    get_investigative_stories,
     get_macro_overview,
     get_ngo_capture_curve,
     get_poi_ego_graph,
@@ -103,6 +104,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/dossiers":
                 self._send_json(get_dossiers_and_engagements())
+                return
+            if path == "/api/stories":
+                self._send_json(get_investigative_stories())
                 return
             if path == "/api/harvester/status":
                 if not self._require_loopback():
