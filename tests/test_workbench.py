@@ -526,6 +526,23 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
     assert "csv" not in csv_out.lower() and "comma-shift" not in csv_out.lower() and "UKR" not in csv_out
     assert "spreadsheet" in csv_out.lower() and "Ukraine" in csv_out
 
+    # Farmer & Grandmother Readability Gate: block 'number-soup' walls of 3+ dollar figures
+    # or dual-currency stutters in any front-page story narrative!
+    from workbench.translator import audit_prose_readability
+
+    for s in st["featured_stories"]:
+        for field in ("deck", "what_we_found", "why_it_matters", "open_question"):
+            issues = audit_prose_readability(str(s.get(field) or ""))
+            assert not issues, f"Readability gate failed on {s['id']}.{field}: {issues}"
+
+    # Verify the readability detector catches synthetic number-soup sentences!
+    soup_issues = audit_prose_readability(
+        "Another $10.2 Billion original-year dollars ($14.4 Billion in today's dollars) sat in one account, "
+        "$1.5 Billion went to climate, and $3.8 Billion ($5.4 Billion in today's dollars) went to rebuilding."
+    )
+    assert any("NUMBER_SOUP" in x for x in soup_issues)
+    assert any("DUAL_CURRENCY_STUTTER" in x for x in soup_issues)
+
     # Drilldown keeps exact USAspending award_id & URL intact while translating headline/metrics
     wb = translate_payload(get_investigative_drilldown("wb_bucket", "UKRAINE_PEACE"))
     assert "(072)" not in wb["kicker"]

@@ -458,31 +458,47 @@ JARGON_RULES: tuple[JargonRule, ...] = (
         re.compile(r"\ba\s+raw\s+USAspending\s+CSV\s+comma-shift\s+blanked\s+out\s+UKR\b", re.IGNORECASE),
         "a formatting glitch in the government's own spreadsheet shifted the columns over, leaving the country box blank for Ukraine",
         "USAspending raw CSV comma-shift blanking UKR country code",
+        proper_trigger=True,
     ),
     JargonRule(
         re.compile(r"\ba\s+raw\s+CSV\s+comma-shift\s+erased\s+UKR\s+from\s+the\s+country\s+column\b", re.IGNORECASE),
         "a formatting glitch in the government's own spreadsheet shifted the columns over, wiping Ukraine out of the country column",
         "USAspending raw CSV comma-shift erasing UKR from pop_country_code",
+        proper_trigger=True,
     ),
     JargonRule(
         re.compile(r"\ba\s+CSV\s+comma-shift\s+blanks\s+out\s+UKR\b", re.IGNORECASE),
         "a formatting glitch in the government's own spreadsheet leaves the country box blank for Ukraine",
         "USAspending raw CSV comma-shift blanking UKR country code",
+        proper_trigger=True,
     ),
     JargonRule(
         re.compile(r"\b(?:raw\s+)?CSV\s+comma-shift\b", re.IGNORECASE),
         "government spreadsheet column glitch",
         "Raw CSV comma-shift parsing misalignment",
+        proper_trigger=True,
     ),
     JargonRule(
         re.compile(r"\bCSV\s+glitch\b", re.IGNORECASE),
         "government spreadsheet glitch",
         "Raw CSV parsing glitch",
+        proper_trigger=True,
     ),
     JargonRule(
         re.compile(r"\bCSV\b"),
         "spreadsheet",
         "Comma-Separated Values (CSV) data file",
+        proper_trigger=True,
+    ),
+    JargonRule(
+        re.compile(r"\bin\s+2026\s+USD\b", re.IGNORECASE),
+        "in today's dollars",
+        "Constant 2026 CPI-adjusted USD",
+    ),
+    JargonRule(
+        re.compile(r"\b2026\s+USD\b", re.IGNORECASE),
+        "in today's dollars",
+        "Constant 2026 CPI-adjusted USD",
     ),
     JargonRule(
         re.compile(r"\bUKR\b"),
@@ -1338,3 +1354,42 @@ def translate_payload(
             for k, v in obj.items()
         }
     return obj
+
+
+_DOLLAR_TOKEN_RE = re.compile(r"\$[0-9][0-9.,]*(?:\s*(?:Billion|Million|Thousand|[BMK]))?", re.IGNORECASE)
+_PCT_TOKEN_RE = re.compile(r"\b[0-9]+(?:\.[0-9]+)?%")
+_DUAL_CURRENCY_RE = re.compile(r"original-year\s+dollars\s*\(\s*\$[^)]*(?:today's\s+dollars|2026\s+USD)", re.IGNORECASE)
+_SENT_SPLIT_RE = re.compile(r"(?<!U\.S)(?<!Dept)(?<!Inc)(?<!Corp)(?<!St)(?<=[.!?])\s+")
+
+
+def audit_prose_readability(
+    text: str,
+    *,
+    max_dollars_per_sentence: int = 2,
+    max_numbers_per_sentence: int = 3,
+    max_words_per_sentence: int = 44,
+) -> list[str]:
+    """Flag 'number-soup' sentences, dual-currency stutters, and run-on walls of text.
+
+    Used by automated CI tests so reader-facing investigative stories pivot to clear
+    everyday meaning rather than chaining 4-10 dollar figures in one sentence.
+    """
+    if not text or not isinstance(text, str):
+        return []
+    issues: list[str] = []
+    for sent in _SENT_SPLIT_RE.split(text.strip()):
+        s = sent.strip()
+        if not s:
+            continue
+        dollars = _DOLLAR_TOKEN_RE.findall(s)
+        pcts = _PCT_TOKEN_RE.findall(s)
+        words = len(s.split())
+        if len(dollars) > max_dollars_per_sentence:
+            issues.append(f"NUMBER_SOUP ({len(dollars)} dollar figures in 1 sentence): {s[:110]}")
+        elif len(dollars) + len(pcts) > max_numbers_per_sentence:
+            issues.append(f"NUMBER_SOUP ({len(dollars) + len(pcts)} dollar/percent figures in 1 sentence): {s[:110]}")
+        if _DUAL_CURRENCY_RE.search(s):
+            issues.append(f"DUAL_CURRENCY_STUTTER: {s[:110]}")
+        if words > max_words_per_sentence:
+            issues.append(f"RUN_ON_SENTENCE ({words} words > {max_words_per_sentence}): {s[:110]}")
+    return issues

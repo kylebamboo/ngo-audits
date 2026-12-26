@@ -2177,9 +2177,9 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 {"date": "2025–2026", "event": f"Exact code joins across sibling public ledgers unmask {unm_total_lbl}, narrowing $10M+ unknowns to {foia_cnt} FOIA targets."},
             ],
             "what_we_found": (
-                "Deterministic public joins identify $15.8 Billion in State Dept. UN Peacekeeping & IO assessments (UNMISS, MINUSCA, MINUSMA, MONUSCO, UNIFIL), $5.4 Billion to the World Bank (ARTF), "
-                "$4.1 Billion to the UN World Food Programme, $2.5 Billion to DynCorp International, $1.6 Billion to International Relief & Development, $1.5 Billion to The Asia Foundation, "
-                "$1.3 Billion to Chemonics, $1.2 Billion to Tetra Tech, $1.2 Billion to DAI (including $285.7 Million disclosed by subrecipient Single Audits), and $690 Million to Deloitte."
+                "Most of the 'hidden' money was never secret spy work. "
+                "Nearly half went to UN peacekeeping missions, Afghan rebuilding funds, and emergency food aid. "
+                "Billions more went to well-known Washington contractors like DynCorp, Chemonics, Tetra Tech, DAI, and Deloitte, all named openly in sibling audit records."
             ),
             "why_it_matters": (
                 "Most large awards marked 'undisclosed' in USAspending are not classified secrets; many stayed named in sibling federal, UN, and CPA audit files the entire time."
@@ -2196,30 +2196,31 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
         {
             "id": "story-world-bank-buckets",
             "kicker": "World Bank Clearinghouse",
-            "headline": "$43.4 Billion Nominal ($51.2 Billion in 2026 USD) Routed Through the World Bank Went Mostly to Two Accounts",
+            "headline": "86% of U.S. Foreign Aid Sent Through the World Bank Went to Just Two Accounts",
             "figure": "$27.5 Billion",
-            "figure_label": "Ukraine PEACE budget support (100% disbursed)",
+            "figure_label": "Ukraine PEACE payroll & pension support (100% paid out)",
             "household_yardstick": "~$207 per U.S. household (Ukraine payroll alone)",
             "deck": (
-                "USAspending summarizes U.S. foreign assistance (USAID 072 + State 019) to the World Bank as '$51.2 Billion across 43 countries.' "
-                "Cracking open the trust funds shows 86% went to just two accounts: Ukraine direct budget support and The Global Fund trustee account."
+                "Federal spending summaries lump $51.2 Billion in today's dollars into a single vague World Bank line spanning 43 countries. "
+                "Opening those trust funds shows 86% actually went to just two places: paying Ukraine's public payroll and funding global disease medicine."
             ),
             "timeline": [
-                {"date": "Jul 2002–Aug 2019", "event": "USAID wires $3.8B nominal ($5.4B 2026 USD) into Afghanistan's ARTF behind a redacted label until Kabul collapses in Aug 2021 ($0 obligated after)."},
-                {"date": "Feb 24, 2022", "event": "Russia invades Ukraine; Congress passes emergency Ukraine supplementals (P.L. 117-128) to keep Kyiv's ministries solvent."},
-                {"date": "Jun 2022–Dec 2024", "event": "14 wires of $1.25B-$4.5B each move $27.5B nominal into Ukraine's PEACE payroll fund while a CSV comma-shift blanks out UKR on $25B+."},
+                {"date": "Jul 2002–Aug 2019", "event": "USAID puts $3.8B into Afghanistan's ARTF behind a redacted label until Kabul falls in Aug 2021 ($0 obligated after)."},
+                {"date": "Feb 24, 2022", "event": "Russia invades Ukraine; Congress passes emergency aid bills (P.L. 117-128) to keep Kyiv's schools, hospitals, and pensions running."},
+                {"date": "Jun 2022–Dec 2024", "event": "Fourteen big wire transfers move $27.5B into Ukraine's PEACE payroll fund while a CSV comma-shift blanks out UKR on $25B+."},
                 {"date": "2024–2025", "event": "GAO flags USAID verification gaps on PEACE reimbursements; SIGAR warns ~$57.6M in residual Afghan funds may have been reachable by the Taliban."},
             ],
             "what_we_found": (
-                "One USAID grant (7200EE22IO00002) wired $27.5 Billion nominal ($27.5 Billion actual outlays; $29.8 Billion in 2026 USD) into Ukraine's PEACE fund to reimburse public salaries and pensions, "
-                "while a raw CSV comma-shift blanked out UKR on $25 Billion+ of those tranches. Another $10.2 Billion nominal ($14.4 Billion 2026 USD) sat in The Global Fund FIF trustee account, "
-                "$1.5 Billion came from State Dept. (019) for the Green Climate Fund, and $3.8 Billion nominal ($5.4 Billion 2026 USD) for Afghanistan's ARTF (FY2002-2019; $0 obligated after Aug 2021) was hidden behind redacted labels."
+                "The biggest single pipe ($27.5 Billion, fully paid out) reimbursed Ukrainian teachers, first responders, civil servants, and retirees' pensions. "
+                "A raw CSV comma-shift blanked out UKR on $25 Billion+ of those transfers, hiding Ukraine's name when everyday citizens try to search the federal ledger. "
+                "The rest went mainly to global HIV and malaria medicine pools (about $10 Billion) and pre-2021 Afghan rebuilding ($3.8 Billion hidden behind redacted labels before Kabul fell, with nothing added since)."
             ),
             "why_it_matters": (
-                "World Bank FIF trustee accounts operate on cost-recovery treasury fees (distinct from 6.5%-13% UN implementing cascades), yet routing tens of billions through single clearinghouse lines removes public line-item visibility on USAspending.gov."
+                "The World Bank charges low at-cost bank handling fees rather than hefty middleman markups. "
+                "Still, funneling tens of billions through one bank clearinghouse means regular taxpayers cannot see what the money actually bought without digging through separate international reports."
             ),
             "open_question": (
-                "When $27.5 Billion leaves the U.S. Treasury to pay another country's government payroll and a CSV glitch wipes the country's name off $25 Billion of the public ledger, how is a single taxpayer supposed to tell whether Washington is verifying every dollar or writing blind checks?"
+                "When $27.5 Billion pays another country's government payroll and a CSV glitch erases that country's name off $25 Billion of public records, how can any taxpayer tell whether Washington is checking the receipts?"
             ),
             "drill": {"kind": "wb_bucket", "id": "ALL"},
             "explore_ein": None,
@@ -2245,17 +2246,16 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 {"date": "Dec 8, 2024", "event": "The Assad regime collapses in Syria after a decade of $4.49B in Caesar-sanctions-era USAID obligations; post-Assad obligations drop to $0.3M."},
             ],
             "what_we_found": (
-                "After coups in Sudan, Myanmar, Mali, Burkina Faso, and Niger, USAID obligated $1.76 Billion nominal and actually disbursed $1.61 Billion off-budget through UN agencies and NGOs. "
-                "Across sanctioned or unrecognized territories, USAID disbursed $2.01 Billion in Assad-era Syria (2014-Dec 2024; 74% redacted; $0.3 Million post-Assad), "
-                "$1.24 Billion in Yemen, $837 Million in post-Taliban Afghanistan (49% redacted), and $483 Million in Maduro-era Venezuela (70% redacted). "
-                "Separate non-regime civil-society grants in China ($24M), Belarus ($18M), and Cuba ($12M) are tracked in their own category."
+                "After military coups in Sudan, Myanmar, Mali, Burkina Faso, and Niger, USAID still paid out $1.61 Billion off-budget through UN agencies and charities. "
+                "Another $4.5 Billion flowed into sanctioned or hostile territories, chiefly Syria before Assad fell, Yemen, post-Taliban Afghanistan, and Venezuela. "
+                "In several of those crisis zones, roughly half to three-quarters of recipient names are blacked out on public ledgers."
             ),
             "why_it_matters": (
-                "Section 7008 bars direct assistance 'to the government of' a coup state while exempting democracy aid and 'notwithstanding' humanitarian relief. "
-                "The real oversight pressure points are delayed executive coup certifications, checkpoint/FX diversion risks inside junta zones, and 49%-74% redaction rates that shield contractors from public scrutiny."
+                "U.S. anti-coup law stops direct checks to military juntas, yet emergency food and health waivers keep cash moving through middlemen. "
+                "That puts real stress on oversight: slow White House coup rulings, checkpoint tolls and currency-exchange skimming, and heavy redactions that hide who actually handled the money."
             ),
             "open_question": (
-                "When a military junta kicks U.S. troops out of Niger or the Taliban runs Kabul, why are hundreds of millions in taxpayer dollars still landing inside those territories behind 49%-74% redaction walls, and how much gets skimmed at junta checkpoints and exchange desks before a single bag of grain moves?"
+                "When a military junta kicks U.S. troops out of Niger or the Taliban runs Kabul, why are hundreds of millions still landing behind redaction walls, and how much gets skimmed at local checkpoints before a single bag of grain moves?"
             ),
             "drill": {"kind": "zone", "id": "AFG:2021-2026"},
             "explore_ein": None,
@@ -2288,8 +2288,8 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 {"date": "Mar 1, 2025", "event": "DOGE receipt wall posts GAVI FOUNDATION at $2.63B value / $1.75B 'savings', counting $880M already spent plus $870M never obligated."},
             ],
             "what_we_found": (
-                "USAID funded the 2021-2025 Gavi 5.0 vaccine grant in three annual payments ($290.0 Million, $290.0 Million, and $300.0 Million) totaling $880.0 Million, "
-                "and disbursed the full $880.0 Million. The March 1, 2025 $1.75 Billion savings claim counted both that spent cash and $870.0 Million in future multi-year pledges that Congress had never obligated."
+                "Between 2022 and 2024, USAID sent Gavi $880 Million in three annual installments, and every dollar had already been wired out of the Treasury. "
+                "The March 1, 2025 claim of $1.75 Billion in 'savings' double-counted that already-spent money alongside $870 Million in future pledges Congress had never approved."
             ),
             "why_it_matters": (
                 "You cannot recover funds that were already wired out the door or never budgeted onto the grant ledger in the first place."
@@ -2392,8 +2392,8 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 {"date": "FY2025 Single Audit", "event": "Independent CPA auditors log program-level findings on CWS's domestic HHS unaccompanied-children ($30.2M) and matching ($24.2M) grants."},
             ],
             "what_we_found": (
-                "IRS Form 990 filings show management and general expenses climbed from $3.6 Million (4.8% of spending in 2019) to $33.2 Million (11.9% in 2023), while outside contractor fees reached $17.8 Million. "
-                "Its FY2025 federal Single Audit also logged program-level findings on its domestic HHS refugee grants ($30.2 Million for unaccompanied children and $24.2 Million in matching grants)."
+                "IRS Form 990 filings show headquarters management costs jumped ninefold, from $3.6 Million in 2019 to $33.2 Million in 2023. "
+                "Outside consultant fees climbed to $17.8 Million, and its 2025 federal Single Audit flagged compliance breakdowns across more than $54 Million in domestic refugee grants."
             ),
             "why_it_matters": (
                 "Basic economies of scale say overhead should shrink as a share of spending when grants multiply 6x; the opposite happened right as internal controls buckled across two federal agencies."
@@ -2423,14 +2423,15 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 {"date": "2024–2025", "event": "Bancroft reports zero direct employees on Form 990 while routing $31.2M over four years to chairman-linked firms, leaving a $6.3M return mismatch."},
             ],
             "what_we_found": (
-                "Tax filings show a $6.3 Million gap between two sections of the charity's own returns, including $5.9 Million paid to a co-located property company in 2023 that did not appear on its top-contractor list, "
-                "alongside conflicting statements on whether its chairman still owned 48% of the affiliates after a reported 2021 sale."
+                "Tax filings show a $6.3 Million gap between two sections of the charity's own returns. "
+                "That includes $5.9 Million paid to a co-located property company in 2023 that never appeared on its top-contractor list, plus conflicting claims over whether its chairman still owned 48% of the affiliates after a reported 2021 sale."
             ),
             "why_it_matters": (
                 "Federal rules cap related-party rent and staffing charges on government grants at actual cost of ownership whenever leadership exercises shared control, whether ownership sits at 48% or 51%."
             ),
             "open_question": (
-                "Why does a Washington charity collecting tens of millions in State Department conflict-zone awards have zero direct employees on payroll, and if its chairman kept control after a supposed 2021 sale, were taxpayers quietly paying private markups to his own companies?"
+                "Why does a Washington charity taking tens of millions in conflict-zone grants have zero employees on payroll? "
+                "If its chairman kept control after a supposed 2021 sale, were taxpayers quietly paying private markups to his own firms?"
             ),
             "drill": {"kind": "org", "id": "541955545"},
             "explore_ein": "541955545",
