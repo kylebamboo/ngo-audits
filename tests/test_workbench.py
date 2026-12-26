@@ -64,6 +64,18 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
                 assert "UNDISCLOSED" not in nm.upper()
                 assert "unmasked via" in row.get("tldr", "").lower()
 
+            r_ppl = client.get(f"{base}/api/org-people", params={"ein": "530242962", "limit": 10})
+            assert r_ppl.status_code == 200
+            ppl_body = r_ppl.json()
+            assert ppl_body["ein"] == "530242962"
+            assert ppl_body["people_count"] >= 5
+
+            r_conn = client.get(f"{base}/api/leads", params={"detector": "PEOPLE_CONNECTORS", "limit": 5})
+            assert r_conn.status_code == 200
+            conn_rows = r_conn.json()["leads"]
+            assert len(conn_rows) >= 3
+            assert all(r.get("display_name") and r.get("tldr") for r in conn_rows)
+
             r_leads = client.get(
                 f"{base}/api/leads",
                 params={"detector": "d02_termination_ledger_mismatch", "limit": 5},

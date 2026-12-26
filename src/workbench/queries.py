@@ -671,17 +671,262 @@ def get_unmasked_redacted_leads(*, limit: int = 50, parquet_root: Path = PARQUET
     return out
 
 
+def get_people_connectors(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) -> list[dict[str, Any]]:
+    """Return top archive-wide Board & C-Suite connectors bridging multiple NGOs, companies, and government."""
+    conn_p = parquet_root / "stage1c" / "people_power_connectors.parquet"
+    roles_p = parquet_root / "stage1c" / "people_org_roles.parquet"
+    if not conn_p.exists():
+        return []
+
+    with memory_duckdb() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT canonical_name, fl_key, middle_initial, ngo_count, usaid_ngo_count,
+                   ngo_c_suite_count, ngo_board_count, company_count, gov_tie_count,
+                   sched_l_org_count, max_annual_comp_usd, combined_usaid_exposure_2026,
+                   min_year, max_year, usaid_ngos_summary, all_ngos_summary,
+                   companies_summary, gov_summary, cross_sector_score
+            FROM read_parquet('{_esc(conn_p)}')
+            ORDER BY cross_sector_score DESC, combined_usaid_exposure_2026 DESC NULLS LAST
+            LIMIT ?
+            """,
+            [limit],
+        ).fetchall()
+
+        # Find each connector's primary USAID-funded NGO EIN for 1-click drilldown
+        ein_by_fl: dict[str, str] = {}
+        if roles_p.exists() and rows:
+            fls = [str(r[1]) for r in rows]
+            ph = ",".join(["?"] * len(fls))
+            for fl_k, ein_c in conn.execute(
+                f"""
+                SELECT fl_key, ARG_MAX(org_id, COALESCE(org_usaid_usd_2026, 0.0))
+                FROM read_parquet('{_esc(roles_p)}')
+                WHERE source_ledger = 'IRS_990_PART7' AND fl_key IN ({ph})
+                GROUP BY fl_key
+                """,
+                fls,
+            ).fetchall():
+                if ein_c and re.fullmatch(r"\d{9}", str(ein_c)):
+                    ein_by_fl[str(fl_k)] = str(ein_c)
+
+    out: list[dict[str, Any]] = []
+    for (
+        cname,
+        fl_k,
+        _mi,
+        ngo_cnt,
+        usaid_cnt,
+        csuite_cnt,
+        board_cnt,
+        comp_cnt,
+        gov_cnt,
+        sl_cnt,
+        max_comp,
+        aid26,
+        y0,
+        y1,
+        usaid_sum,
+        all_sum,
+        co_sum,
+        gov_sum,
+        score,
+    ) in rows:
+        name_disp = _clean_org_display(cname)
+        bits = [f"{int(usaid_cnt)} aid-funded NGO{'s' if int(usaid_cnt) != 1 else ''} ({int(ngo_cnt)} total NGOs)"]
+        if int(comp_cnt) > 0:
+            bits.append(f"{int(comp_cnt)} private/public compan{'ies' if int(comp_cnt) != 1 else 'y'}")
+        if int(gov_cnt) > 0:
+            bits.append(f"{int(gov_cnt)} gov/political tie{'s' if int(gov_cnt) != 1 else ''}")
+        if int(sl_cnt) > 0:
+            bits.append(f"{int(sl_cnt)} Schedule L insider deal{'s' if int(sl_cnt) != 1 else ''}")
+        yr_txt = f" ({int(y0)}–{int(y1)})" if y0 and y1 else ""
+        orgs_txt = str(usaid_sum or all_sum or "")
+        orgs_clean = "; ".join(_clean_org_display(p.split("(")[0].strip()) for p in orgs_txt.split("|")[:3] if p.strip())
+        tldr = f"Spans {', '.join(bits)}{yr_txt}."
+        if orgs_clean:
+            tldr += f" Orgs include: {orgs_clean}."
+        if co_sum:
+            co_clean = _clean_org_display(str(co_sum).split("[")[0].strip())
+            if co_clean:
+                tldr += f" Company link: {co_clean}."
+        if gov_sum:
+            gov_clean = _clean_org_display(str(gov_sum).split("(")[0].strip())
+            if gov_clean:
+                tldr += f" Gov/POI link: {gov_clean}."
+
+        if int(comp_cnt) > 0 and int(usaid_cnt) > 0:
+            tag = "NGO + Company"
+        elif int(gov_cnt) > 0 and int(usaid_cnt) > 0:
+            tag = "NGO + Gov/POI"
+        elif int(sl_cnt) > 0:
+            tag = "NGO + Insider Deal"
+        else:
+            tag = f"{int(usaid_cnt)} Aid NGOs"
+
+        out.append(
+            {
+                "detector_id": "PEOPLE_CONNECTORS",
+                "ein": ein_by_fl.get(str(fl_k)),
+                "uei": None,
+                "award_identifier": str(fl_k),
+                "constant_dollars": float(aid26 or 0.0),
+                "status_flag": tag,
+                "display_name": name_disp,
+                "short_tag": tag,
+                "tldr": tldr,
+                "evidence": {
+                    "ngo_count": int(ngo_cnt),
+                    "usaid_ngo_count": int(usaid_cnt),
+                    "c_suite_count": int(csuite_cnt),
+                    "board_count": int(board_cnt),
+                    "company_count": int(comp_cnt),
+                    "gov_tie_count": int(gov_cnt),
+                    "max_annual_comp_usd": float(max_comp or 0.0),
+                    "cross_sector_score": float(score or 0.0),
+                },
+            }
+        )
+    return out
+
+
+def get_org_people_cross_section(
+    ein: str,
+    *,
+    limit: int = 40,
+    parquet_root: Path = PARQUET_DIR,
+) -> dict[str, Any]:
+    """Return deduplicated Board & C-Suite roster for one EIN cross-sectioned against all 7 local ledgers."""
+    clean = re.sub(r"[^0-9]", "", str(ein or ""))
+    if len(clean) != 9:
+        return {"ein": clean, "org_name": None, "people": []}
+
+    roles_p = parquet_root / "stage1c" / "people_org_roles.parquet"
+    if not roles_p.exists():
+        return {"ein": clean, "org_name": clean, "people": []}
+
+    with memory_duckdb() as conn:
+        org_rows = conn.execute(
+            f"""
+            SELECT fl_key, middle_initial, canonical_name, org_name, role_title, role_tier,
+                   min_year, max_year, max_comp_org, max_comp_related
+            FROM read_parquet('{_esc(roles_p)}')
+            WHERE source_ledger = 'IRS_990_PART7' AND org_id = ?
+            ORDER BY CASE role_tier WHEN 'C_SUITE' THEN 0 WHEN 'BOARD' THEN 1 ELSE 2 END,
+                     max_comp_org DESC NULLS LAST, max_year DESC NULLS LAST
+            LIMIT ?
+            """,
+            [clean, limit],
+        ).fetchall()
+        if not org_rows:
+            return {"ein": clean, "org_name": clean, "people": []}
+
+        org_name = _clean_org_display(org_rows[0][3]) or clean
+        fl_keys = sorted({str(r[0]) for r in org_rows})
+        ph = ",".join(["?"] * len(fl_keys))
+        other_rows = conn.execute(
+            f"""
+            SELECT fl_key, middle_initial, source_ledger, org_id, org_name, role_title,
+                   role_tier, min_year, max_year, max_comp_org, org_usaid_usd_2026, related_deal_usd
+            FROM read_parquet('{_esc(roles_p)}')
+            WHERE fl_key IN ({ph})
+              AND NOT (source_ledger = 'IRS_990_PART7' AND org_id = ?)
+            """,
+            [*fl_keys, clean],
+        ).fetchall()
+
+    by_fl: dict[str, list[tuple[Any, ...]]] = {}
+    for row in other_rows:
+        by_fl.setdefault(str(row[0]), []).append(row)
+
+    # Guard against common-name homonyms (>15 unrelated NGOs on bare fl_key without middle initial)
+    people: list[dict[str, Any]] = []
+    for fl_k, mi, cname, _oname, rtitle, rtier, y0, y1, comp_org, comp_rel in org_rows:
+        candidates = by_fl.get(str(fl_k), [])
+        # Middle-initial compatibility filter: reject if both have middle initials and they disagree!
+        compatible = [
+            c
+            for c in candidates
+            if not (mi and c[1] and str(mi) != str(c[1]))
+        ]
+        other_ngo_cnt = sum(1 for c in compatible if c[2] == "IRS_990_PART7")
+        is_common_homonym = (not mi) and other_ngo_cnt > 15
+
+        other_ngos: list[dict[str, Any]] = []
+        company_ties: list[str] = []
+        sched_l_ties: list[str] = []
+        gov_ties: list[str] = []
+
+        if not is_common_homonym:
+            ngo_cands = sorted(
+                [c for c in compatible if c[2] == "IRS_990_PART7"],
+                key=lambda x: (float(x[10] or 0.0), float(x[9] or 0.0)),
+                reverse=True,
+            )
+            for c in ngo_cands[:8]:
+                other_ngos.append(
+                    {
+                        "ein": str(c[3]) if re.fullmatch(r"\d{9}", str(c[3])) else None,
+                        "org_name": _clean_org_display(c[4]),
+                        "role_title": _clean_org_display(c[5]) or str(c[5] or ""),
+                        "usaid_funded": float(c[10] or 0.0) >= 1_000_000,
+                    }
+                )
+            for c in compatible:
+                src = str(c[2])
+                if src in ("USASPENDING_FFATA", "STATE_CORP_OFFICER", "SEC_FORM4_INSIDER"):
+                    company_ties.append(f"{_clean_org_display(c[4])} ({c[5]})")
+                elif src == "IRS_990_SCHED_L":
+                    amt = format_human_usd(c[11] or 0)
+                    sched_l_ties.append(f"{_clean_org_display(c[4])} ({amt})")
+                elif src in ("OPM_PLUM_BOOK", "CONGRESS_COMMITTEE", "WIKI_POI"):
+                    gov_ties.append(f"{_clean_org_display(c[4])} ({c[5]})")
+
+        people.append(
+            {
+                "name": _clean_org_display(cname),
+                "role_title": _clean_org_display(rtitle) or str(rtitle or ""),
+                "role_tier": str(rtier),
+                "min_year": int(y0) if y0 else None,
+                "max_year": int(y1) if y1 else None,
+                "max_comp_org": float(comp_org or 0.0),
+                "max_comp_related": float(comp_rel or 0.0),
+                "other_ngo_count": 0 if is_common_homonym else other_ngo_cnt,
+                "other_ngos": other_ngos,
+                "company_ties": company_ties[:5],
+                "sched_l_ties": sched_l_ties[:4],
+                "gov_ties": gov_ties[:4],
+                "common_name_suppressed": is_common_homonym,
+            }
+        )
+
+    # Sort highest-connected & C-suite leaders first
+    people.sort(
+        key=lambda p: (
+            len(p["company_ties"]) + len(p["gov_ties"]) + len(p["sched_l_ties"]) > 0,
+            p["other_ngo_count"] > 0,
+            p["role_tier"] == "C_SUITE",
+            p["other_ngo_count"],
+            p["max_comp_org"],
+        ),
+        reverse=True,
+    )
+    return {"ein": clean, "org_name": org_name, "people_count": len(people), "people": people}
+
+
 def get_detector_leads(
     detector_id: str,
     *,
     limit: int = 100,
     parquet_root: Path = PARQUET_DIR,
 ) -> list[dict[str, Any]]:
-    """Return top leads for one M3-passing detector (or TOP_RECIPIENTS / UNMASKED_REDACTED), enriched with human org names and spending-first TLDRs."""
+    """Return top leads for one M3-passing detector (or TOP_RECIPIENTS / UNMASKED_REDACTED / PEOPLE_CONNECTORS)."""
     if detector_id == "TOP_RECIPIENTS":
         return get_top_recipients(limit=limit, parquet_root=parquet_root)
     if detector_id == "UNMASKED_REDACTED":
         return get_unmasked_redacted_leads(limit=limit, parquet_root=parquet_root)
+    if detector_id == "PEOPLE_CONNECTORS":
+        return get_people_connectors(limit=limit, parquet_root=parquet_root)
     leads_dir = parquet_root / "detector_leads"
     safe = re.sub(r"[^a-zA-Z0-9_]", "", detector_id)
     fp = leads_dir / f"{safe}_leads.parquet"

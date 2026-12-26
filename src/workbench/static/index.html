@@ -1056,6 +1056,8 @@
       <div class="quick-picks">
         <span>Try an example:</span>
         <button type="button" class="chip" onclick="quickInspect('042679824')">JSI (Boston HQ)</button>
+        <button type="button" class="chip" onclick="quickInspect('530242962')">Project HOPE</button>
+        <button type="button" class="chip" onclick="quickInspect('382846307')">Mercy-USA</button>
         <button type="button" class="chip" onclick="quickInspect('541955545')">Bancroft Global</button>
         <button type="button" class="chip" onclick="quickInspect('521943638')">CEPPS</button>
         <button type="button" class="chip" onclick="quickInspect('134080201')">Church World Service</button>
@@ -1165,6 +1167,7 @@
           </div>
         </div>
         <div id="family-roster"></div>
+        <div id="org-people-panel" style="display:none;border-top:1px solid var(--border);"></div>
       </div>
     </section>
 
@@ -1180,6 +1183,7 @@
           <select id="det-select" onchange="loadLeads(this.value)">
             <option value="TOP_RECIPIENTS" selected>Where the Money Went: Top Spending Recipients (2001–2026)</option>
             <option value="UNMASKED_REDACTED">Unmasked "Redacted" Aid: $51.1 Billion Recovered From Public Cross-Records</option>
+            <option value="PEOPLE_CONNECTORS">Board &amp; C-Suite Connectors: People Bridging Multiple Aid Groups, Companies &amp; Gov (Local)</option>
             <option value="d02_termination_ledger_mismatch">Canceled Contracts vs. Actual Spending</option>
             <option value="d01_vanishing_field_dollar">Charities Where Overhead Grew While Overseas Aid Shrank</option>
             <option value="d03_award_reincarnation">Canceled Programs That Reappeared at Another Agency</option>
@@ -1641,11 +1645,130 @@ async function loadCaptureCurve(ein) {
   }
 }
 
+async function loadOrgPeople(ein) {
+  const host = document.getElementById('org-people-panel');
+  if (!host) return;
+  if (!ein || !/^\d{9}$/.test(String(ein))) {
+    host.style.display = 'none';
+    host.replaceChildren();
+    return;
+  }
+  try {
+    const data = await fetchJson('/api/org-people?ein=' + encodeURIComponent(ein) + '&limit=35', 'org-people');
+    host.replaceChildren();
+    const people = data.people || [];
+    if (people.length === 0) {
+      host.style.display = 'none';
+      return;
+    }
+    host.style.display = 'block';
+    const hdr = document.createElement('div');
+    hdr.className = 'roster-hdr';
+    const interlockCnt = people.filter(p => (p.other_ngo_count || 0) > 0 || (p.company_ties || []).length > 0 || (p.gov_ties || []).length > 0).length;
+    hdr.textContent = `Board & C-Suite Cross-Section: ${data.org_name || ein} (${people.length} leaders, ${interlockCnt} linked to other NGOs, companies, or government)`;
+    host.appendChild(hdr);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'table-wrap';
+    wrap.style.maxHeight = '420px';
+    const tbl = document.createElement('table');
+    const cap = document.createElement('caption');
+    cap.className = 'sr-only';
+    cap.textContent = `Board members and C-suite executives for ${data.org_name || ein} cross-sectioned against other nonprofits, companies, and government rosters`;
+    tbl.appendChild(cap);
+
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    for (const h of ['Leader & Role', 'Tenure & Pay', 'Other NGO Boards / C-Suite', 'Company, Insider & Gov Ties']) {
+      const th = document.createElement('th'); th.scope = 'col'; th.textContent = h; hr.appendChild(th);
+    }
+    thead.appendChild(hr); tbl.appendChild(thead);
+
+    const tb = document.createElement('tbody');
+    for (const p of people) {
+      const tr = document.createElement('tr');
+
+      const td1 = document.createElement('td');
+      const nameWrap = document.createElement('div');
+      nameWrap.className = 'lead-cell';
+      const nm = document.createElement('strong');
+      nm.textContent = p.name;
+      const roleSpan = document.createElement('span');
+      roleSpan.className = 'lead-tldr';
+      roleSpan.textContent = `${p.role_title || p.role_tier}`;
+      nameWrap.append(nm, roleSpan);
+      td1.appendChild(nameWrap);
+
+      const td2 = document.createElement('td');
+      const yrs = p.min_year && p.max_year ? (p.min_year === p.max_year ? `${p.min_year}` : `${p.min_year}–${p.max_year}`) : '—';
+      const pay = p.max_comp_org > 0 ? formatHumanUsd(p.max_comp_org) : 'Unpaid / Board';
+      td2.textContent = `${yrs} • ${pay}`;
+
+      const td3 = document.createElement('td');
+      if (p.common_name_suppressed) {
+        td3.textContent = 'Common name (cross-links suppressed)';
+      } else if ((p.other_ngos || []).length > 0) {
+        const listDiv = document.createElement('div');
+        listDiv.className = 'toolbar';
+        listDiv.style.gap = '6px';
+        for (const o of p.other_ngos.slice(0, 4)) {
+          if (o.ein) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'chip';
+            btn.style.minHeight = '40px';
+            btn.style.fontSize = '13.5px';
+            btn.textContent = o.usaid_funded ? `${o.org_name} (Aid)` : o.org_name;
+            btn.addEventListener('click', (e) => { e.stopPropagation(); quickInspect(String(o.ein)); });
+            listDiv.appendChild(btn);
+          } else {
+            const sp = document.createElement('span');
+            sp.className = 'pill';
+            sp.textContent = o.org_name;
+            listDiv.appendChild(sp);
+          }
+        }
+        if (p.other_ngo_count > 4) {
+          const more = document.createElement('span');
+          more.className = 'lead-sub-id';
+          more.textContent = `+${p.other_ngo_count - 4} more`;
+          listDiv.appendChild(more);
+        }
+        td3.appendChild(listDiv);
+      } else {
+        td3.textContent = '—';
+      }
+
+      const td4 = document.createElement('td');
+      const ties = [
+        ...(p.company_ties || []).map(x => `Company: ${x}`),
+        ...(p.sched_l_ties || []).map(x => `Insider Deal: ${x}`),
+        ...(p.gov_ties || []).map(x => `Gov/POI: ${x}`),
+      ];
+      td4.textContent = ties.length ? ties.join(' • ') : '—';
+
+      tr.append(td1, td2, td3, td4);
+      tb.appendChild(tr);
+    }
+    tbl.appendChild(tb);
+    wrap.appendChild(tbl);
+    host.appendChild(wrap);
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    host.style.display = 'none';
+  }
+}
+
 async function loadGraph(ident) {
   document.getElementById('family-roster').style.display = 'none';
   try {
     const data = await fetchJson('/api/graph?id=' + encodeURIComponent(ident), 'graph');
-    if (data.ein) currentEin = data.ein;
+    if (data.ein) {
+      currentEin = data.ein;
+      loadOrgPeople(data.ein);
+    } else {
+      loadOrgPeople(null);
+    }
     document.getElementById('graph-title').textContent = `${data.label || ident}`;
     setGraphData(data.elements || [], 'org');
   } catch (err) {
@@ -1656,6 +1779,7 @@ async function loadGraph(ident) {
 
 async function loadPoiGraph(nodeId) {
   document.getElementById('family-roster').style.display = 'none';
+  loadOrgPeople(null);
   try {
     const data = await fetchJson('/api/poi/graph?id=' + encodeURIComponent(nodeId) + '&hops=2', 'graph');
     const titleEl = document.getElementById('graph-title');
@@ -1683,6 +1807,7 @@ async function loadPoiGraph(nodeId) {
 }
 
 async function loadPoiFamilyNetwork(nodeId) {
+  loadOrgPeople(null);
   const sec = document.getElementById('sec-enrich').checked ? '1' : '0';
   showStatus(`Building 5-level family & board connection map for ${nodeId}...`);
   try {
@@ -2492,7 +2617,9 @@ async function loadLeads(det) {
       ? `Top ${leads.length} funded organizations`
       : det === 'UNMASKED_REDACTED'
         ? `Top ${leads.length} unmasked recipients`
-        : `Top ${leads.length} flagged records`;
+        : det === 'PEOPLE_CONNECTORS'
+          ? `Top ${leads.length} cross-sector leaders`
+          : `Top ${leads.length} flagged records`;
     for (const l of leads) {
       const id = String(l.ein || l.uei || '');
       const ein = String(l.ein || '');

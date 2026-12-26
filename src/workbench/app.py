@@ -19,6 +19,7 @@ from workbench.queries import (
     get_investigative_stories,
     get_macro_overview,
     get_ngo_capture_curve,
+    get_org_people_cross_section,
     get_poi_ego_graph,
     get_poi_family_network,
     get_poi_paths,
@@ -131,8 +132,17 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/leads":
                 det = (qs.get("detector") or ["d02_termination_ledger_mismatch"])[0]
+                if det == "PEOPLE_CONNECTORS" and not self._require_loopback():
+                    return
                 lim = self._parse_int_param(qs, "limit", 100, 1, 500)
                 self._send_json({"detector": det, "leads": get_detector_leads(det, limit=lim)})
+                return
+            if path == "/api/org-people":
+                if not self._require_loopback():
+                    return
+                ein = (qs.get("ein") or [""])[0]
+                lim = self._parse_int_param(qs, "limit", 40, 1, 200)
+                self._send_json(get_org_people_cross_section(ein, limit=lim))
                 return
             if path == "/api/graph":
                 ident = (qs.get("id") or ["521943638"])[0]
