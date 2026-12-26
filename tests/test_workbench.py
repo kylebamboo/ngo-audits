@@ -948,6 +948,11 @@ def test_favicon_assets_served_with_headers() -> None:
             assert html_resp.status_code == 200
             for href in ('href="/favicon.svg"', 'href="/favicon.ico"', 'href="/favicon-32x32.png"', 'href="/apple-touch-icon.png"'):
                 assert href in html_resp.text, f"Missing {href} in index.html"
+            # Collapsible scroll-to-hamburger header (mobile + desktop)
+            assert 'id="floating-nav-toggle"' in html_resp.text
+            assert 'id="floating-nav-drawer"' in html_resp.text
+            assert "function initScrollCollapseHeader()" in html_resp.text
+            assert "header.masthead {\n      position: relative;" in html_resp.text
 
             expected = [
                 ("/favicon.svg", "image/svg+xml", b"<svg"),

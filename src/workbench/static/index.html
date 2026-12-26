@@ -70,7 +70,7 @@
 
     html {
       scroll-behavior: smooth;
-      scroll-padding-top: 112px;
+      scroll-padding-top: 28px;
       font-size: 17px;
     }
 
@@ -98,7 +98,7 @@
 
     /* WCAG 2.2 SC 2.4.11 Focus Not Obscured + SC 2.4.7 Focus Visible */
     a, button, input, select, summary, [tabindex] {
-      scroll-margin-top: 112px;
+      scroll-margin-top: 28px;
     }
 
     a:focus-visible,
@@ -133,14 +133,107 @@
       letter-spacing: -0.015em;
     }
 
-    /* Sticky Editorial Navigation */
+    /* Editorial Navigation (in-flow at top; collapses to floating hamburger while scrolled) */
     header.masthead {
-      position: sticky;
-      top: 0;
+      position: relative;
       z-index: 40;
       background: var(--paper);
       border-bottom: 1px solid var(--border);
       box-shadow: var(--shadow);
+    }
+
+    .floating-nav-toggle {
+      position: fixed;
+      top: 14px;
+      right: 16px;
+      z-index: 60;
+      width: 46px;
+      height: 46px;
+      min-width: 46px;
+      min-height: 46px;
+      padding: 0;
+      border-radius: 12px;
+      border: 1.5px solid var(--control-border);
+      background: var(--paper);
+      color: var(--ink);
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.18);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      opacity: 0;
+      transform: translateY(-12px) scale(0.94);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease, background 0.15s ease;
+    }
+
+    body.nav-collapsed .floating-nav-toggle {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+
+    .floating-nav-toggle:hover {
+      background: var(--paper-alt);
+    }
+
+    .floating-nav-drawer {
+      position: fixed;
+      top: 68px;
+      right: 16px;
+      z-index: 60;
+      width: min(300px, calc(100vw - 32px));
+      max-height: calc(100vh - 84px);
+      overflow-y: auto;
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .floating-nav-drawer[hidden] {
+      display: none;
+    }
+
+    .floating-nav-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 6px 10px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 4px;
+    }
+
+    .floating-nav-hdr strong {
+      font-family: Georgia, serif;
+      font-size: 15px;
+      color: var(--ink);
+    }
+
+    .floating-nav-drawer .nav-link,
+    .floating-nav-drawer button.sec,
+    .floating-nav-drawer .hf-cta {
+      width: 100%;
+      justify-content: flex-start;
+      border-radius: 10px;
+      min-height: 44px;
+    }
+
+    .floating-nav-divider {
+      height: 1px;
+      background: var(--border);
+      margin: 4px 0;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .floating-nav-toggle {
+        transition: none;
+      }
     }
 
     .masthead-inner {
@@ -1423,7 +1516,7 @@
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
-  <header class="masthead">
+  <header id="site-masthead" class="masthead">
     <div class="masthead-inner">
       <a class="site-brand" href="#main-content">
         <strong>Follow the Foreign-Aid Dollar</strong>
@@ -1441,6 +1534,44 @@
       </nav>
     </div>
   </header>
+
+  <button
+    id="floating-nav-toggle"
+    class="floating-nav-toggle"
+    type="button"
+    aria-label="Open navigation menu"
+    aria-controls="floating-nav-drawer"
+    aria-expanded="false"
+    aria-hidden="true"
+    tabindex="-1"
+    onclick="toggleFloatingNav()"
+  >
+    <svg id="floating-nav-icon-open" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+    <svg id="floating-nav-icon-close" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true" style="display:none;">
+      <line x1="5" y1="5" x2="19" y2="19"></line>
+      <line x1="19" y1="5" x2="5" y2="19"></line>
+    </svg>
+  </button>
+
+  <nav id="floating-nav-drawer" class="floating-nav-drawer" aria-label="Compact navigation menu" hidden>
+    <div class="floating-nav-hdr">
+      <strong>Public Audit Menu</strong>
+      <button type="button" class="sec" style="min-height:36px;padding:4px 10px;font-size:13.5px;width:auto;" onclick="scrollBackToTop()">Top &#8593;</button>
+    </div>
+    <a class="nav-link" href="#sec-stories" onclick="closeFloatingNav()">Key Findings</a>
+    <a class="nav-link" href="#sec-charts" onclick="closeFloatingNav()">Spending Over Time</a>
+    <a class="nav-link" href="#sec-graph" onclick="closeFloatingNav()">Connections Map</a>
+    <a class="nav-link" href="#sec-queue" onclick="closeFloatingNav()">Watchlist</a>
+    <a class="nav-link" href="#sec-dossiers" onclick="closeFloatingNav()">More Briefs</a>
+    <div class="floating-nav-divider" aria-hidden="true"></div>
+    <button id="fab-terms-btn" type="button" aria-pressed="false" class="sec" style="padding:8px 14px;font-size:14.5px;" onclick="toggleOfficialTerms()">Official Terms: Off</button>
+    <button id="fab-theme-btn" type="button" aria-pressed="false" class="sec" style="padding:8px 14px;font-size:14.5px;" onclick="toggleTheme()">Dark Mode</button>
+    <a class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer" onclick="closeFloatingNav()">Raw Data (Hugging Face) <span aria-hidden="true">&#8599;</span><span class="sr-only"> (opens in a new tab)</span></a>
+  </nav>
 
   <main id="main-content" class="page" tabindex="-1">
     <div id="status-toast" class="status-toast" role="status" aria-live="polite"></div>
@@ -2050,9 +2181,13 @@ function showStatus(msg, { isError = false } = {}) {
 
 function applyTheme(isDark, { persist = true } = {}) {
   document.body.classList.toggle('dark', isDark);
-  const btn = document.getElementById('theme-btn');
-  btn.textContent = isDark ? 'Light Mode' : 'Dark Mode';
-  btn.setAttribute('aria-pressed', String(isDark));
+  for (const id of ['theme-btn', 'fab-theme-btn']) {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.textContent = isDark ? 'Light Mode' : 'Dark Mode';
+      btn.setAttribute('aria-pressed', String(isDark));
+    }
+  }
   if (persist) {
     try { localStorage.setItem('usaid_workbench_theme', isDark ? 'dark' : 'light'); } catch (_ignored) {}
   }
@@ -2083,10 +2218,12 @@ function apiUrl(base) {
 
 async function toggleOfficialTerms() {
   useOfficialTerms = !useOfficialTerms;
-  const btn = document.getElementById('terms-btn');
-  if (btn) {
-    btn.textContent = useOfficialTerms ? 'Official Terms: On' : 'Official Terms: Off';
-    btn.setAttribute('aria-pressed', String(useOfficialTerms));
+  for (const id of ['terms-btn', 'fab-terms-btn']) {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.textContent = useOfficialTerms ? 'Official Terms: On' : 'Official Terms: Off';
+      btn.setAttribute('aria-pressed', String(useOfficialTerms));
+    }
   }
   try { localStorage.setItem('usaid_workbench_official_terms', useOfficialTerms ? '1' : '0'); } catch (_ignored) {}
   try {
@@ -2114,13 +2251,83 @@ function initTheme() {
   }
 }
 
+function setFloatingNavOpen(isOpen, { restoreFocus = false } = {}) {
+  const btn = document.getElementById('floating-nav-toggle');
+  const drawer = document.getElementById('floating-nav-drawer');
+  const iconOpen = document.getElementById('floating-nav-icon-open');
+  const iconClose = document.getElementById('floating-nav-icon-close');
+  if (!btn || !drawer) return;
+  drawer.hidden = !isOpen;
+  btn.setAttribute('aria-expanded', String(isOpen));
+  btn.setAttribute('aria-label', isOpen ? 'Close navigation menu' : 'Open navigation menu');
+  if (iconOpen) iconOpen.style.display = isOpen ? 'none' : '';
+  if (iconClose) iconClose.style.display = isOpen ? '' : 'none';
+  if (!isOpen && restoreFocus && document.body.classList.contains('nav-collapsed')) {
+    btn.focus();
+  }
+}
+
+function toggleFloatingNav() {
+  const drawer = document.getElementById('floating-nav-drawer');
+  if (!drawer) return;
+  setFloatingNavOpen(drawer.hidden);
+}
+
+function closeFloatingNav({ restoreFocus = false } = {}) {
+  setFloatingNavOpen(false, { restoreFocus });
+}
+
+function scrollBackToTop() {
+  closeFloatingNav();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function initScrollCollapseHeader() {
+  const masthead = document.getElementById('site-masthead');
+  const btn = document.getElementById('floating-nav-toggle');
+  const drawer = document.getElementById('floating-nav-drawer');
+  if (!masthead || !btn || !drawer) return;
+
+  let rafPending = false;
+  const syncScrollState = () => {
+    rafPending = false;
+    const threshold = Math.max(48, Math.min(120, Math.round(masthead.offsetHeight * 0.65)));
+    const collapsed = window.scrollY > threshold;
+    const wasCollapsed = document.body.classList.contains('nav-collapsed');
+    if (collapsed !== wasCollapsed) {
+      document.body.classList.toggle('nav-collapsed', collapsed);
+      btn.setAttribute('aria-hidden', String(!collapsed));
+      btn.tabIndex = collapsed ? 0 : -1;
+      if (!collapsed) closeFloatingNav();
+    }
+  };
+
+  window.addEventListener('scroll', () => {
+    if (!rafPending) {
+      rafPending = true;
+      window.requestAnimationFrame(syncScrollState);
+    }
+  }, { passive: true });
+
+  document.addEventListener('click', (e) => {
+    if (!drawer.hidden && !drawer.contains(e.target) && !btn.contains(e.target)) {
+      closeFloatingNav();
+    }
+  });
+
+  syncScrollState();
+}
+
 async function init() {
   initTheme();
+  initScrollCollapseHeader();
   try {
     if (localStorage.getItem('usaid_workbench_official_terms') === '1') {
       useOfficialTerms = true;
-      const tbtn = document.getElementById('terms-btn');
-      if (tbtn) { tbtn.textContent = 'Official Terms: On'; tbtn.setAttribute('aria-pressed', 'true'); }
+      for (const id of ['terms-btn', 'fab-terms-btn']) {
+        const tbtn = document.getElementById(id);
+        if (tbtn) { tbtn.textContent = 'Official Terms: On'; tbtn.setAttribute('aria-pressed', 'true'); }
+      }
     }
   } catch (_ignored) {}
   document.getElementById('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
@@ -2129,7 +2336,14 @@ async function init() {
     if (e.target.open) loadSelectedDocDetail();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') clearNodeSelection();
+    if (e.key === 'Escape') {
+      const fdrawer = document.getElementById('floating-nav-drawer');
+      if (fdrawer && !fdrawer.hidden) {
+        closeFloatingNav({ restoreFocus: true });
+        return;
+      }
+      clearNodeSelection();
+    }
   });
 
   let resizeTimer = null;
