@@ -754,6 +754,90 @@ def test_feedback_likes_and_comments_persistence_and_http_api(tmp_path) -> None:
         fb.DEFAULT_FEEDBACK_DB = orig_db
 
 
+def test_public_release_security_hardening(tmp_path) -> None:
+    """Verify reverse-proxy Stage 1C fence, public_mode kill switch, CSRF, rate limiting, SRI, and headers."""
+    from workbench import feedback as fb
+
+    orig_db = fb.DEFAULT_FEEDBACK_DB
+    fb.DEFAULT_FEEDBACK_DB = tmp_path / "sec_feedback.db"
+
+    # 1. Even on normal localhost server, reverse-proxy headers MUST fail-closed on Stage 1C / FEC / POI
+    srv_local = create_server("127.0.0.1", 0, public_mode=False)
+    h1, p1 = srv_local.server_address
+    t1 = threading.Thread(target=srv_local.serve_forever, daemon=True)
+    t1.start()
+
+    # 2. Hard public_mode=True server blocks Stage 1C / FEC / POI even on direct localhost
+    srv_pub = create_server("127.0.0.1", 0, public_mode=True)
+    h2, p2 = srv_pub.server_address
+    t2 = threading.Thread(target=srv_pub.serve_forever, daemon=True)
+    t2.start()
+
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            # Security headers & SRI check on root HTML
+            r_root = client.get(f"http://{h2}:{p2}/")
+            assert r_root.status_code == 200
+            assert "form-action 'self'" in (r_root.headers.get("content-security-policy") or "")
+            assert r_root.headers.get("cross-origin-opener-policy") == "same-origin"
+            assert "geolocation=()" in (r_root.headers.get("permissions-policy") or "")
+            assert r_root.text.count('integrity="sha384-') == 3
+            assert "mermaid@11.4.1" in r_root.text
+            assert "mb.innerHTML = svg" not in r_root.text
+
+            # Reverse-proxy header bypass check (simulating Nginx/Caddy/Cloudflare Tunnel on localhost)
+            for path in (
+                "/api/org-people?ein=530242962",
+                "/api/poi/summary",
+                "/api/leads?detector=PEOPLE_CONNECTORS",
+                "/api/drilldown?kind=person&id=JOEL%20LAMSTEIN",
+                "/api/harvester/status",
+            ):
+                r_xff = client.get(f"http://{h1}:{p1}{path}", headers={"X-Forwarded-For": "203.0.113.42"})
+                assert r_xff.status_code == 403, f"Proxy bypass on {path}!"
+                r_cf = client.get(f"http://{h1}:{p1}{path}", headers={"CF-Connecting-IP": "198.51.100.7"})
+                assert r_cf.status_code == 403, f"Cloudflare proxy bypass on {path}!"
+                r_pm = client.get(f"http://{h2}:{p2}{path}")
+                assert r_pm.status_code == 403, f"public_mode bypass on {path}!"
+
+            # Public routes remain fully operational in public_mode=True
+            assert client.get(f"http://{h2}:{p2}/api/stories").status_code == 200
+            assert client.get(f"http://{h2}:{p2}/api/live-blind-feed").status_code == 200
+            assert client.get(f"http://{h2}:{p2}/api/drilldown?kind=wb_bucket&id=ALL").status_code == 200
+
+            # CSRF defense on POST
+            r_csrf1 = client.post(
+                f"http://{h2}:{p2}/api/feedback/like",
+                json={"target_id": "story:story-boston-hq", "client_id": "u_csrf_test01"},
+                headers={"Sec-Fetch-Site": "cross-site"},
+            )
+            assert r_csrf1.status_code == 403
+            r_csrf2 = client.post(
+                f"http://{h2}:{p2}/api/feedback/comment",
+                json={"target_id": "story:story-boston-hq", "body": "Cross-origin test"},
+                headers={"Origin": "https://evil.example"},
+            )
+            assert r_csrf2.status_code == 403
+
+            # Per-IP rate limiter on POST /api/feedback/comment (limit 8/min -> 9th gets 429)
+            statuses = [
+                client.post(
+                    f"http://{h2}:{p2}/api/feedback/comment",
+                    json={"target_id": "story:story-boston-hq", "body": f"Rate limit test #{i}"},
+                ).status_code
+                for i in range(9)
+            ]
+            assert statuses[:8] == [201] * 8
+            assert statuses[8] == 429
+    finally:
+        srv_local.shutdown()
+        srv_local.server_close()
+        srv_pub.shutdown()
+        srv_pub.server_close()
+        fb.DEFAULT_FEEDBACK_DB = orig_db
+
+
+
 
 
 

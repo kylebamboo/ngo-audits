@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Follow the Foreign-Aid Dollar: Public Audit Report (1946–2026)</title>
-  <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
-  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js" integrity="sha384-IWROdLKRsN1UuJywMlWl7/blXQ8GEooN2n7dzTxfEPd7ybYIKCUJ2Ol/1Gpf3YV4" crossorigin="anonymous"></script>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" integrity="sha384-cCVCZkAjYNxaYKbM8lsArLznDF/SvMFr1jcZrvOpSTCa0W40ZAdLzHCEulnUa5i7" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js" integrity="sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I" crossorigin="anonymous"></script>
   <style>
     :root {
       --bg: #f6f5f0;
@@ -3964,7 +3964,20 @@ async function renderMermaidDiagram(source) {
   try {
     const { svg } = await mermaid.render('mmd_' + seq, lastMermaidSource);
     if (seq !== mermaidRenderSeq) return;
-    mb.innerHTML = svg;
+    // Defense-in-depth SVG sanitization via DOMParser (strips any <script> or on* attributes)
+    const parsedSvg = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    const rootSvg = parsedSvg.documentElement;
+    if (rootSvg && rootSvg.tagName.toLowerCase() === 'svg') {
+      rootSvg.querySelectorAll('script').forEach((n) => n.remove());
+      rootSvg.querySelectorAll('*').forEach((el) => {
+        for (const attr of Array.from(el.attributes)) {
+          if (attr.name.toLowerCase().startsWith('on') || String(attr.value || '').toLowerCase().includes('javascript:')) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      });
+      mb.replaceChildren(document.importNode(rootSvg, true));
+    }
   } catch (_err) {
     if (seq === mermaidRenderSeq) mb.replaceChildren();
   }

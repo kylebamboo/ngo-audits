@@ -189,9 +189,11 @@ def add_comment(
     *,
     body: str,
     author: str | None = None,
+    max_per_target: int = 250,
+    max_global: int = 25000,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Append a validated plain-text reader comment for `target_id`."""
+    """Append a validated plain-text reader comment for `target_id` with bounded storage caps."""
     tid = _validate_target_id(target_id)
     clean_body = _clean_text(body, max_len=1500)
     if len(clean_body) < 2:
@@ -199,6 +201,14 @@ def add_comment(
     clean_author = _clean_text(author, max_len=60) or "Reader"
     now = datetime.now(UTC).isoformat()
     with _connect(db_path) as conn:
+        target_cnt = int(
+            conn.execute("SELECT COUNT(*) FROM feedback_comments WHERE target_id = ?", (tid,)).fetchone()[0]
+        )
+        if target_cnt >= max_per_target:
+            raise ValueError("Comment limit reached for this item.")
+        global_cnt = int(conn.execute("SELECT COUNT(*) FROM feedback_comments").fetchone()[0])
+        if global_cnt >= max_global:
+            raise ValueError("Global comment capacity reached.")
         cur = conn.execute(
             "INSERT INTO feedback_comments (target_id, author, body, created_at) VALUES (?, ?, ?, ?)",
             (tid, clean_author, clean_body, now),

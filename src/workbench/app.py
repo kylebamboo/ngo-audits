@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import json
+import os
+import sys
+import threading
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,23 +48,74 @@ _HTML_CSP = (
     "font-src 'self' data:; "
     "object-src 'none'; "
     "base-uri 'self'; "
+    "form-action 'self'; "
     "frame-ancestors 'none'"
 )
 
+_PROXY_HEADERS = (
+    "X-Forwarded-For",
+    "X-Real-IP",
+    "Forwarded",
+    "CF-Connecting-IP",
+    "True-Client-IP",
+    "X-Forwarded-Host",
+)
+
+
+class _SlidingWindowRateLimiter:
+    """Thread-safe in-memory per-IP sliding-window rate limiter for public POST endpoints."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._hits: dict[tuple[str, str], collections.deque[float]] = {}
+
+    def allow(self, bucket: str, ip: str, *, limit: int, window_sec: float = 60.0) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - window_sec
+        key = (bucket, ip)
+        with self._lock:
+            dq = self._hits.setdefault(key, collections.deque())
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                retry_after = max(1, int(window_sec - (now - dq[0])) + 1)
+                return False, retry_after
+            dq.append(now)
+            if len(self._hits) > 10_000:
+                self._hits.clear()
+            return True, 0
+
 
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer with SO_REUSEADDR enabled for clean restarts."""
+    """ThreadingHTTPServer with SO_REUSEADDR, daemon worker threads, public-mode flag, and rate limiter."""
 
     allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[BaseHTTPRequestHandler],
+        *,
+        public_mode: bool = False,
+    ) -> None:
+        self.public_mode = public_mode
+        self.rate_limiter = _SlidingWindowRateLimiter()
+        super().__init__(server_address, handler_cls)
 
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
     """Serve the single-column investigative workbench app and read-only DuckDB forensic API."""
 
+    timeout = 15.0
+
     def _send_security_headers(self, *, is_html: bool = False) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=(), interest-cohort=()")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
         if is_html:
             self.send_header("Content-Security-Policy", _HTML_CSP)
@@ -105,14 +161,47 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             raise ValueError(f"Invalid integer parameter '{key}': {raw!r}") from exc
         return max(lo, min(val, hi))
 
-    def _require_loopback(self) -> bool:
+    def _is_true_loopback(self) -> bool:
+        """Fail closed for Stage 1C / FEC / POI whenever public mode is active OR any reverse-proxy header is present."""
+        if getattr(self.server, "public_mode", False):
+            return False
+        if os.environ.get("USAID_PUBLIC_MODE", "").strip().lower() in ("1", "true", "yes"):
+            return False
+        for hdr in _PROXY_HEADERS:
+            if self.headers.get(hdr):
+                return False
         client_ip = self.client_address[0] if self.client_address else ""
-        if client_ip not in ("127.0.0.1", "::1"):
+        return client_ip in ("127.0.0.1", "::1")
+
+    def _effective_client_ip(self) -> str:
+        xff = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For") or ""
+        if xff:
+            return xff.split(",")[0].strip()[:64] or "unknown"
+        return (self.client_address[0] if self.client_address else "") or "unknown"
+
+    def _require_loopback(self) -> bool:
+        if not self._is_true_loopback():
             self._send_json(
-                {"error": "forbidden", "detail": "Stage 1C POI API is restricted to localhost loopback (5 U.S.C. § 13107(c))."},
+                {"error": "forbidden", "detail": "Stage 1C POI/FEC API is restricted to direct localhost loopback (5 U.S.C. § 13107(c))."},
                 status=HTTPStatus.FORBIDDEN,
             )
             return False
+        return True
+
+    def _require_same_origin_post(self) -> bool:
+        """Block cross-site CSRF POSTs using Fetch Metadata and Origin/Host matching."""
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sfs == "cross-site":
+            self._send_json({"error": "forbidden", "detail": "Cross-site POST rejected."}, status=HTTPStatus.FORBIDDEN)
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        host = (self.headers.get("Host") or "").strip().lower()
+        if origin and host:
+            parsed_o = urllib.parse.urlparse(origin)
+            o_netloc = (parsed_o.netloc or "").lower()
+            if o_netloc and o_netloc != host:
+                self._send_json({"error": "forbidden", "detail": "Origin mismatch rejected."}, status=HTTPStatus.FORBIDDEN)
+                return False
         return True
 
     def do_GET(self) -> None:
@@ -156,7 +245,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if path == "/api/drilldown":
                 kind = (qs.get("kind") or ["org"])[0].strip().lower()
                 tid = (qs.get("id") or [""])[0]
-                is_loopback = (self.client_address[0] if self.client_address else "") in ("127.0.0.1", "::1")
+                is_loopback = self._is_true_loopback()
                 if kind == "person" and not self._require_loopback():
                     return
                 official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
@@ -247,7 +336,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json({"error": "bad_request", "detail": str(exc)}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
-            self._send_json({"error": "internal_error", "detail": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            print(f"[workbench] GET {path} internal error: {exc!r}", file=sys.stderr, flush=True)
+            self._send_json({"error": "internal_error", "detail": "An internal server error occurred."}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _read_json_body(self, *, max_bytes: int = 16384) -> dict[str, Any]:
         raw_len = self.headers.get("Content-Length") or "0"
@@ -270,7 +360,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
+            if not self._require_same_origin_post():
+                return
+            limiter = getattr(self.server, "rate_limiter", None)
+            client_ip = self._effective_client_ip()
             if path == "/api/feedback/like":
+                if limiter is not None:
+                    ok, retry_after = limiter.allow("like", client_ip, limit=40, window_sec=60.0)
+                    if not ok:
+                        self._send_json(
+                            {"error": "rate_limited", "detail": "Too many requests. Please try again shortly.", "retry_after_sec": retry_after},
+                            status=HTTPStatus.TOO_MANY_REQUESTS,
+                        )
+                        return
                 body = self._read_json_body()
                 res = toggle_like(
                     str(body.get("target_id") or ""),
@@ -279,6 +381,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(res)
                 return
             if path == "/api/feedback/comment":
+                if limiter is not None:
+                    ok, retry_after = limiter.allow("comment", client_ip, limit=8, window_sec=60.0)
+                    if not ok:
+                        self._send_json(
+                            {"error": "rate_limited", "detail": "Too many comments submitted. Please wait a minute.", "retry_after_sec": retry_after},
+                            status=HTTPStatus.TOO_MANY_REQUESTS,
+                        )
+                        return
                 body = self._read_json_body()
                 res = add_comment(
                     str(body.get("target_id") or ""),
@@ -291,20 +401,28 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json({"error": "bad_request", "detail": str(exc)}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
-            self._send_json({"error": "internal_error", "detail": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            print(f"[workbench] POST {path} internal error: {exc!r}", file=sys.stderr, flush=True)
+            self._send_json({"error": "internal_error", "detail": "An internal server error occurred."}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
 
-def create_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
-    return ReusableThreadingHTTPServer((host, port), WorkbenchHandler)
+def create_server(host: str = "127.0.0.1", port: int = 8765, *, public_mode: bool = False) -> ThreadingHTTPServer:
+    env_pub = os.environ.get("USAID_PUBLIC_MODE", "").strip().lower() in ("1", "true", "yes")
+    return ReusableThreadingHTTPServer((host, port), WorkbenchHandler, public_mode=public_mode or env_pub)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="usaid-workbench", description="Launch 4-Pane USAID Forensic Workbench UI")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--public",
+        action="store_true",
+        help="Hard public-release mode: permanently disables Stage 1C / FEC / POI endpoints even on localhost.",
+    )
     args = parser.parse_args(argv)
-    srv = create_server(host=args.host, port=args.port)
-    print(f"usaid-audit 4-Pane Forensic Workbench listening at http://{args.host}:{args.port}/", flush=True)
+    srv = create_server(host=args.host, port=args.port, public_mode=bool(args.public))
+    mode_lbl = " [PUBLIC_MODE: Stage 1C/FEC/POI fenced]" if getattr(srv, "public_mode", False) else ""
+    print(f"usaid-audit 4-Pane Forensic Workbench listening at http://{args.host}:{args.port}/{mode_lbl}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
