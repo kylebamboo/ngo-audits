@@ -585,8 +585,8 @@
       flex-wrap: wrap;
     }
 
-    .toolbar input { flex: 1 1 230px; min-width: 180px; }
-    .toolbar select { flex: 1 1 300px; max-width: 100%; }
+    .toolbar > input { flex: 1 1 220px; min-width: 180px; }
+    .toolbar > select { flex: 1 1 300px; max-width: 100%; }
 
     .checkbox-pill {
       display: inline-flex;
@@ -599,15 +599,82 @@
       background: var(--paper);
       font-size: 15px;
       font-weight: 650;
+      white-space: nowrap;
+      flex: 0 0 auto;
       cursor: pointer;
     }
 
     .checkbox-pill input[type="checkbox"] {
+      flex: 0 0 22px;
       width: 22px;
+      min-width: 22px;
       height: 22px;
       min-height: 22px;
       margin: 0;
       accent-color: var(--primary-bg);
+    }
+
+    .graph-controls-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 20px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .filter-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .nav-cluster {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+    }
+
+    .zoom-cluster {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .nav-cluster button.sec,
+    .zoom-cluster button.sec {
+      min-height: 44px;
+      padding: 6px 12px;
+      font-size: 14.5px;
+    }
+
+    .nav-cluster button.pan-btn {
+      min-width: 44px;
+      padding: 6px 10px;
+    }
+
+    .filter-btn {
+      min-height: 42px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1.5px solid var(--control-border);
+      background: var(--paper);
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    .filter-btn:hover { background: var(--navy-soft); border-color: var(--navy); }
+    .filter-btn.active {
+      background: var(--primary-bg);
+      color: var(--primary-ink);
+      border-color: var(--primary-bg);
     }
 
     #chart {
@@ -617,8 +684,77 @@
 
     #cy {
       width: 100%;
-      height: clamp(460px, 58vh, 660px);
+      height: clamp(500px, 62vh, 700px);
       background: var(--graph-bg);
+    }
+
+    #graph-list-view {
+      display: none;
+      padding: 18px 20px;
+      background: var(--paper);
+    }
+
+    .list-group-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 18px;
+    }
+
+    .list-group-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--paper-alt);
+      overflow: hidden;
+    }
+
+    .list-group-card h3 {
+      margin: 0;
+      padding: 12px 16px;
+      font-size: 15.5px;
+      border-bottom: 1px solid var(--border);
+      background: var(--paper);
+    }
+
+    .list-group-card table {
+      min-width: 0;
+      font-size: 15px;
+    }
+
+    .list-group-card tbody td {
+      padding: 10px 14px;
+    }
+
+    .node-inspector {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding: 14px 20px;
+      border-top: 1px solid var(--border);
+      background: var(--paper);
+      font-size: 15px;
+      color: var(--ink-soft);
+    }
+
+    .node-inspector-body {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1 1 320px;
+    }
+
+    .node-inspector-title {
+      font-size: 16px;
+      font-weight: 750;
+      color: var(--ink);
+    }
+
+    .node-inspector-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
     }
 
     .graph-caption {
@@ -763,8 +899,19 @@
     }
 
     #mermaid-box {
-      margin-bottom: 14px;
+      margin-bottom: 16px;
+      padding: 16px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--graph-bg);
       overflow-x: auto;
+    }
+
+    #mermaid-box svg {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
     }
 
     #mermaid-box:empty { display: none; }
@@ -950,20 +1097,46 @@
               <input id="sec-enrich" type="checkbox" />
               <span>Include SEC</span>
             </label>
-            <button type="button" class="sec pan-btn" aria-label="Pan graph left" onclick="panGraph(120, 0)">&larr;</button>
-            <button type="button" class="sec pan-btn" aria-label="Pan graph up" onclick="panGraph(0, 120)">&uarr;</button>
-            <button type="button" class="sec pan-btn" aria-label="Pan graph down" onclick="panGraph(0, -120)">&darr;</button>
-            <button type="button" class="sec pan-btn" aria-label="Pan graph right" onclick="panGraph(-120, 0)">&rarr;</button>
-            <button type="button" class="sec" onclick="zoomGraph(1.25)">Zoom +</button>
-            <button type="button" class="sec" onclick="zoomGraph(0.8)">Zoom &minus;</button>
-            <button type="button" class="sec" onclick="fitGraph()">Reset View</button>
-            <button id="wheel-btn" type="button" aria-pressed="false" class="sec" onclick="toggleWheelZoom()">Scroll Zoom: Off</button>
+          </div>
+        </div>
+        <div class="graph-controls-bar" role="toolbar" aria-label="Connection map view and navigation controls">
+          <div class="filter-group">
+            <button id="btn-view-map" type="button" aria-pressed="true" class="filter-btn active" onclick="setGraphViewMode('map')">Map View</button>
+            <button id="btn-view-list" type="button" aria-pressed="false" class="filter-btn" onclick="setGraphViewMode('list')">List View</button>
+            <span aria-hidden="true" style="color:var(--border);margin:0 2px;">|</span>
+            <button type="button" class="filter-btn active" data-gfilter="all" aria-pressed="true" onclick="setGraphFilter('all')">All</button>
+            <button type="button" class="filter-btn" data-gfilter="funding" aria-pressed="false" onclick="setGraphFilter('funding')">Funding</button>
+            <button type="button" class="filter-btn" data-gfilter="affiliates" aria-pressed="false" onclick="setGraphFilter('affiliates')">Affiliates</button>
+            <button type="button" class="filter-btn" data-gfilter="subgrants" aria-pressed="false" onclick="setGraphFilter('subgrants')">Sub-Grants</button>
+            <button type="button" class="filter-btn" data-gfilter="officers" aria-pressed="false" onclick="setGraphFilter('officers')">Officers</button>
+            <button id="btn-show-all" type="button" aria-pressed="false" class="filter-btn" style="display:none;" onclick="toggleGraphShowAll()">Show All</button>
+          </div>
+          <div id="graph-nav-controls" class="toolbar">
+            <div class="nav-cluster" role="group" aria-label="Pan map">
+              <button type="button" class="sec pan-btn" aria-label="Pan graph left" onclick="panGraph(140, 0)">&larr;</button>
+              <button type="button" class="sec pan-btn" aria-label="Pan graph up" onclick="panGraph(0, 140)">&uarr;</button>
+              <button type="button" class="sec pan-btn" aria-label="Pan graph down" onclick="panGraph(0, -140)">&darr;</button>
+              <button type="button" class="sec pan-btn" aria-label="Pan graph right" onclick="panGraph(-140, 0)">&rarr;</button>
+            </div>
+            <div class="zoom-cluster" role="group" aria-label="Zoom map">
+              <button type="button" class="sec" aria-label="Zoom in" onclick="zoomGraph(1.25)">Zoom +</button>
+              <button type="button" class="sec" aria-label="Zoom out" onclick="zoomGraph(0.8)">Zoom &minus;</button>
+              <button type="button" class="sec" onclick="fitGraph()">Reset</button>
+              <button id="wheel-btn" type="button" aria-pressed="false" class="sec" onclick="toggleWheelZoom()">Scroll Zoom: Off</button>
+            </div>
           </div>
         </div>
         <p id="graph-sr-summary" class="sr-only" aria-live="polite">Loading organization connection map summary.</p>
         <div id="cy" role="region" aria-label="Interactive entity and family connection map" aria-describedby="graph-sr-summary"></div>
+        <div id="graph-list-view" role="region" aria-label="Accessible list of connected organizations and people"></div>
+        <div id="node-inspector" class="node-inspector" aria-live="polite">
+          <div class="node-inspector-body">
+            <span class="node-inspector-title">Click any card on the map to highlight its links</span>
+            <span>Switch to <strong>List View</strong> above for a mobile-friendly table of all funding, affiliates, sub-grants, and officers.</span>
+          </div>
+        </div>
         <div class="graph-caption">
-          <span>Drag or use the arrow and zoom buttons to move around the map. Scroll zoom stays off so page scrolling works normally.</span>
+          <span>Left-to-right flow: Funding In &rarr; Organization &rarr; Affiliates &amp; Officers &rarr; Sub-Grants Out. Scroll zoom stays off so page scrolling works normally.</span>
           <div class="legend">
             <span class="legend-item"><i class="dot" aria-hidden="true" style="background:#dc2626;"></i>Main Group / GOP</span>
             <span class="legend-item"><i class="dot" aria-hidden="true" style="background:#2563eb;"></i>Agency / Dem</span>
@@ -1049,15 +1222,30 @@
   </main>
 
 <script>
-if (typeof mermaid !== 'undefined') {
-  mermaid.initialize({ startOnLoad: false, theme: 'neutral', securityLevel: 'strict' });
+function initMermaidTheme(isDark) {
+  if (typeof mermaid !== 'undefined') {
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: isDark ? 'dark' : 'neutral',
+      securityLevel: 'strict',
+    });
+  }
 }
+
+initMermaidTheme(false);
 
 let overviewData = null;
 let storiesBundle = null;
 let currentEin = '521943638';
 let cy = null;
 let wheelZoomEnabled = false;
+let rawGraphElements = [];
+let graphMode = 'org';
+let graphViewMode = 'map';
+let graphFilter = 'all';
+let graphShowAll = false;
+let lastMermaidSource = '';
+let mermaidRenderSeq = 0;
 const activeControllers = {};
 const detailCache = new Map();
 
@@ -1137,14 +1325,12 @@ function applyTheme(isDark, { persist = true } = {}) {
       loadCaptureCurve(currentEin);
     }
   }
-  if (cy) {
-    cy.style().selector('node').style({
-      'color': isDark ? '#f1f5f9' : '#14181f',
-      'text-outline-color': isDark ? '#0f1520' : '#f8f7f2'
-    }).selector('edge').style({
-      'color': isDark ? '#cbd5e1' : '#3a4250',
-      'text-background-color': isDark ? '#0f1520' : '#f8f7f2'
-    }).update();
+  if (rawGraphElements.length > 0 && graphViewMode === 'map') {
+    renderCurrentGraph();
+  }
+  initMermaidTheme(isDark);
+  if (lastMermaidSource && document.getElementById('tech-drawer').open) {
+    renderMermaidDiagram(lastMermaidSource);
   }
 }
 
@@ -1168,6 +1354,9 @@ async function init() {
   document.getElementById('poi-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doPoiSearch(); });
   document.getElementById('tech-drawer').addEventListener('toggle', (e) => {
     if (e.target.open) loadSelectedDocDetail();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') clearNodeSelection();
   });
 
   let resizeTimer = null;
@@ -1437,7 +1626,7 @@ async function loadGraph(ident) {
     const data = await fetchJson('/api/graph?id=' + encodeURIComponent(ident), 'graph');
     if (data.ein) currentEin = data.ein;
     document.getElementById('graph-title').textContent = `${data.label || ident}`;
-    renderCytoscape(data.elements || []);
+    setGraphData(data.elements || [], 'org');
   } catch (err) {
     if (err.name === 'AbortError') return;
     showStatus(`Could not load connection map: ${err.message}`, { isError: true });
@@ -1465,7 +1654,7 @@ async function loadPoiGraph(nodeId) {
       a.appendChild(srExt);
       titleEl.appendChild(a);
     }
-    renderCytoscape(data.elements || []);
+    setGraphData(data.elements || [], 'poi');
   } catch (err) {
     if (err.name === 'AbortError') return;
     showStatus(`Could not load public-figure map: ${err.message}`, { isError: true });
@@ -1496,7 +1685,7 @@ async function loadPoiFamilyNetwork(nodeId) {
       a.appendChild(srExt2);
       titleEl.appendChild(a);
     }
-    renderCytoscape(data.elements || []);
+    setGraphData(data.elements || [], 'poi');
     const roster = document.getElementById('family-roster');
     roster.replaceChildren();
     const profs = data.people_profiles || [];
@@ -1608,20 +1797,440 @@ function toggleWheelZoom() {
   if (cy) cy.userZoomingEnabled(wheelZoomEnabled);
 }
 
+function nodeRoleGroup(kind) {
+  if (kind === 'target_entity') return 'target';
+  if (kind === 'agency' || kind === 'party_democrat' || kind === 'party_republican' || kind === 'party_independent') return 'funding';
+  if (kind === 'schedule_r_affiliate' || kind === 'company') return 'affiliates';
+  if (kind === 'subgrantee' || kind === 'poi_org') return 'subgrants';
+  if (kind === 'officer' || kind === 'poi_person') return 'officers';
+  return 'affiliates';
+}
+
+function roleLabel(kind) {
+  const map = {
+    target_entity: 'Selected Organization',
+    agency: 'Federal Agency',
+    schedule_r_affiliate: 'Related Affiliate (Schedule R)',
+    subgrantee: 'Sub-Grantee (Schedule I)',
+    officer: 'Top Officer / Executive',
+    poi_person: 'Public Figure / Relative',
+    poi_org: 'Connected Organization',
+    company: 'Connected Company',
+    party_republican: 'Political Party (GOP)',
+    party_democrat: 'Political Party (Dem)',
+    party_independent: 'Political Party (Ind)',
+  };
+  return map[kind] || 'Connected Entity';
+}
+
+function shortCardText(name, sub) {
+  const cleanName = String(name || '').trim();
+  const trunc = cleanName.length > 30 ? cleanName.slice(0, 29).trimEnd() + '…' : cleanName;
+  if (!sub) return trunc;
+  const cleanSub = String(sub).trim();
+  const truncSub = cleanSub.length > 28 ? cleanSub.slice(0, 27).trimEnd() + '…' : cleanSub;
+  return `${trunc}\n${truncSub}`;
+}
+
+function setGraphData(elements, mode) {
+  rawGraphElements = Array.isArray(elements) ? elements : [];
+  graphMode = mode || 'org';
+  graphFilter = 'all';
+  graphShowAll = false;
+  syncGraphControlButtons();
+  resetNodeInspector();
+  renderCurrentGraph();
+}
+
+function syncGraphControlButtons() {
+  const isMap = graphViewMode === 'map';
+  const bMap = document.getElementById('btn-view-map');
+  const bList = document.getElementById('btn-view-list');
+  bMap.classList.toggle('active', isMap);
+  bMap.setAttribute('aria-pressed', String(isMap));
+  bList.classList.toggle('active', !isMap);
+  bList.setAttribute('aria-pressed', String(!isMap));
+  document.getElementById('graph-nav-controls').style.display = isMap ? 'flex' : 'none';
+  document.getElementById('cy').style.display = isMap ? 'block' : 'none';
+  document.getElementById('graph-list-view').style.display = isMap ? 'none' : 'block';
+  document.getElementById('node-inspector').style.display = isMap ? 'flex' : 'none';
+
+  document.querySelectorAll('[data-gfilter]').forEach(btn => {
+    const active = btn.dataset.gfilter === graphFilter;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function setGraphViewMode(mode) {
+  graphViewMode = mode === 'list' ? 'list' : 'map';
+  syncGraphControlButtons();
+  renderCurrentGraph();
+}
+
+function setGraphFilter(filterKey) {
+  graphFilter = filterKey || 'all';
+  syncGraphControlButtons();
+  resetNodeInspector();
+  renderCurrentGraph();
+}
+
+function toggleGraphShowAll() {
+  graphShowAll = !graphShowAll;
+  renderCurrentGraph();
+}
+
+function resetNodeInspector() {
+  const el = document.getElementById('node-inspector');
+  if (!el) return;
+  el.replaceChildren();
+  const body = document.createElement('div');
+  body.className = 'node-inspector-body';
+  const t = document.createElement('span');
+  t.className = 'node-inspector-title';
+  t.textContent = 'Click any card on the map to highlight its links';
+  const s = document.createElement('span');
+  s.textContent = 'Switch to List View above for a mobile-friendly table of all funding, affiliates, sub-grants, and officers.';
+  body.append(t, s);
+  el.appendChild(body);
+}
+
+function clearNodeSelection() {
+  if (cy) {
+    cy.elements().removeClass('faded highlighted');
+  }
+  resetNodeInspector();
+}
+
+function renderNodeInspector(node) {
+  const el = document.getElementById('node-inspector');
+  if (!el || !node) return;
+  el.replaceChildren();
+  const d = node.data();
+  const body = document.createElement('div');
+  body.className = 'node-inspector-body';
+
+  const top = document.createElement('div');
+  top.style.display = 'flex';
+  top.style.alignItems = 'center';
+  top.style.gap = '10px';
+  top.style.flexWrap = 'wrap';
+
+  const badge = document.createElement('span');
+  badge.className = 'pill info';
+  badge.textContent = roleLabel(d.kind);
+  const title = document.createElement('span');
+  title.className = 'node-inspector-title';
+  title.textContent = d.fullLabel || d.label || d.id;
+  top.append(badge, title);
+
+  const details = [];
+  if (d.title) details.push(`Role: ${d.title}`);
+  if (d.ein) details.push(`EIN: ${d.ein}`);
+  if (typeof d.comp === 'number' && d.comp > 0) details.push(`Reported pay: ${formatHumanUsd(d.comp)}`);
+  const edgeSummaries = node.connectedEdges().map(e => {
+    const ed = e.data();
+    const other = e.source().id() === node.id() ? e.target() : e.source();
+    const otherName = other.data('fullLabel') || other.data('label') || other.id();
+    return ed.label ? `${ed.label} (${otherName})` : otherName;
+  }).slice(0, 4);
+  if (edgeSummaries.length > 0) details.push(`Links: ${edgeSummaries.join(' • ')}`);
+
+  const sub = document.createElement('span');
+  sub.textContent = details.join(' | ') || 'Connected public-record entity.';
+  body.append(top, sub);
+
+  const actions = document.createElement('div');
+  actions.className = 'node-inspector-actions';
+  if (d.ein && d.kind !== 'target_entity') {
+    const btnJump = document.createElement('button');
+    btnJump.type = 'button';
+    btnJump.className = 'primary';
+    btnJump.style.minHeight = '40px';
+    btnJump.style.fontSize = '14px';
+    btnJump.textContent = 'Inspect This Organization';
+    btnJump.addEventListener('click', () => quickInspect(String(d.ein)));
+    actions.appendChild(btnJump);
+  }
+  const btnClear = document.createElement('button');
+  btnClear.type = 'button';
+  btnClear.className = 'sec';
+  btnClear.style.minHeight = '40px';
+  btnClear.style.fontSize = '14px';
+  btnClear.textContent = 'Clear Highlight';
+  btnClear.addEventListener('click', clearNodeSelection);
+  actions.appendChild(btnClear);
+
+  el.append(body, actions);
+}
+
+function buildFilteredGraphElements(elements, { applyCap = true } = {}) {
+  const nodes = [];
+  const edges = [];
+  for (const item of elements) {
+    if (!item || !item.data) continue;
+    if (item.data.source && item.data.target) edges.push(item);
+    else nodes.push(item);
+  }
+
+  // Index primary edge label & amount per node so each card shows its key dollar/relation line directly
+  const edgeByNode = new Map();
+  for (const e of edges) {
+    const s = e.data.source;
+    const t = e.data.target;
+    const lbl = e.data.label || '';
+    const amt = typeof e.data.amount === 'number' ? e.data.amount : 0;
+    if (!edgeByNode.has(s) || amt > (edgeByNode.get(s).amount || 0)) {
+      edgeByNode.set(s, { label: lbl, amount: amt });
+    }
+    if (!edgeByNode.has(t) || amt > (edgeByNode.get(t).amount || 0)) {
+      edgeByNode.set(t, { label: lbl, amount: amt });
+    }
+  }
+
+  // Identify root anchor node so category filters always keep the center/root visible
+  const rootNode = nodes.find(n => n.data.kind === 'target_entity')
+    || nodes.find(n => n.data.kind === 'poi_person')
+    || nodes[0];
+  const rootId = rootNode ? rootNode.data.id : null;
+
+  // Group and sort nodes so the highest-value connections appear first
+  const grouped = { target: [], funding: [], affiliates: [], subgrants: [], officers: [] };
+  for (const n of nodes) {
+    const isRoot = n.data.id === rootId;
+    const g = isRoot ? 'target' : nodeRoleGroup(n.data.kind);
+    const edgeInfo = edgeByNode.get(n.data.id) || { label: '', amount: 0 };
+    const sortVal = Math.max(Number(n.data.comp || 0), Number(edgeInfo.amount || 0));
+    let sub = '';
+    if (isRoot) {
+      sub = n.data.ein ? `EIN ${n.data.ein}` : (graphMode === 'poi' ? 'Focus Person' : 'Main Organization');
+    } else if (n.data.kind === 'officer' && (!edgeInfo.label || edgeInfo.label === '$0')) {
+      sub = n.data.title ? String(n.data.title) : 'Uncompensated / Unlisted';
+    } else {
+      sub = edgeInfo.label || (n.data.title ? String(n.data.title) : '');
+    }
+    grouped[g].push({
+      data: {
+        ...n.data,
+        isRoot,
+        fullLabel: n.data.label,
+        cardSub: sub,
+        cardLabel: shortCardText(n.data.label, sub),
+        roleGroup: g,
+        sortVal,
+      },
+    });
+  }
+  for (const k of Object.keys(grouped)) {
+    grouped[k].sort((a, b) => (b.data.sortVal || 0) - (a.data.sortVal || 0));
+  }
+
+  const MAX_PER_BUCKET = 6;
+  let totalHidden = 0;
+  const keptNodes = [];
+  for (const k of ['target', 'funding', 'affiliates', 'subgrants', 'officers']) {
+    if (k !== 'target' && graphFilter !== 'all' && graphFilter !== k) continue;
+    const bucket = grouped[k];
+    if (applyCap && !graphShowAll && k !== 'target' && graphMode === 'org' && bucket.length > MAX_PER_BUCKET) {
+      totalHidden += bucket.length - MAX_PER_BUCKET;
+      keptNodes.push(...bucket.slice(0, MAX_PER_BUCKET));
+    } else {
+      keptNodes.push(...bucket);
+    }
+  }
+
+  const keptIds = new Set(keptNodes.map(n => n.data.id));
+  const keptEdges = edges.filter(e => keptIds.has(e.data.source) && keptIds.has(e.data.target));
+  return { nodes: keptNodes, edges: keptEdges, totalHidden, totalRawNodes: nodes.length };
+}
+
+function computeStructuredPositions(nodes, edges, mode) {
+  const pos = new Map();
+  if (mode === 'org') {
+    const colSpecs = [];
+    const funding = nodes.filter(n => n.data.roleGroup === 'funding');
+    const target = nodes.filter(n => n.data.roleGroup === 'target');
+    const affiliates = nodes.filter(n => n.data.roleGroup === 'affiliates');
+    const officers = nodes.filter(n => n.data.roleGroup === 'officers');
+    const subgrants = nodes.filter(n => n.data.roleGroup === 'subgrants');
+
+    if (funding.length) colSpecs.push([{ items: funding }]);
+    if (target.length) colSpecs.push([{ items: target }]);
+    if (affiliates.length || officers.length) {
+      const midStacks = [];
+      if (affiliates.length) midStacks.push({ items: affiliates });
+      if (officers.length) midStacks.push({ items: officers });
+      colSpecs.push(midStacks);
+    }
+    if (subgrants.length) colSpecs.push([{ items: subgrants }]);
+
+    const COL_X = 350;
+    const ROW_Y = 96;
+    const GROUP_GAP = 48;
+
+    colSpecs.forEach((stacks, colIdx) => {
+      const totalItems = stacks.reduce((acc, s) => acc + s.items.length, 0);
+      const totalHeight = (totalItems - 1) * ROW_Y + (stacks.length - 1) * GROUP_GAP;
+      let y = -totalHeight / 2;
+      stacks.forEach((st, sIdx) => {
+        st.items.forEach((n) => {
+          pos.set(n.data.id, { x: colIdx * COL_X, y });
+          y += ROW_Y;
+        });
+        if (sIdx < stacks.length - 1) y += GROUP_GAP;
+      });
+    });
+    return pos;
+  }
+
+  // POI / 5-level family tree: deterministic BFS depth columns (left-to-right, zero collisions)
+  const adj = new Map();
+  for (const n of nodes) adj.set(n.data.id, []);
+  for (const e of edges) {
+    if (adj.has(e.data.source)) adj.get(e.data.source).push(e.data.target);
+    if (adj.has(e.data.target)) adj.get(e.data.target).push(e.data.source);
+  }
+  const root = nodes.find(n => n.data.isRoot || n.data.kind === 'poi_person' || n.data.kind === 'target_entity') || nodes[0];
+  const depth = new Map();
+  if (root) {
+    const queue = [root.data.id];
+    depth.set(root.data.id, 0);
+    while (queue.length) {
+      const cur = queue.shift();
+      const d = depth.get(cur);
+      for (const nxt of (adj.get(cur) || [])) {
+        if (!depth.has(nxt)) {
+          depth.set(nxt, d + 1);
+          queue.push(nxt);
+        }
+      }
+    }
+  }
+  const levels = new Map();
+  for (const n of nodes) {
+    const lv = depth.has(n.data.id) ? depth.get(n.data.id) : 1;
+    if (!levels.has(lv)) levels.set(lv, []);
+    levels.get(lv).push(n);
+  }
+  const sortedLvs = Array.from(levels.keys()).sort((a, b) => a - b);
+  const COL_X = 340;
+  const ROW_Y = 94;
+  sortedLvs.forEach((lv, colIdx) => {
+    const items = levels.get(lv);
+    const totalHeight = (items.length - 1) * ROW_Y;
+    let y = -totalHeight / 2;
+    for (const n of items) {
+      pos.set(n.data.id, { x: colIdx * COL_X, y });
+      y += ROW_Y;
+    }
+  });
+  return pos;
+}
+
+function renderGraphListView() {
+  const host = document.getElementById('graph-list-view');
+  const srEl = document.getElementById('graph-sr-summary');
+  host.replaceChildren();
+  const { nodes } = buildFilteredGraphElements(rawGraphElements, { applyCap: false });
+  if (nodes.length === 0) {
+    srEl.textContent = 'No connected entities or officers found for this lookup.';
+    const box = document.createElement('div');
+    box.className = 'empty-state';
+    box.textContent = 'No connected grants, affiliates, or officers match this filter.';
+    host.appendChild(box);
+    return;
+  }
+
+  const sections = [
+    { key: 'funding', title: 'Federal Funding & Political Ties' },
+    { key: 'affiliates', title: 'Related Affiliates & Companies' },
+    { key: 'subgrants', title: 'Sub-Grantees & Connected Charities' },
+    { key: 'officers', title: 'Top Officers & Public Figures' },
+  ];
+  const grid = document.createElement('div');
+  grid.className = 'list-group-grid';
+  let shownCount = 0;
+
+  for (const sec of sections) {
+    const items = nodes.filter(n => n.data.roleGroup === sec.key);
+    if (items.length === 0) continue;
+    shownCount += items.length;
+    const card = document.createElement('div');
+    card.className = 'list-group-card';
+    const h3 = document.createElement('h3');
+    h3.textContent = `${sec.title} (${items.length})`;
+    card.appendChild(h3);
+
+    const tbl = document.createElement('table');
+    const cap = document.createElement('caption');
+    cap.className = 'sr-only';
+    cap.textContent = sec.title;
+    tbl.appendChild(cap);
+
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    for (const col of ['Name', 'Connection / Amount']) {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = col;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
+
+    const tb = document.createElement('tbody');
+    for (const n of items) {
+      const d = n.data;
+      const tr = document.createElement('tr');
+      const onAct = d.ein ? () => quickInspect(String(d.ein)) : null;
+      const td1 = buildActionCell(d.fullLabel || d.label, onAct);
+      const td2 = document.createElement('td');
+      td2.textContent = d.cardSub || roleLabel(d.kind);
+      tr.append(td1, td2);
+      tb.appendChild(tr);
+    }
+    tbl.appendChild(tb);
+    card.appendChild(tbl);
+    grid.appendChild(card);
+  }
+
+  if (shownCount === 0) {
+    const box = document.createElement('div');
+    box.className = 'empty-state';
+    box.textContent = 'No connected records under this category filter.';
+    host.appendChild(box);
+  } else {
+    host.appendChild(grid);
+  }
+  srEl.textContent = `List view showing ${shownCount} connected organizations, affiliates, or officers.`;
+}
+
+function renderCurrentGraph() {
+  const showAllBtn = document.getElementById('btn-show-all');
+  if (graphViewMode === 'list') {
+    if (showAllBtn) showAllBtn.style.display = 'none';
+    renderGraphListView();
+    return;
+  }
+  renderCytoscape(rawGraphElements);
+}
+
 function renderCytoscape(elements) {
   const container = document.getElementById('cy');
   const srEl = document.getElementById('graph-sr-summary');
+  const showAllBtn = document.getElementById('btn-show-all');
   if (cy) { cy.destroy(); cy = null; }
   container.replaceChildren();
   if (typeof cytoscape === 'undefined') {
     srEl.textContent = 'Connection map unavailable offline.';
     const box = document.createElement('div');
     box.className = 'empty-state';
-    box.textContent = 'Interactive connection map library is unavailable offline.';
+    box.textContent = 'Interactive connection map library is unavailable offline. Switch to List View above to read all connections.';
     container.appendChild(box);
     return;
   }
   if (!elements || elements.length === 0) {
+    if (showAllBtn) showAllBtn.style.display = 'none';
     srEl.textContent = 'No connected entities or officers found for this lookup.';
     const box = document.createElement('div');
     box.className = 'empty-state';
@@ -1629,58 +2238,162 @@ function renderCytoscape(elements) {
     container.appendChild(box);
     return;
   }
-  const nodeCnt = elements.filter(e => e.data && !e.data.source).length;
-  const edgeCnt = elements.length - nodeCnt;
-  srEl.textContent = `Connection map displaying ${nodeCnt} people or organizations and ${edgeCnt} links. Use the pan and zoom buttons above to navigate without dragging.`;
+
+  const { nodes, edges, totalHidden, totalRawNodes } = buildFilteredGraphElements(elements, { applyCap: true });
+  if (graphFilter !== 'all' && nodes.length <= 1) {
+    if (showAllBtn) showAllBtn.style.display = 'none';
+    srEl.textContent = `No records found in the ${graphFilter} category.`;
+    const box = document.createElement('div');
+    box.className = 'empty-state';
+    const msg = document.createElement('p');
+    msg.style.margin = '0 0 12px 0';
+    msg.textContent = `No connected records found under "${graphFilter}" for this lookup.`;
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'sec';
+    resetBtn.textContent = 'Show All Connections';
+    resetBtn.addEventListener('click', () => setGraphFilter('all'));
+    box.append(msg, resetBtn);
+    container.appendChild(box);
+    return;
+  }
+  if (showAllBtn) {
+    if (totalHidden > 0 || graphShowAll) {
+      showAllBtn.style.display = 'inline-flex';
+      showAllBtn.classList.toggle('active', graphShowAll);
+      showAllBtn.setAttribute('aria-pressed', String(graphShowAll));
+      showAllBtn.textContent = graphShowAll ? 'Show Top 6 / Group' : `Show All (${totalRawNodes})`;
+    } else {
+      showAllBtn.style.display = 'none';
+    }
+  }
+
+  const posMap = computeStructuredPositions(nodes, edges, graphMode);
+  const positionedNodes = nodes.map(n => ({
+    ...n,
+    position: posMap.get(n.data.id) || { x: 0, y: 0 },
+  }));
+
+  srEl.textContent = `Structured flow map displaying ${nodes.length} organizations or people and ${edges.length} links. Click any card to inspect details or switch to List View for an accessible table.`;
   const isDark = document.body.classList.contains('dark');
-  const colors = {
-    agency:'#2563eb', target_entity:'#dc2626', schedule_r_affiliate:'#d97706',
-    subgrantee:'#16a34a', officer:'#9333ea', poi_person:'#9333ea', poi_org:'#16a34a',
-    party_republican:'#dc2626', party_democrat:'#2563eb', party_independent:'#9333ea', company:'#d97706'
+  const borderPalette = {
+    agency: '#2563eb', target_entity: '#dc2626', schedule_r_affiliate: '#d97706',
+    subgrantee: '#16a34a', officer: '#7c3aed', poi_person: '#7c3aed', poi_org: '#16a34a',
+    party_republican: '#dc2626', party_democrat: '#2563eb', party_independent: '#7c3aed', company: '#d97706'
   };
+  const fillPalette = isDark
+    ? {
+        agency: '#172540', target_entity: '#3b151a', schedule_r_affiliate: '#322512',
+        subgrantee: '#122c1f', officer: '#26193b', poi_person: '#26193b', poi_org: '#122c1f',
+        party_republican: '#3b151a', party_democrat: '#172540', party_independent: '#26193b', company: '#322512'
+      }
+    : {
+        agency: '#eff6ff', target_entity: '#fef2f2', schedule_r_affiliate: '#fffbeb',
+        subgrantee: '#f0fdf4', officer: '#f5f3ff', poi_person: '#f5f3ff', poi_org: '#f0fdf4',
+        party_republican: '#fef2f2', party_democrat: '#eff6ff', party_independent: '#f5f3ff', company: '#fffbeb'
+      };
+
   cy = cytoscape({
     container,
-    elements,
+    elements: [...positionedNodes, ...edges],
     userZoomingEnabled: wheelZoomEnabled,
     style: [
       {
         selector: 'node',
         style: {
-          'label': 'data(label)',
+          'shape': 'round-rectangle',
+          'label': 'data(cardLabel)',
           'color': isDark ? '#f1f5f9' : '#14181f',
-          'font-size': '13.5px',
-          'font-weight': '700',
-          'text-outline-color': isDark ? '#0f1520' : '#f8f7f2',
-          'text-outline-width': 3,
-          'text-valign': 'bottom',
-          'text-margin-y': 7,
+          'font-size': '13px',
+          'font-weight': '650',
+          'text-valign': 'center',
+          'text-halign': 'center',
           'text-wrap': 'wrap',
-          'text-max-width': '160px',
-          'background-color': ele => colors[ele.data('kind')] || '#64748b',
+          'text-max-width': '236px',
+          'line-height': 1.28,
+          'background-color': ele => fillPalette[ele.data('kind')] || (isDark ? '#1e293b' : '#ffffff'),
           'border-width': 2.5,
-          'border-color': isDark ? '#0f1520' : '#ffffff',
-          'width': '42px',
-          'height': '42px'
+          'border-color': ele => borderPalette[ele.data('kind')] || '#64748b',
+          'width': '260px',
+          'height': '76px',
+          'padding': '6px'
+        }
+      },
+      {
+        selector: 'node[?isRoot]',
+        style: {
+          'border-width': 3.5,
+          'font-weight': '800',
+          'width': '276px',
+          'height': '84px'
         }
       },
       {
         selector: 'edge',
         style: {
-          'label': 'data(label)',
-          'color': isDark ? '#cbd5e1' : '#3a4250',
-          'font-size': '12px',
-          'text-background-color': isDark ? '#0f1520' : '#f8f7f2',
-          'text-background-opacity': 0.9,
-          'text-background-padding': '3px',
-          'width': 2.2,
-          'line-color': '#94a3b8',
+          'label': '',
+          'width': 2,
+          'line-color': isDark ? '#475569' : '#cbd5e1',
           'target-arrow-shape': 'triangle',
-          'target-arrow-color': '#2563eb',
-          'curve-style': 'bezier'
+          'target-arrow-color': isDark ? '#64748b' : '#94a3b8',
+          'curve-style': 'bezier',
+          'arrow-scale': 0.9
+        }
+      },
+      {
+        selector: '.faded',
+        style: {
+          'opacity': 0.2
+        }
+      },
+      {
+        selector: 'node.highlighted',
+        style: {
+          'border-width': 4,
+          'z-index': 10
+        }
+      },
+      {
+        selector: 'edge.highlighted',
+        style: {
+          'label': 'data(label)',
+          'color': isDark ? '#f8fafc' : '#14181f',
+          'font-size': '12.5px',
+          'font-weight': '700',
+          'text-background-color': isDark ? '#141a24' : '#ffffff',
+          'text-background-opacity': 0.96,
+          'text-background-padding': '4px',
+          'text-border-width': 1,
+          'text-border-color': isDark ? '#475569' : '#cbd5e1',
+          'text-border-opacity': 1,
+          'line-color': isDark ? '#93c5fd' : '#1e40af',
+          'target-arrow-color': isDark ? '#93c5fd' : '#1e40af',
+          'width': 3,
+          'z-index': 9
         }
       }
     ],
-    layout: { name: 'cose', animate: false, padding: 40, nodeRepulsion: 9000 }
+    layout: { name: 'preset', fit: true, padding: 36 }
+  });
+
+  cy.on('tap', 'node', (evt) => {
+    const node = evt.target;
+    cy.elements().addClass('faded').removeClass('highlighted');
+    node.closedNeighborhood().removeClass('faded').addClass('highlighted');
+    renderNodeInspector(node);
+  });
+
+  cy.on('tap', (evt) => {
+    if (evt.target === cy) {
+      clearNodeSelection();
+    }
+  });
+
+  requestAnimationFrame(() => {
+    if (cy) {
+      cy.resize();
+      cy.fit(undefined, 36);
+    }
   });
 }
 
@@ -1811,6 +2524,21 @@ function renderSelectedDoc() {
   }
 }
 
+async function renderMermaidDiagram(source) {
+  const mb = document.getElementById('mermaid-box');
+  lastMermaidSource = source || '';
+  const seq = ++mermaidRenderSeq;
+  mb.replaceChildren();
+  if (!lastMermaidSource || typeof mermaid === 'undefined') return;
+  try {
+    const { svg } = await mermaid.render('mmd_' + seq, lastMermaidSource);
+    if (seq !== mermaidRenderSeq) return;
+    mb.innerHTML = svg;
+  } catch (_err) {
+    if (seq === mermaidRenderSeq) mb.replaceChildren();
+  }
+}
+
 async function loadSelectedDocDetail() {
   const idx = Number(document.getElementById('doc-select').value);
   const digests = (storiesBundle && storiesBundle.dossier_digests) || [];
@@ -1820,6 +2548,7 @@ async function loadSelectedDocDetail() {
   const body = document.getElementById('doc-body');
   const cacheKey = `${d.kind}:${d.item_id}`;
   body.textContent = 'Loading full technical audit record...';
+  lastMermaidSource = '';
   mb.replaceChildren();
   try {
     let detail = detailCache.get(cacheKey);
@@ -1831,13 +2560,8 @@ async function loadSelectedDocDetail() {
       detailCache.set(cacheKey, detail);
     }
     body.textContent = detail.markdown || '';
-    if (detail.mermaid && typeof mermaid !== 'undefined') {
-      try {
-        const { svg } = await mermaid.render('mmd_' + Date.now(), detail.mermaid);
-        mb.innerHTML = svg;
-      } catch (_err) {
-        mb.replaceChildren();
-      }
+    if (detail.mermaid) {
+      await renderMermaidDiagram(detail.mermaid);
     }
   } catch (err) {
     if (err.name === 'AbortError') return;

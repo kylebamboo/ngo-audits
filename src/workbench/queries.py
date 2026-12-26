@@ -377,6 +377,21 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
     return {"elements": list(nodes.values()) + edges, "ein": ein, "ueis": sorted(ueis), "label": center_label}
 
 
+def _build_dossier_mermaid(packet_id: str, category: str) -> str:
+    """Build a clean, readable Mermaid verification flowchart for the technical appendix."""
+    safe_cat = re.sub(r"[^A-Za-z0-9 _-]", "", str(category or "Verified")).replace("_", " ").title()
+    safe_pid = re.sub(r"[^A-Za-z0-9_-]", "", str(packet_id))[:8]
+    return (
+        "flowchart LR\n"
+        f'  PKT["Audit Packet {safe_pid}"] --> R1["Blind Review Panel A"]\n'
+        '  PKT --> R2["Blind Review Panel B"]\n'
+        '  PKT --> R3["Blind Review Panel C"]\n'
+        f'  R1 --> DOS["Verified Brief\\n({safe_cat})"]\n'
+        "  R2 --> DOS\n"
+        "  R3 --> DOS\n"
+    )
+
+
 def get_dossiers_and_engagements(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[str, Any]:
     """List verified #ngo-usaid-dossiers, #ngo-usaid-cross-exam, #ngo-usaid-detector-prs, and Big 4 Engagement Memoranda."""
     dossiers: list[dict[str, Any]] = []
@@ -386,15 +401,7 @@ def get_dossiers_and_engagements(*, artifacts_root: Path = ARTIFACTS_DIR) -> dic
             pid = md.stem
             j_path = d_dir / f"{pid}.json"
             meta = json.loads(j_path.read_text(encoding="utf-8")) if j_path.exists() else {}
-            mermaid = (
-                f"flowchart LR\n"
-                f'  PKT["Packet {pid[:8]}"] --> CODEX["#ngo-usaid-codex\\ngpt-6.2-sol high"]\n'
-                f'  PKT --> NEON["#ngo-usaid-neon\\ngemini-4-neon-high"]\n'
-                f'  PKT --> DS["#ngo-usaid-deepseek\\ndeepseek-flash"]\n'
-                f'  CODEX --> DOS["#ngo-usaid-dossiers\\n{meta.get("category", "VERIFIED")}"]\n'
-                f'  NEON --> DOS\n'
-                f'  DS --> DOS\n'
-            )
+            mermaid = _build_dossier_mermaid(pid, meta.get("category", "VERIFIED"))
             dossiers.append(
                 {
                     "packet_id": pid,
@@ -764,15 +771,7 @@ def get_dossier_detail(kind: str, item_id: str, *, artifacts_root: Path = ARTIFA
             return None
         j_path = d_dir / f"{item_id}.json"
         meta = json.loads(j_path.read_text(encoding="utf-8")) if j_path.exists() else {}
-        mermaid = (
-            f"flowchart LR\n"
-            f'  PKT["Packet {item_id[:8]}"] --> CODEX["#ngo-usaid-codex\\ngpt-6.2-sol high"]\n'
-            f'  PKT --> NEON["#ngo-usaid-neon\\ngemini-4-neon-high"]\n'
-            f'  PKT --> DS["#ngo-usaid-deepseek\\ndeepseek-flash"]\n'
-            f'  CODEX --> DOS["#ngo-usaid-dossiers\\n{meta.get("category", "VERIFIED")}"]\n'
-            f"  NEON --> DOS\n"
-            f"  DS --> DOS\n"
-        )
+        mermaid = _build_dossier_mermaid(item_id, meta.get("category", "VERIFIED"))
         return {
             "kind": "dossier",
             "item_id": item_id,

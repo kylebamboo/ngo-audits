@@ -137,6 +137,26 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert 'for="det-select"' in r_html.text  # SC 3.3.2 Labels or Instructions
             assert 'for="doc-select"' in r_html.text
             assert ".scrollIntoView({ behavior: 'smooth' })" not in r_html.text  # Always via scrollToSection()
+
+            # Structured Connections Map UX & Mermaid polish regressions
+            assert "layout: { name: 'preset'" in r_html.text  # Zero-overlap structured flow (no cose hairball)
+            assert "layout: { name: 'cose'" not in r_html.text
+            assert "'shape': 'round-rectangle'" in r_html.text
+            assert ".toolbar > input" in r_html.text  # Prevents checkbox stretching inside .checkbox-pill
+            assert 'id="btn-view-list"' in r_html.text  # Accessible Map/List view toggle
+            assert 'id="node-inspector"' in r_html.text  # Click-to-highlight inspector bar
+            assert "computeStructuredPositions" in r_html.text
+            assert "mermaidRenderSeq" in r_html.text  # Async Mermaid race guard
+            # Readable Mermaid labels (no raw internal Slack/model handles)
+            if st.get("dossier_digests"):
+                for dg in st["dossier_digests"]:
+                    if dg["kind"] == "dossier":
+                        r_m = client.get(f"{base}/api/dossier-detail", params={"kind": "dossier", "id": dg["item_id"]})
+                        assert r_m.status_code == 200
+                        mmd = r_m.json().get("mermaid", "")
+                        assert "Blind Review Panel A" in mmd
+                        assert "#ngo-usaid-codex" not in mmd
+                        break
     finally:
         srv.shutdown()
         srv.server_close()
