@@ -437,12 +437,13 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
 
     assert (
         translate_federal_text("USAspending summarizes U.S. foreign assistance (USAID 072 + State 019) via File C outlays.")
-        == "USAspending summarizes U.S. foreign assistance (USAID and the U.S. State Department) via actual Treasury cash paid out."
+        == "USAspending summarizes U.S. foreign assistance (USAID and the U.S. State Department) via cash actually paid out."
     )
+    assert "not a single new dollar added after" in translate_federal_text("($0 obligated after)")
     assert "U.S. anti-coup aid law" in translate_federal_text("Section 7008 bars direct assistance.")
     assert "IRS insider-deal disclosures" in translate_federal_text("Schedule L related-party disclosures")
 
-    # Translated stories must contain zero raw agency codes (072)/(019) or File C / P.L. 117-128 jargon
+    # Translated stories must contain zero raw agency codes or accounting jargon
     st = translate_payload(get_investigative_stories())
     for s in st["featured_stories"]:
         blob = " ".join(
@@ -456,8 +457,25 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
                 *(str(b.get("event", "")) for b in (s.get("timeline") or [])),
             ]
         )
-        for raw_jargon in ("(072)", "USAID 072", "(019)", "State 019", "File C", "P.L. 117-128", "IRC Section 409(o)", "State 19.510"):
-            assert raw_jargon not in blob, f"Untranslated jargon {raw_jargon!r} in story {s['id']}"
+        for raw_jargon in (
+            "(072)",
+            "USAID 072",
+            "(019)",
+            "State 019",
+            "File C",
+            "P.L. 117-128",
+            "IRC Section 409(o)",
+            "State 19.510",
+            "obligated",
+            "de-obligation",
+            "tranches",
+            "on-budget",
+            "off-budget",
+            "closeout mod",
+            "disbursed",
+            "nominal",
+        ):
+            assert raw_jargon.lower() not in blob.lower(), f"Untranslated jargon {raw_jargon!r} in story {s['id']}"
 
     # Drilldown keeps exact USAspending award_id & URL intact while translating headline/metrics
     wb = translate_payload(get_investigative_drilldown("wb_bucket", "UKRAINE_PEACE"))
