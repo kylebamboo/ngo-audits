@@ -201,7 +201,7 @@ _OFFICE_TOPIC_MAP = {
 
 def _clean_program_topic(raw_desc: str | None, office_name: str | None = None) -> str:
     """Extract a short human-readable program purpose from an award description or office name."""
-    s = re.sub(r"\\[nrt]|[\r\n\t]+", " ", str(raw_desc or ""))
+    s = re.sub(r"\\[nrtNRT]|[\r\n\t]+", " ", str(raw_desc or ""))
     s = re.sub(r"\s+", " ", s).strip(" \"'.,;:-")
     up = s.upper()
     if s and len(s) >= 12 and not any(tok in up for tok in _NOISY_DESC_TOKENS):
