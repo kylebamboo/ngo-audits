@@ -437,7 +437,7 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
 
     assert (
         translate_federal_text("USAspending summarizes U.S. foreign assistance (USAID 072 + State 019) via File C outlays.")
-        == "USAspending summarizes U.S. foreign assistance (USAID and the U.S. State Department) via cash actually paid out."
+        == "💵 Official Federal Spending Ledger (USAspending.gov) summarizes U.S. foreign assistance (USAID and the U.S. State Department) via cash actually paid out."
     )
     assert "not a single new dollar added after" in translate_federal_text("($0 obligated after)")
     assert "canceled from the unspent tab" in translate_federal_text("Only $300K was de-obligated.")
@@ -446,12 +446,33 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
     assert "maximum credit limit" in translate_federal_text("award ceiling")
     assert "unused credit-limit headroom" in translate_federal_text("unfunded ceiling")
     assert "tax-exempt charity" in translate_federal_text("501(c)(3) charity")
+    # Strict case-sensitivity on PEACE: 'Peace Corps' must NEVER become Ukraine payroll!
+    assert translate_federal_text("Peace Corps volunteers support peace talks.") == "Peace Corps volunteers support peace talks."
+    # No green checkmark on audits (use 📋 / 🧮 instead); USAID OIG -> Internal Watchdog
+    assert "📋 Federal Grant Audit (Single Audit)" in translate_federal_text("Single Audit flagged $8.9M")
+    assert "✅" not in translate_federal_text("Single Audit flagged $8.9M by Independent CPA auditors")
+    assert "🚨 USAID Internal Watchdog (OIG)" in translate_federal_text("USAID OIG reviewed records")
+    # No trailing-noun stutter on FOIA request / IRS Form 990 filing
+    assert translate_federal_text("without a single FOIA request") == "without a single 📂 Public-Records Request (FOIA)"
+    assert translate_federal_text("filed an IRS Form 990 return") == "filed an 🧾 Nonprofit Tax Filing (IRS 990)"
+    # Possessive smoothing + new drilldown cast members (IBRD, Gavi, ESOP, FEC, Super PAC)
+    assert "Congressional Watchdog's (GAO)" in translate_federal_text("GAO's 2024 report")
+    assert "🏦 World Bank (IBRD)" in translate_federal_text("IBRD account")
+    assert "💉 Global Vaccine Alliance (Gavi)" in translate_federal_text("Gavi grant")
+    assert "👷 Employee Retirement Stock Plan (ESOP)" in translate_federal_text("ESOP valuation")
+    assert "🗳️ Federal Campaign Records (FEC)" in translate_federal_text("FEC filings")
+    assert "📣 Unlimited-Donations Political Group (Super PAC)" in translate_federal_text("Super PAC spending")
+    # First-mention-per-card scoping: second GAO mention in same card stays crisp bare 'GAO'
+    card = translate_payload({"headline": "GAO audited USAID", "lede": "GAO later released a second note."})
+    assert card["headline"].count("🔍") == 1
+    assert "🔍" not in card["lede"] and "GAO" in card["lede"]
+
     gao_sample = translate_federal_text(
         "GAO flags USAID verification gaps on PEACE reimbursements; SIGAR warns ~$57.6M in residual Afghan funds may have been reachable by the Taliban."
     )
     assert "🔍 Congress's Watchdog (GAO)" in gao_sample
-    assert "🛡️ Afghanistan Aid Watchdog (SIGAR)" in gao_sample
-    assert "🇺🇦 Ukraine Payroll Fund (PEACE)" in gao_sample
+    assert "\U0001F6E1\uFE0F Afghanistan Aid Watchdog (SIGAR)" in gao_sample
+    assert "🇺🇦 Ukraine Gov Payroll & Pension Fund (PEACE)" in gao_sample
     assert "leftover Afghan funds" in gao_sample
     # Idempotency check: translating twice must NEVER double-wrap icons
     assert translate_federal_text(gao_sample) == gao_sample
