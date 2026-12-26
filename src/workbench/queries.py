@@ -517,7 +517,7 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
     frc_rows = [
         r
         for r in d02_raw.get("fpds_option_ceiling_descope_rows", [])
-        if str(r.get("recipient_name", "")).upper() == "FEDERAL RESOURCES CORPORATION"
+        if any(tok in str(r.get("award_identifier", "")) for tok in ("19AQMM23F0360", "19AQMM23F1355"))
     ]
     frc_claimed = format_human_usd(sum(float(r.get("claimed_savings_usd") or 0.0) for r in frc_rows) or 439_346_900.0)
     frc_funded = format_human_usd(sum(float(r.get("peak_running_obligated_usd") or 0.0) for r in frc_rows) or 27_927_300.0)
