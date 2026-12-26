@@ -134,13 +134,157 @@ def search_entities(query: str, *, limit: int = 25, parquet_root: Path = PARQUET
     return out[:limit]
 
 
+_ACRONYMS = {
+    "USAID", "WHO", "GAVI", "UNICEF", "UNDP", "UN", "UNHCR", "WFP", "FAO", "IOM", "PAHO",
+    "JSI", "FHI", "CARE", "CEPPS", "DAI", "ICF", "IRI", "NDI", "IFES", "RTI", "CRS", "IRC",
+    "LLC", "LLP", "INC", "CORP", "USA", "US", "DC", "NY", "MA", "PA", "VA", "MD", "CA", "GA",
+    "IT", "HIV", "AIDS", "NGO", "HHS", "DFC", "FY", "ESOP",
+}
+
+
+def _clean_org_display(raw: str | None) -> str:
+    """Convert ALL-CAPS federal/IRS names into clean readable title case while preserving acronyms."""
+    s = re.sub(r"\s+", " ", str(raw or "")).strip()
+    if not s:
+        return ""
+    # Don't mangle mixed-case strings
+    if s != s.upper():
+        return s
+    words = []
+    for w in s.split(" "):
+        bare = re.sub(r"[^A-Z0-9]", "", w)
+        if bare in _ACRONYMS:
+            words.append(w)
+        elif bare in {"OF", "THE", "AND", "FOR", "IN", "ON", "AT", "TO", "BY"} and words:
+            words.append(w.lower())
+        else:
+            words.append(w.capitalize())
+    return " ".join(words)
+
+
+def _is_uei_like(s: str | None) -> bool:
+    return bool(s and re.fullmatch(r"[A-Z0-9]{12}", s.strip()) and any(c.isdigit() for c in s))
+
+
+def _lead_short_tag_and_tldr(detector_id: str, row: dict[str, Any], ev: dict[str, Any]) -> tuple[str, str]:
+    """Produce a compact 2-3 word badge and a concrete 1-sentence TLDR for any detector lead."""
+    flag = str(row.get("status_flag") or "").upper()
+    amt = format_human_usd(row.get("constant_dollars") or 0)
+    det = detector_id.lower()
+
+    if "d02" in det:
+        ag = str(ev.get("agency") or "Federal")
+        claimed = format_human_usd(ev.get("claimed_savings") or row.get("constant_dollars") or 0)
+        outlays = float(ev.get("cumulative_outlays") or 0.0)
+        peak_ob = float(ev.get("peak_running_obligated_usd") or ev.get("net_obligated") or 0.0)
+        ulo = float(ev.get("true_pre_deob_ulo_usd") or 0.0)
+        post_term = float(ev.get("post_term_net_obligation") or 0.0)
+        neg_deob = abs(float(ev.get("post_2025_neg_deob_usd") or 0.0))
+
+        if "DECIMAL_SHIFT" in flag:
+            return (
+                "10x Typo",
+                f"Claimed {claimed} in {ag} savings on an award funded at {format_human_usd(peak_ob)} (10x decimal-point error).",
+            )
+        if "FPDS_OPTION_CEILING_DESCOPE" in flag:
+            return (
+                "Unspent Cap",
+                f"Claimed {claimed} in {ag} savings by trimming an unspent contract ceiling; only {format_human_usd(peak_ob)} was funded ({format_human_usd(neg_deob)} canceled).",
+            )
+        if "EXPIRED_PRE_2025" in flag:
+            pop_end = ev.get("pop_end") or "before 2025"
+            return (
+                "Already Ended",
+                f"Claimed {claimed} in {ag} savings on an award whose performance period had already ended ({pop_end}).",
+            )
+        if "POST_TERMINATION_POSITIVE_MOD" in flag and post_term > 0:
+            return (
+                "Funded After Cut",
+                f"Claimed {claimed} in {ag} savings, yet {format_human_usd(post_term)} in new obligations was added after the cancellation notice.",
+            )
+        if outlays > 0 and ulo <= 0:
+            return (
+                "Already Spent",
+                f"Claimed {claimed} in {ag} savings, but {format_human_usd(outlays)} was already paid out (leaving $0 unspent on federal books).",
+            )
+        if outlays > 0 and ulo > 0:
+            return (
+                "Overstated Cut",
+                f"Claimed {claimed} in {ag} savings when {format_human_usd(outlays)} was already paid out and only {format_human_usd(ulo)} remained unspent.",
+            )
+        if peak_ob > 0:
+            return (
+                "Overstated Cut",
+                f"Claimed {claimed} in {ag} savings, exceeding the {format_human_usd(peak_ob)} obligated onto the award.",
+            )
+        return ("Overstated Cut", f"Claimed {claimed} in {ag} savings without a matching unspent balance on federal books.")
+
+    if "d01" in det:
+        drift = ev.get("post_asu_drift_pp")
+        span = ev.get("year_span") or []
+        span_txt = f" ({span[0]}–{span[1]})" if len(span) == 2 else ""
+        if isinstance(drift, (int, float)):
+            return (
+                "Overhead Spike",
+                f"Management and outside consultant share rose {drift:+.1f} percentage points{span_txt} across {amt} in federal aid.",
+            )
+        return ("Overhead Spike", f"Headquarters overhead and consultant share climbed faster than peer charities across {amt} in federal aid.")
+
+    if "d03" in det:
+        country = ev.get("country") or "overseas"
+        succ = {"019": "State Department", "077": "DFC"}.get(str(ev.get("successor_agency") or ""), "another agency")
+        sim = float(ev.get("tfidf_cosine") or 0.0) * 100.0
+        return (
+            "Moved Agency",
+            f"Canceled USAID program in {country} reappeared under {succ} ({sim:.0f}% description match, {amt}).",
+        )
+
+    if "d04" in det:
+        if "MISSING_SINGLE_AUDIT" in flag:
+            fy = ev.get("fiscal_year") or row.get("fiscal_year") or ""
+            outlays = format_human_usd(ev.get("federal_outlays_usd") or row.get("constant_dollars") or 0)
+            return (
+                "No CPA Audit",
+                f"Received {outlays} in FY{fy} federal funds with no matching federal Single Audit on file.",
+            )
+        hrs = ev.get("max_weekly_hours") or ev.get("total_hours_per_week")
+        if isinstance(hrs, (int, float)):
+            return ("Executive Hours", f"Reported {hrs:.0f} work hours per week for one executive across related tax filings.")
+        return ("Audit / Hours", f"Flagged for missing independent federal audit coverage or unusual executive hours ({amt}).")
+
+    if "d05" in det:
+        cnt = ev.get("shared_nontrivial_count") or "multiple"
+        y1 = ev.get("left_year")
+        y2 = ev.get("right_year")
+        yr_txt = f" across {y1} and {y2}" if y1 and y2 else " across consecutive years"
+        return (
+            "Copied Return",
+            f"Repeated {cnt} major financial lines down to the exact dollar{yr_txt} on IRS Form 990 filings.",
+        )
+
+    if "d10" in det:
+        addr = str(ev.get("phy_addr_norm") or "").replace("|", ", ")
+        addr_clean = _clean_org_display(addr) if addr else "one shared office"
+        cnt = ev.get("distinct_legal_name_count") or ev.get("distinct_uei_count") or "Multiple"
+        tier = str(ev.get("d10a_tier") or "")
+        tag = "Shared HQ" if "DISCLOSED" in flag else "Undisclosed HQ"
+        if tier == "DORMANT_LEGACY_AFFILIATE":
+            tag = "Dormant Affiliate"
+        return (
+            tag,
+            f"{cnt} organizations (charity and for-profit) share {addr_clean} across {amt} in federal awards.",
+        )
+
+    return ("Public Mismatch", f"Flagged discrepancy across official federal and IRS records ({amt}).")
+
+
 def get_detector_leads(
     detector_id: str,
     *,
     limit: int = 100,
     parquet_root: Path = PARQUET_DIR,
 ) -> list[dict[str, Any]]:
-    """Return top leads for one M3-passing detector."""
+    """Return top leads for one M3-passing detector, enriched with human org names and 1-line TLDRs."""
     leads_dir = parquet_root / "detector_leads"
     safe = re.sub(r"[^a-zA-Z0-9_]", "", detector_id)
     fp = leads_dir / f"{safe}_leads.parquet"
@@ -160,14 +304,102 @@ def get_detector_leads(
             [limit],
         )
         cols = [d[0] for d in cur.description]
-        rows = []
+        rows: list[dict[str, Any]] = []
+        eins: set[str] = set()
+        ueis: set[str] = set()
+        awd_ids: set[str] = set()
         for r in cur.fetchall():
             d = dict(zip(cols, r, strict=True))
             try:
                 d["evidence"] = json.loads(d.pop("evidence_json") or "{}")
             except Exception:
                 d["evidence"] = {}
+            if d.get("ein"):
+                eins.add(str(d["ein"]))
+            if d.get("uei"):
+                ueis.add(str(d["uei"]).upper())
+            if d.get("award_identifier"):
+                awd_ids.add(str(d["award_identifier"]))
             rows.append(d)
+
+        # Batch-resolve human names from normalized awards -> crosswalk -> IRS BMF
+        awd_meta: dict[str, tuple[str | None, str | None]] = {}
+        norm_dir = parquet_root / "normalized"
+        if awd_ids and (norm_dir / "awards_standalone.parquet").exists():
+            awd_list = sorted(awd_ids)
+            ph = ",".join(["?"] * len(awd_list))
+            parts = []
+            for fn in ("awards_standalone.parquet", "awards_child_orders.parquet", "awards_idv_parents.parquet"):
+                p_awd = norm_dir / fn
+                if p_awd.exists():
+                    parts.append(
+                        f"SELECT generated_unique_award_id, recipient_uei, recipient_name_norm FROM read_parquet('{_esc(p_awd)}')"
+                    )
+            if parts:
+                sql = f"SELECT generated_unique_award_id, recipient_uei, recipient_name_norm FROM ({' UNION ALL '.join(parts)}) WHERE generated_unique_award_id IN ({ph})"
+                for aid, ruei, rname in conn.execute(sql, awd_list).fetchall():
+                    awd_meta[str(aid)] = (str(ruei).upper() if ruei else None, str(rname) if rname else None)
+                    if ruei:
+                        ueis.add(str(ruei).upper())
+
+        name_by_ein: dict[str, str] = {}
+        name_by_uei: dict[str, tuple[str, str | None]] = {}
+        cw_p = norm_dir / "entity_crosswalk.parquet"
+        if cw_p.exists() and (eins or ueis):
+            if eins:
+                el = sorted(eins)
+                ph = ",".join(["?"] * len(el))
+                for r_ein, r_nm in conn.execute(
+                    f"SELECT ein, canonical_name_norm FROM read_parquet('{_esc(cw_p)}') WHERE ein IN ({ph}) AND canonical_name_norm IS NOT NULL",
+                    el,
+                ).fetchall():
+                    if r_nm and not _is_uei_like(r_nm):
+                        name_by_ein[str(r_ein)] = str(r_nm)
+            if ueis:
+                ul = sorted(ueis)
+                ph = ",".join(["?"] * len(ul))
+                for r_uei, r_nm, r_ein in conn.execute(
+                    f"SELECT upper(uei), canonical_name_norm, ein FROM read_parquet('{_esc(cw_p)}') WHERE upper(uei) IN ({ph}) AND canonical_name_norm IS NOT NULL",
+                    ul,
+                ).fetchall():
+                    if r_nm and not _is_uei_like(r_nm):
+                        name_by_uei[str(r_uei)] = (str(r_nm), str(r_ein) if r_ein else None)
+
+        missing_eins = [e for e in eins if e not in name_by_ein]
+        bmf_p = parquet_root / "irs_eo_bmf.parquet"
+        if missing_eins and bmf_p.exists():
+            ph = ",".join(["?"] * len(missing_eins))
+            for r_ein, r_nm in conn.execute(
+                f"SELECT ein, org_name FROM read_parquet('{_esc(bmf_p)}') WHERE ein IN ({ph}) AND org_name IS NOT NULL",
+                missing_eins,
+            ).fetchall():
+                name_by_ein[str(r_ein)] = str(r_nm)
+
+        for d in rows:
+            ev = d["evidence"]
+            aid = str(d.get("award_identifier") or "")
+            ruei, rname = awd_meta.get(aid, (None, None))
+            if not d.get("uei") and ruei:
+                d["uei"] = ruei
+            u_key = str(d.get("uei") or "").upper()
+            if not d.get("ein") and u_key in name_by_uei and name_by_uei[u_key][1]:
+                d["ein"] = name_by_uei[u_key][1]
+
+            raw_name = (
+                ev.get("org_name")
+                or ev.get("recipient_name")
+                or name_by_ein.get(str(d.get("ein") or ""))
+                or (name_by_uei[u_key][0] if u_key in name_by_uei else None)
+                or (rname if rname and not _is_uei_like(rname) else None)
+            )
+            if not raw_name and ev.get("phy_addr_norm"):
+                raw_name = str(ev["phy_addr_norm"]).replace("|", ", ")
+            display_name = _clean_org_display(raw_name) or (f"{ev.get('agency', 'Federal')} Award ({aid[:18]})" if aid else "Federal Award")
+            tag, tldr = _lead_short_tag_and_tldr(safe, d, ev)
+            d["display_name"] = display_name
+            d["short_tag"] = tag
+            d["tldr"] = tldr
+
         return rows
 
 

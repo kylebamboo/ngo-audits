@@ -540,10 +540,12 @@
 
     .pill {
       display: inline-block;
-      padding: 5px 12px;
-      border-radius: 999px;
+      padding: 5px 11px;
+      border-radius: 7px;
       font-size: 13.5px;
       font-weight: 700;
+      line-height: 1.25;
+      white-space: nowrap;
       background: var(--forest-soft);
       color: var(--forest);
     }
@@ -551,6 +553,23 @@
     .pill.warn { background: var(--crimson-soft); color: var(--crimson); }
     .pill.info { background: var(--navy-soft); color: var(--navy); }
     .pill.amber { background: var(--amber-soft); color: var(--amber); }
+
+    .lead-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .lead-tldr {
+      font-size: 15px;
+      color: var(--ink-soft);
+      line-height: 1.48;
+    }
+
+    .lead-sub-id {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
 
     /* Interactive Cards (Chart, Graph, Watchlist, Briefs) */
     .panel-card {
@@ -1174,9 +1193,8 @@
             <caption class="sr-only">Flagged public-record mismatches sorted by dollar amount</caption>
             <thead>
               <tr>
-                <th scope="col">What Was Flagged</th>
-                <th scope="col">Program / Organization</th>
-                <th scope="col">Public ID / Link</th>
+                <th scope="col">Organization &amp; Key Finding (TLDR)</th>
+                <th scope="col">Issue</th>
                 <th scope="col" class="num">Amount</th>
               </tr>
             </thead>
@@ -2428,21 +2446,39 @@ async function loadLeads(det) {
       for (const p of paths) {
         const usd = formatHumanUsd(p.usaid_exposure_const_2026 || 0);
         const chain = p.person_a_id === p.person_b_id ? `${p.person_a_name} → ${p.org_name}` : `${p.person_a_name} → ${p.person_b_name} → ${p.org_name}`;
+        const relText = String(p.relation_chain || '').replaceAll('_', ' ');
         const onAct = () => {
           loadPoiGraph(String(p.person_a_id || ''));
           scrollToSection('sec-graph');
         };
         const tr = document.createElement('tr');
         tr.addEventListener('click', onAct);
-        const td1 = document.createElement('td');
+
+        const tdMain = document.createElement('td');
+        const cell = document.createElement('div');
+        cell.className = 'lead-cell';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'row-link-btn';
+        btn.textContent = chain;
+        btn.addEventListener('click', (e) => { e.stopPropagation(); onAct(); });
+        const tldr = document.createElement('span');
+        tldr.className = 'lead-tldr';
+        tldr.textContent = relText ? `Connected via ${relText}.` : 'Public-figure link to a federally funded organization.';
+        cell.append(btn, tldr);
+        tdMain.appendChild(cell);
+
+        const tdTag = document.createElement('td');
         const sp = document.createElement('span');
         sp.className = 'pill warn';
-        sp.textContent = humanizeFlag(p.path_type || '');
-        td1.appendChild(sp);
-        const td2 = buildActionCell(chain, onAct);
-        const td3 = document.createElement('td'); td3.textContent = String(p.relation_chain || '').replaceAll('_', ' ');
-        const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
-        tr.append(td1, td2, td3, td4);
+        sp.textContent = 'Public-Figure Link';
+        tdTag.appendChild(sp);
+
+        const tdAmt = document.createElement('td');
+        tdAmt.className = 'num';
+        tdAmt.textContent = usd;
+
+        tr.append(tdMain, tdTag, tdAmt);
         tbody.appendChild(tr);
       }
       return;
@@ -2454,8 +2490,9 @@ async function loadLeads(det) {
       const id = String(l.ein || l.uei || '');
       const ein = String(l.ein || '');
       const usd = formatHumanUsd(l.constant_dollars || 0);
-      const ev = l.evidence || {};
-      const friendlyTarget = ev.org_name || ev.recipient_name || ev.phy_addr_norm || String(l.award_identifier || 'Federal Award');
+      const friendlyTarget = l.display_name || String(l.award_identifier || 'Federal Award');
+      const tldrText = l.tldr || humanizeFlag(l.status_flag || '');
+      const tagText = l.short_tag || 'Flagged';
       const onAct = id
         ? () => {
             loadGraph(id);
@@ -2465,15 +2502,41 @@ async function loadLeads(det) {
         : null;
       const tr = document.createElement('tr');
       if (onAct) tr.addEventListener('click', onAct);
-      const td1 = document.createElement('td');
+
+      const tdMain = document.createElement('td');
+      const cell = document.createElement('div');
+      cell.className = 'lead-cell';
+      if (onAct) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'row-link-btn';
+        btn.textContent = friendlyTarget;
+        btn.addEventListener('click', (e) => { e.stopPropagation(); onAct(); });
+        cell.appendChild(btn);
+      } else {
+        const strong = document.createElement('strong');
+        strong.textContent = friendlyTarget;
+        cell.appendChild(strong);
+      }
+      const tldrEl = document.createElement('span');
+      tldrEl.className = 'lead-tldr';
+      tldrEl.textContent = tldrText;
+      cell.appendChild(tldrEl);
+      tdMain.appendChild(cell);
+
+      const tdTag = document.createElement('td');
       const sp = document.createElement('span');
-      sp.className = 'pill amber';
-      sp.textContent = humanizeFlag(l.status_flag || '');
-      td1.appendChild(sp);
-      const td2 = buildActionCell(String(friendlyTarget), onAct);
-      const td3 = document.createElement('td'); td3.textContent = id ? `ID ${id}` : String(l.award_identifier || '—');
-      const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
-      tr.append(td1, td2, td3, td4);
+      sp.className = tagText === 'Already Spent' || tagText === '10x Typo' || tagText === 'Undisclosed HQ'
+        ? 'pill warn'
+        : 'pill amber';
+      sp.textContent = tagText;
+      tdTag.appendChild(sp);
+
+      const tdAmt = document.createElement('td');
+      tdAmt.className = 'num';
+      tdAmt.textContent = usd;
+
+      tr.append(tdMain, tdTag, tdAmt);
       tbody.appendChild(tr);
     }
   } catch (err) {
@@ -2481,7 +2544,7 @@ async function loadLeads(det) {
     countEl.textContent = 'Unavailable';
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 4;
+    td.colSpan = 3;
     td.textContent = `Could not load watchlist rows: ${err.message}`;
     tr.appendChild(td);
     tbody.appendChild(tr);

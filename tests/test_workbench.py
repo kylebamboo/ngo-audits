@@ -52,7 +52,13 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
                 params={"detector": "d02_termination_ledger_mismatch", "limit": 5},
             )
             assert r_leads.status_code == 200
-            assert "leads" in r_leads.json()
+            leads_data = r_leads.json()["leads"]
+            assert len(leads_data) >= 1
+            first_lead = leads_data[0]
+            assert first_lead.get("display_name")
+            assert not first_lead["display_name"].startswith("ASST_NON_")
+            assert first_lead.get("short_tag")
+            assert len(first_lead.get("tldr", "")) >= 20
 
             r_graph = client.get(f"{base}/api/graph", params={"id": "521943638"})
             assert r_graph.status_code == 200
