@@ -987,6 +987,150 @@
       line-height: 1.6;
     }
 
+    /* Investigative Drilldown Reader Drawer (WCAG 2.2 AA) */
+    .kpi-card.clickable {
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      width: 100%;
+      transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+    .kpi-card.clickable:hover,
+    .kpi-card.clickable:focus-visible {
+      border-color: var(--navy);
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+      transform: translateY(-1px);
+    }
+    .kpi-drill-hint {
+      display: block;
+      margin-top: 8px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--navy);
+    }
+
+    .drill-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 220;
+      background: rgba(15, 23, 42, 0.56);
+      display: none;
+      justify-content: flex-end;
+    }
+    .drill-backdrop.open { display: flex; }
+    .drill-drawer {
+      width: min(820px, 100vw);
+      height: 100%;
+      background: var(--paper);
+      color: var(--ink);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      box-shadow: -8px 0 32px rgba(15, 23, 42, 0.25);
+    }
+    .drill-header {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      padding: 16px 22px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .drill-body {
+      padding: 22px 26px 40px;
+      overflow-y: auto;
+      flex: 1 1 auto;
+    }
+    .drill-kicker {
+      font-size: 13.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--navy);
+      margin-bottom: 6px;
+    }
+    .drill-headline {
+      font-family: var(--serif);
+      font-size: clamp(22px, 2.6vw, 30px);
+      line-height: 1.24;
+      margin: 0 0 12px;
+      color: var(--ink);
+    }
+    .drill-lede {
+      font-size: 16.5px;
+      line-height: 1.62;
+      color: var(--ink-soft);
+      margin: 0 0 20px;
+    }
+    .drill-metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    .drill-metric {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .drill-metric-lbl { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .drill-metric-val { font-family: var(--serif); font-size: 24px; font-weight: 700; color: var(--ink); margin: 4px 0 2px; }
+    .drill-metric-sub { font-size: 13.5px; color: var(--ink-soft); }
+
+    .drill-section { margin: 0 0 26px; }
+    .drill-section h3 {
+      font-size: 17.5px;
+      font-weight: 700;
+      margin: 0 0 10px;
+      padding-bottom: 6px;
+      border-bottom: 2px solid var(--border);
+      color: var(--ink);
+    }
+    .drill-bar-list { display: flex; flex-direction: column; gap: 10px; }
+    .drill-bar-item {
+      width: 100%;
+      text-align: left;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      color: var(--ink);
+      font-family: inherit;
+    }
+    button.drill-bar-item { cursor: pointer; }
+    button.drill-bar-item:hover,
+    button.drill-bar-item:focus-visible { border-color: var(--navy); background: var(--navy-soft); }
+    .drill-bar-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 15.5px; font-weight: 700; }
+    .drill-bar-track { height: 8px; background: var(--border); border-radius: 999px; margin: 7px 0 6px; overflow: hidden; }
+    .drill-bar-fill { height: 100%; background: var(--navy); border-radius: 999px; }
+    .drill-bar-sub { font-size: 13.5px; color: var(--muted); }
+
+    .drill-award-list { display: flex; flex-direction: column; gap: 10px; }
+    .drill-award-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 15px;
+    }
+    .drill-award-title { font-size: 15.5px; font-weight: 700; color: var(--ink); margin-bottom: 4px; }
+    .drill-award-meta { font-size: 14px; color: var(--ink-soft); margin-bottom: 8px; }
+
+    .drill-note-box {
+      background: var(--navy-soft);
+      border-left: 4px solid var(--navy);
+      border-radius: 0 10px 10px 0;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    .drill-note-box h4 { margin: 0 0 5px; font-size: 15.5px; color: var(--navy); }
+    .drill-note-box p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--ink); }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -1249,6 +1393,20 @@
     </footer>
   </main>
 
+  <!-- Investigative Drilldown Reader Drawer (WCAG 2.2 AA Modal Dialog) -->
+  <div id="drill-backdrop" class="drill-backdrop" role="presentation" onclick="if (event.target === this) closeDrilldown();">
+    <aside id="drill-drawer" class="drill-drawer" role="dialog" aria-modal="true" aria-labelledby="drill-headline">
+      <div class="drill-header">
+        <div class="toolbar" style="gap:8px;">
+          <button id="drill-back-btn" type="button" class="sec" style="display:none;min-height:40px;" onclick="drillBack()">← Back</button>
+          <span id="drill-crumb" class="pill info">Investigative Drilldown</span>
+        </div>
+        <button id="drill-close-btn" type="button" class="sec" style="min-height:40px;" onclick="closeDrilldown()" aria-label="Close investigative drilldown">Close (Esc) ✕</button>
+      </div>
+      <div id="drill-body" class="drill-body" tabindex="-1"></div>
+    </aside>
+  </div>
+
 <script>
 function initMermaidTheme(isDark) {
   if (typeof mermaid !== 'undefined') {
@@ -1424,41 +1582,64 @@ function renderKpis(t) {
       num: formatHumanUsd((t.fa_oblig_bn || 0) * 1e9),
       label: 'Total Foreign Aid Reported',
       desc: 'Overall foreign assistance reported by U.S. agencies (2001–2026).',
-      cls: ''
+      cls: '',
+      hint: 'Inspect breakdown by sector →',
+      onClick: () => openDrilldown('kpi', 'total_aid')
     },
     {
       num: formatHumanUsd((t.usasp_oblig_bn || 0) * 1e9),
       label: 'Tracked Award-by-Award',
       desc: 'Individual USAID contracts and grants published in USAspending.',
-      cls: ''
+      cls: '',
+      hint: 'Inspect World Bank clearinghouse →',
+      onClick: () => openDrilldown('wb_bucket', 'ALL')
     },
     {
       num: formatHumanUsd((t.fa_vs_usasp_gap_bn || 0) * 1e9),
       label: 'Agency vs. Award-Level Gap',
       desc: 'Difference between top-line agency totals and public award records.',
-      cls: 'alert'
+      cls: 'alert',
+      hint: 'See $51.1B unmasked from redacted →',
+      onClick: () => openDrilldown('kpi', 'unmasked')
     },
     {
       num: formatHumanUsd((t.fac_98_bn || 0) * 1e9),
       label: 'Independently CPA-Audited',
       desc: 'Foreign-aid spending verified in federal Single Audit filings.',
-      cls: 'ok'
+      cls: 'ok',
+      hint: 'Inspect post-coup & sanctioned zones →',
+      onClick: () => {
+        const sel = document.getElementById('det-select');
+        if (sel) sel.value = 'REGIME_ZONES';
+        loadLeads('REGIME_ZONES');
+        scrollToSection('sec-queue');
+      }
     },
     {
       num: formatHumanUsd((t.doge_savings_bn || 0) * 1e9),
       label: 'Claimed Termination Savings',
       desc: 'Reported 2025 contract & grant cuts checked against Treasury records.',
-      cls: 'alert'
+      cls: 'alert',
+      hint: 'Inspect canceled vs. spent ledger →',
+      onClick: () => {
+        const sel = document.getElementById('det-select');
+        if (sel) sel.value = 'd02_termination_ledger_mismatch';
+        loadLeads('d02_termination_ledger_mismatch');
+        scrollToSection('sec-queue');
+      }
     },
   ];
   for (const c of cards) {
-    const div = document.createElement('div');
-    div.className = 'kpi-card' + (c.cls ? ' ' + c.cls : '');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'kpi-card clickable' + (c.cls ? ' ' + c.cls : '');
     const n = document.createElement('span'); n.className = 'num'; n.textContent = c.num;
     const l = document.createElement('span'); l.className = 'label'; l.textContent = c.label;
     const d = document.createElement('span'); d.className = 'desc'; d.textContent = c.desc;
-    div.append(n, l, d);
-    kpisEl.appendChild(div);
+    const h = document.createElement('span'); h.className = 'kpi-drill-hint'; h.textContent = c.hint;
+    btn.append(n, l, d, h);
+    btn.addEventListener('click', c.onClick);
+    kpisEl.appendChild(btn);
   }
 }
 
@@ -1574,7 +1755,7 @@ function renderChartMessage(msg) {
 
 function renderMacroChart() {
   setChartTab('btn-macro');
-  document.getElementById('chart-heading').textContent = 'Total Foreign-Aid Spending vs. Audits & Cuts (2001–2026)';
+  document.getElementById('chart-heading').textContent = 'Total Foreign-Aid Spending vs. Audits & Cuts (2001–2026): Click Any Year to Drill In';
   const srEl = document.getElementById('chart-sr-summary');
   if (typeof Plotly === 'undefined') {
     srEl.textContent = 'Chart unavailable offline.';
@@ -1589,24 +1770,31 @@ function renderMacroChart() {
   }
   const firstYr = rows[0].fiscal_year;
   const lastYr = rows[rows.length - 1].fiscal_year;
-  srEl.textContent = `Line and bar chart comparing yearly ForeignAssistance.gov totals, USAspending awards, CPA-audited totals, and reported termination savings from ${firstYr} to ${lastYr}.`;
-  document.getElementById('chart').replaceChildren();
+  srEl.textContent = `Line and bar chart comparing yearly ForeignAssistance.gov totals, USAspending awards, CPA-audited totals, and reported termination savings from ${firstYr} to ${lastYr}. Select any year point to open that year's investigative breakdown.`;
+  const chartEl = document.getElementById('chart');
+  chartEl.replaceChildren();
   const x = rows.map(r => r.fiscal_year);
   const c = chartColors();
-  Plotly.newPlot('chart', [
-    { x, y: rows.map(r => r.fa_oblig_usd/1e9), name: 'Total Foreign Aid Reported', type: 'scatter', mode: 'lines+markers', line: { width: 3.5, color: '#1d4ed8' }, marker: { size: 7 }, hovertemplate: '%{x}: $%{y:.1f} Billion<extra>Total Reported</extra>' },
-    { x, y: rows.map(r => r.usasp_oblig_usd/1e9), name: 'Tracked Award-by-Award', type: 'scatter', mode: 'lines+markers', line: { width: 3.5, color: '#d97706' }, marker: { size: 7 }, hovertemplate: '%{x}: $%{y:.1f} Billion<extra>Award-by-Award</extra>' },
+  Plotly.newPlot(chartEl, [
+    { x, y: rows.map(r => r.fa_oblig_usd/1e9), name: 'Total Foreign Aid Reported', type: 'scatter', mode: 'lines+markers', line: { width: 3.5, color: '#1d4ed8' }, marker: { size: 8 }, hovertemplate: '%{x}: $%{y:.1f} Billion (click to drill in)<extra>Total Reported</extra>' },
+    { x, y: rows.map(r => r.usasp_oblig_usd/1e9), name: 'Tracked Award-by-Award', type: 'scatter', mode: 'lines+markers', line: { width: 3.5, color: '#d97706' }, marker: { size: 8 }, hovertemplate: '%{x}: $%{y:.1f} Billion (click to drill in)<extra>Award-by-Award</extra>' },
     { x, y: rows.map(r => r.fac_98_usd/1e9), name: 'Independently CPA-Audited', type: 'scatter', mode: 'lines', line: { width: 3, color: '#16a34a' }, hovertemplate: '%{x}: $%{y:.1f} Billion<extra>CPA Audited</extra>' },
-    { x, y: rows.map(r => r.doge_savings_usd/1e9), name: 'Reported Canceled Savings', type: 'bar', marker: { color: '#dc2626' }, hovertemplate: '%{x}: $%{y:.1f} Billion<extra>Claimed Cuts</extra>' }
+    { x, y: rows.map(r => r.doge_savings_usd/1e9), name: 'Reported Canceled Savings', type: 'bar', marker: { color: '#dc2626' }, hovertemplate: '%{x}: $%{y:.1f} Billion (click to drill in)<extra>Claimed Cuts</extra>' }
   ], {
     paper_bgcolor: c.bg,
     plot_bgcolor: c.bg,
     font: { color: c.ink, size: 15 },
     margin: { t: 54, r: 24, l: 82, b: 56 },
     yaxis: { title: 'Dollars (Billions)', tickprefix: '$', ticksuffix: 'B', gridcolor: c.grid },
-    xaxis: { title: 'Year', gridcolor: c.grid },
+    xaxis: { title: 'Year (click any year to open breakdown)', gridcolor: c.grid },
     legend: { orientation: 'h', y: 1.15, font: { size: 14 } }
   }, { responsive: true, scrollZoom: false, displayModeBar: false });
+  if (typeof chartEl.on === 'function') {
+    chartEl.on('plotly_click', (evt) => {
+      const pt = evt && evt.points && evt.points[0];
+      if (pt && pt.x) openDrilldown('year', String(pt.x));
+    });
+  }
 }
 
 async function loadCaptureCurve(ein) {
@@ -1695,12 +1883,24 @@ async function loadOrgPeople(ein) {
       const td1 = document.createElement('td');
       const nameWrap = document.createElement('div');
       nameWrap.className = 'lead-cell';
-      const nm = document.createElement('strong');
-      nm.textContent = p.name;
+      const flToks = String(p.name || '').toUpperCase().match(/[A-Z]+/g) || [];
+      const flKey = flToks.length >= 2 ? `${flToks[0]} ${flToks[flToks.length - 1]}` : '';
+      if (flKey) {
+        const nmBtn = document.createElement('button');
+        nmBtn.type = 'button';
+        nmBtn.className = 'row-link-btn';
+        nmBtn.textContent = p.name;
+        nmBtn.addEventListener('click', (e) => { e.stopPropagation(); openDrilldown('person', flKey); });
+        nameWrap.appendChild(nmBtn);
+      } else {
+        const nm = document.createElement('strong');
+        nm.textContent = p.name;
+        nameWrap.appendChild(nm);
+      }
       const roleSpan = document.createElement('span');
       roleSpan.className = 'lead-tldr';
       roleSpan.textContent = `${p.role_title || p.role_tier}`;
-      nameWrap.append(nm, roleSpan);
+      nameWrap.appendChild(roleSpan);
       td1.appendChild(nameWrap);
 
       const td2 = document.createElement('td');
@@ -2118,13 +2318,37 @@ function renderNodeInspector(node) {
 
   const actions = document.createElement('div');
   actions.className = 'node-inspector-actions';
+  const orgDrillId = d.ein ? String(d.ein) : (d.uei ? String(d.uei) : (d.kind === 'target_entity' && currentEin ? String(currentEin) : ''));
+  const personToks = (d.kind === 'officer' || d.kind === 'poi_person')
+    ? String(d.fullLabel || d.label || '').toUpperCase().match(/[A-Z]+/g) || []
+    : [];
+  const personFl = personToks.length >= 2 ? `${personToks[0]} ${personToks[personToks.length - 1]}` : '';
+  if (orgDrillId) {
+    const btnBrief = document.createElement('button');
+    btnBrief.type = 'button';
+    btnBrief.className = 'primary';
+    btnBrief.style.minHeight = '40px';
+    btnBrief.style.fontSize = '14px';
+    btnBrief.textContent = 'Read Investigative Brief →';
+    btnBrief.addEventListener('click', () => openDrilldown('org', orgDrillId));
+    actions.appendChild(btnBrief);
+  } else if (personFl) {
+    const btnBrief = document.createElement('button');
+    btnBrief.type = 'button';
+    btnBrief.className = 'primary';
+    btnBrief.style.minHeight = '40px';
+    btnBrief.style.fontSize = '14px';
+    btnBrief.textContent = 'Read Leadership Profile →';
+    btnBrief.addEventListener('click', () => openDrilldown('person', personFl));
+    actions.appendChild(btnBrief);
+  }
   if (d.ein && d.kind !== 'target_entity') {
     const btnJump = document.createElement('button');
     btnJump.type = 'button';
-    btnJump.className = 'primary';
+    btnJump.className = 'sec';
     btnJump.style.minHeight = '40px';
     btnJump.style.fontSize = '14px';
-    btnJump.textContent = 'Inspect This Organization';
+    btnJump.textContent = 'Recenter Map Here';
     btnJump.addEventListener('click', () => quickInspect(String(d.ein)));
     actions.appendChild(btnJump);
   }
@@ -2734,25 +2958,39 @@ async function loadLeads(det) {
       const tr = document.createElement('tr');
       let detailTr = null;
 
+      const wbKeyMap = {
+        'ASST_NON_7200EE22IO00002_072': 'UKRAINE_PEACE',
+        'ASST_NON_AIDGHHG000200002_072': 'GLOBAL_FUND',
+        'ASST_NON_AID306IO1200001_072': 'AFG_ARTF_UNMASKED',
+        'ASST_NON_AIDBFSG1100002_072': 'CGIAR',
+        'ASST_NON_SAQMIP23GR0027_019': 'GREEN_CLIMATE',
+        'ASST_NON_AIDEGEEIO1300003_072': 'GPE',
+        'ASST_NON_SAQMIP22GR0380_019': 'PANDEMIC_FUND',
+      };
       let onAct = null;
-      if (drillDet) {
+      if (drillDet === 'WORLD_BANK_BUCKETS') {
         onAct = () => {
           const sel = document.getElementById('det-select');
           if (sel) sel.value = drillDet;
           loadLeads(drillDet);
+          openDrilldown('wb_bucket', 'ALL');
         };
-      } else if (isInlineDetail) {
+      } else if (drillDet === 'UNMASKED_REDACTED') {
         onAct = () => {
-          if (detailTr) {
-            detailTr.style.display = detailTr.style.display === 'none' ? '' : 'none';
-          }
+          const sel = document.getElementById('det-select');
+          if (sel) sel.value = drillDet;
+          loadLeads(drillDet);
+          openDrilldown('kpi', 'unmasked');
         };
+      } else if (det === 'WORLD_BANK_BUCKETS') {
+        const bKey = wbKeyMap[String(l.award_identifier || '')] || 'ALL';
+        onAct = () => openDrilldown('wb_bucket', bKey);
+      } else if (det === 'REGIME_ZONES') {
+        onAct = () => openDrilldown('zone', String(l.award_identifier || ''));
+      } else if (det === 'PEOPLE_CONNECTORS') {
+        onAct = () => openDrilldown('person', String(l.award_identifier || ''));
       } else if (id) {
-        onAct = () => {
-          loadGraph(id);
-          if (ein) loadCaptureCurve(ein);
-          scrollToSection(ein ? 'sec-charts' : 'sec-graph');
-        };
+        onAct = () => openDrilldown('org', id);
       }
       if (onAct) tr.addEventListener('click', onAct);
 
@@ -3026,6 +3264,269 @@ async function doSearch() {
   } catch (err) {
     if (err.name === 'AbortError') return;
     showStatus(`Lookup failed: ${err.message}`, { isError: true });
+  }
+}
+
+const drillStack = [];
+let lastDrillTrigger = null;
+
+function closeDrilldown() {
+  const bd = document.getElementById('drill-backdrop');
+  if (bd) bd.classList.remove('open');
+  document.body.style.overflow = '';
+  if (lastDrillTrigger && typeof lastDrillTrigger.focus === 'function') {
+    lastDrillTrigger.focus();
+  }
+}
+
+function drillBack() {
+  if (drillStack.length <= 1) return;
+  drillStack.pop();
+  const prev = drillStack[drillStack.length - 1];
+  openDrilldown(prev.kind, prev.id, { pushHistory: false });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const bd = document.getElementById('drill-backdrop');
+    if (bd && bd.classList.contains('open')) closeDrilldown();
+  }
+});
+
+async function openDrilldown(kind, id, opts = {}) {
+  const pushHistory = opts.pushHistory !== false;
+  const bd = document.getElementById('drill-backdrop');
+  const body = document.getElementById('drill-body');
+  const backBtn = document.getElementById('drill-back-btn');
+  const crumb = document.getElementById('drill-crumb');
+  if (!bd || !body) return;
+
+  if (!bd.classList.contains('open')) {
+    lastDrillTrigger = document.activeElement;
+    drillStack.length = 0;
+  }
+  if (pushHistory) {
+    const top = drillStack[drillStack.length - 1];
+    if (!top || top.kind !== kind || top.id !== id) {
+      drillStack.push({ kind, id });
+    }
+  }
+  if (backBtn) backBtn.style.display = drillStack.length > 1 ? '' : 'none';
+  if (crumb) crumb.textContent = drillStack.length > 1 ? `Investigative Drilldown (Step ${drillStack.length})` : 'Investigative Drilldown';
+
+  bd.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  body.replaceChildren();
+  const loading = document.createElement('div');
+  loading.className = 'empty-state';
+  loading.textContent = 'Pulling live federal ledger & tax records...';
+  body.appendChild(loading);
+  const closeBtn = document.getElementById('drill-close-btn');
+  if (closeBtn) closeBtn.focus();
+
+  try {
+    const data = await fetchJson(`/api/drilldown?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`, 'drilldown');
+    body.replaceChildren();
+
+    const kicker = document.createElement('div');
+    kicker.className = 'drill-kicker';
+    kicker.textContent = data.kicker || 'Investigative Brief';
+
+    const h2 = document.createElement('h2');
+    h2.id = 'drill-headline';
+    h2.className = 'drill-headline';
+    h2.textContent = data.headline || 'Public Record Breakdown';
+
+    const lede = document.createElement('p');
+    lede.className = 'drill-lede';
+    lede.textContent = data.lede || '';
+
+    body.append(kicker, h2, lede);
+
+    if ((data.metrics || []).length > 0) {
+      const mGrid = document.createElement('div');
+      mGrid.className = 'drill-metrics';
+      for (const m of data.metrics) {
+        const card = document.createElement('div');
+        card.className = 'drill-metric';
+        const ml = document.createElement('div'); ml.className = 'drill-metric-lbl'; ml.textContent = m.label || '';
+        const mv = document.createElement('div'); mv.className = 'drill-metric-val'; mv.textContent = m.value || '';
+        const ms = document.createElement('div'); ms.className = 'drill-metric-sub'; ms.textContent = m.sub || '';
+        card.append(ml, mv, ms);
+        mGrid.appendChild(card);
+      }
+      body.appendChild(mGrid);
+    }
+
+    for (const sec of (data.sections || [])) {
+      const secEl = document.createElement('section');
+      secEl.className = 'drill-section';
+      const sh = document.createElement('h3');
+      sh.textContent = sec.title || '';
+      secEl.appendChild(sh);
+      if (sec.note) {
+        const sn = document.createElement('p');
+        sn.style.fontSize = '13.5px';
+        sn.style.color = 'var(--muted)';
+        sn.style.margin = '0 0 10px';
+        sn.textContent = sec.note;
+        secEl.appendChild(sn);
+      }
+
+      if (sec.kind === 'bars') {
+        const list = document.createElement('div');
+        list.className = 'drill-bar-list';
+        for (const item of (sec.items || [])) {
+          const el = item.drill ? document.createElement('button') : document.createElement('div');
+          if (item.drill) el.type = 'button';
+          el.className = 'drill-bar-item';
+          const top = document.createElement('div');
+          top.className = 'drill-bar-top';
+          const lbl = document.createElement('span');
+          lbl.textContent = item.drill ? `${item.label} →` : item.label;
+          const val = document.createElement('span');
+          val.textContent = item.value_label || '';
+          top.append(lbl, val);
+          const track = document.createElement('div');
+          track.className = 'drill-bar-track';
+          const fill = document.createElement('div');
+          fill.className = 'drill-bar-fill';
+          fill.style.width = `${Math.max(4, Math.min(100, Number(item.pct || 0)))}%`;
+          track.appendChild(fill);
+          const sub = document.createElement('div');
+          sub.className = 'drill-bar-sub';
+          sub.textContent = item.sub || '';
+          el.append(top, track, sub);
+          if (item.drill) {
+            el.addEventListener('click', () => openDrilldown(item.drill.kind, item.drill.id));
+          }
+          list.appendChild(el);
+        }
+        secEl.appendChild(list);
+      } else if (sec.kind === 'awards') {
+        const list = document.createElement('div');
+        list.className = 'drill-award-list';
+        for (const a of (sec.items || [])) {
+          const card = document.createElement('div');
+          card.className = 'drill-award-card';
+          const t = document.createElement('div');
+          t.className = 'drill-award-title';
+          t.textContent = a.title || a.award_id || 'Federal Award';
+          const meta = document.createElement('div');
+          meta.className = 'drill-award-meta';
+          meta.textContent = [a.agency, a.country, a.years, `Nominal: ${a.nominal_label}`, a.outlay_label ? `Outlays: ${a.outlay_label}` : ''].filter(Boolean).join(' • ');
+          card.append(t, meta);
+          if (a.usaspending_url) {
+            const link = document.createElement('a');
+            link.href = a.usaspending_url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.className = 'btn';
+            link.style.minHeight = '38px';
+            link.style.fontSize = '13.5px';
+            link.textContent = `Verify ${a.award_id} on USAspending.gov ↗`;
+            card.appendChild(link);
+          }
+          list.appendChild(card);
+        }
+        secEl.appendChild(list);
+      } else if (sec.kind === 'people') {
+        const list = document.createElement('div');
+        list.className = 'drill-award-list';
+        for (const p of (sec.items || [])) {
+          const card = document.createElement('div');
+          card.className = 'drill-award-card';
+          if (p.drill) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'row-link-btn';
+            btn.textContent = `${p.name} →`;
+            btn.addEventListener('click', () => openDrilldown(p.drill.kind, p.drill.id));
+            card.appendChild(btn);
+          } else {
+            const nm = document.createElement('div');
+            nm.className = 'drill-award-title';
+            nm.textContent = p.name || '';
+            card.appendChild(nm);
+          }
+          const m = document.createElement('div');
+          m.className = 'drill-award-meta';
+          m.textContent = [p.role, p.years, p.pay].filter(Boolean).join(' • ');
+          card.appendChild(m);
+          if (p.ties) {
+            const t = document.createElement('div');
+            t.style.fontSize = '14px';
+            t.style.color = 'var(--ink-soft)';
+            t.textContent = p.ties;
+            card.appendChild(t);
+          }
+          if (p.fec) {
+            const f = document.createElement('div');
+            f.style.fontSize = '13.5px';
+            f.style.marginTop = '4px';
+            f.style.fontWeight = '600';
+            f.style.color = 'var(--navy)';
+            f.textContent = `Individual FEC: ${p.fec}`;
+            card.appendChild(f);
+          }
+          list.appendChild(card);
+        }
+        secEl.appendChild(list);
+      }
+      body.appendChild(secEl);
+    }
+
+    for (const note of (data.journalist_notes || [])) {
+      const box = document.createElement('div');
+      box.className = 'drill-note-box';
+      const nh = document.createElement('h4');
+      nh.textContent = note.heading || 'Audit Note';
+      const np = document.createElement('p');
+      np.textContent = note.body || '';
+      box.append(nh, np);
+      body.appendChild(box);
+    }
+
+    if ((data.actions || []).length > 0) {
+      const bar = document.createElement('div');
+      bar.className = 'toolbar';
+      bar.style.marginTop = '16px';
+      for (const act of data.actions) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'sec';
+        b.textContent = act.label || 'Open';
+        b.addEventListener('click', () => {
+          if (act.action === 'drill' && act.drill) {
+            openDrilldown(act.drill.kind, act.drill.id);
+          } else if (act.action === 'graph' && act.id) {
+            closeDrilldown();
+            loadGraph(act.id);
+            scrollToSection('sec-graph');
+          } else if (act.action === 'chart' && act.id) {
+            closeDrilldown();
+            loadCaptureCurve(act.id);
+            scrollToSection('sec-charts');
+          } else if (act.action === 'detector' && act.id) {
+            closeDrilldown();
+            const sel = document.getElementById('det-select');
+            if (sel) sel.value = act.id;
+            loadLeads(act.id);
+            scrollToSection('sec-queue');
+          }
+        });
+        bar.appendChild(b);
+      }
+      body.appendChild(bar);
+    }
+    body.scrollTop = 0;
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    body.replaceChildren();
+    const msg = document.createElement('div');
+    msg.className = 'empty-state';
+    msg.textContent = `Could not load investigative drilldown: ${err.message}`;
+    body.appendChild(msg);
   }
 }
 

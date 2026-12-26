@@ -383,4 +383,49 @@ def test_world_bank_buckets_and_regime_zones_live() -> None:
         assert " — " not in blob
 
 
+def test_investigative_drilldown_lenses_and_journalism_style() -> None:
+    """Confirm every drilldown lens returns verified investigative-journalism prose with zero raw jargon/AI tells."""
+    from workbench.drilldown import get_investigative_drilldown
+
+    cases = [
+        ("org", "042679824", True),
+        ("org", "LJ47VMQX7KM4", True),
+        ("wb_bucket", "UKRAINE_PEACE", False),
+        ("wb_bucket", "AFG_ARTF_UNMASKED", False),
+        ("year", "2023", False),
+        ("zone", "AFG:2021-2026", False),
+        ("person", "JOEL LAMSTEIN", True),
+        ("kpi", "total_aid", False),
+        ("kpi", "unmasked", False),
+    ]
+    for kind, tid, s1c in cases:
+        d = get_investigative_drilldown(kind, tid, include_stage1c=s1c)
+        assert d.get("headline") and len(d["headline"]) >= 18, f"Weak headline on {kind}:{tid}"
+        assert d.get("lede") and len(d["lede"]) >= 40, f"Weak lede on {kind}:{tid}"
+        assert len(d.get("metrics") or []) >= 3, f"Missing metrics strip on {kind}:{tid}"
+        assert len(d.get("sections") or []) >= 1, f"Missing breakdown sections on {kind}:{tid}"
+        assert len(d.get("journalist_notes") or []) >= 1, f"Missing journalist notes on {kind}:{tid}"
+
+        # Confirm investigative-journalism voice: zero AI tells, zero raw hashes or XPaths
+        text_blob = " ".join(
+            [
+                str(d.get("kicker", "")),
+                str(d.get("headline", "")),
+                str(d.get("lede", "")),
+                *(str(n.get("heading", "")) + " " + str(n.get("body", "")) for n in (d.get("journalist_notes") or [])),
+            ]
+        ).lower()
+        assert "in plain english" not in text_blob
+        assert "textbook" not in text_blob
+        assert "effortless" not in text_blob
+        assert "sha256:" not in text_blob
+        assert "xml_xpath" not in text_blob
+        assert " — " not in text_blob
+
+    # Loopback guard: person drilldown MUST fail closed when include_stage1c=False
+    blocked = get_investigative_drilldown("person", "JOEL LAMSTEIN", include_stage1c=False)
+    assert blocked.get("error") == "forbidden"
+
+
+
 

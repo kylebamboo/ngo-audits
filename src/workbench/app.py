@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from harvester.worker import get_harvester_status
+from workbench.drilldown import get_investigative_drilldown
 from workbench.queries import (
     get_detector_leads,
     get_dossier_detail,
@@ -143,6 +144,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 ein = (qs.get("ein") or [""])[0]
                 lim = self._parse_int_param(qs, "limit", 40, 1, 200)
                 self._send_json(get_org_people_cross_section(ein, limit=lim))
+                return
+            if path == "/api/drilldown":
+                kind = (qs.get("kind") or ["org"])[0].strip().lower()
+                tid = (qs.get("id") or [""])[0]
+                is_loopback = (self.client_address[0] if self.client_address else "") in ("127.0.0.1", "::1")
+                if kind == "person" and not self._require_loopback():
+                    return
+                self._send_json(get_investigative_drilldown(kind, tid, include_stage1c=is_loopback))
                 return
             if path == "/api/graph":
                 ident = (qs.get("id") or ["521943638"])[0]
