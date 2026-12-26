@@ -498,8 +498,6 @@ def export_rustymetal_bundle(
             )
             wsp_pairs_count = len(wsp_rows)
 
-    wsp_dir = target / "wsp_edits"
-    wsp_adapter = target / "adapter_wsp"
     sft_adapter = target / "adapter_sft"
     dpo_adapter = target / "adapter_dpo"
     ref_cache = target / "dpo_ref_logprobs.safetensors"
@@ -510,27 +508,23 @@ def export_rustymetal_bundle(
         "sft_counts": sft_counts,
         "dpo_counts": dpo_counts,
         "wsp_contrastive_pairs_count": wsp_pairs_count,
-        "step0_wsp_edit_cmd": (
-            f"{rustymetal_bin} wsp edit --model {default_model} "
-            f"--contrastive-pairs {target / 'wsp_contrastive_pairs.jsonl'} "
-            f"--target attention --top-cols 24 --max-kl 0.012 --budget 50 --low-mem --out {wsp_dir}"
-        ),
-        "step0_wsp_export_peft_cmd": (
-            f"{rustymetal_bin} wsp export --edits {wsp_dir / 'edits.json'} "
-            f"--model {default_model} --format peft --out {wsp_adapter}"
-        ),
-        "step1_sft_cmd": (
+        "wsp_stage0_policy": "SKIPPED_FOR_85_PAIR_BUNDLE (unconstrained o_proj SFT overwrites single-layer WSP)",
+        "step1_sft_chunk1_cmd": (
             f"{rustymetal_bin} lora-train --data {target / 'sft_train.jsonl'} "
             f"--out {sft_adapter} --rank 16 --alpha 32 --dropout 0.05 "
-            f"--lr 1.5e-4 --lr-schedule cosine --warmup-steps 10 --loraplus-lr-ratio 16.0 "
-            f"--steps 170 --accum 4 --grad-checkpoint --low-mem --seed 42 {default_model}"
+            f"--lr 1.5e-4 --lr-schedule cosine --warmup-steps 5 --loraplus-lr-ratio 16.0 "
+            f"--steps 42 --accum 4 --max-steps-this-run 8 --grad-checkpoint --low-mem --seed 42 {default_model}"
+        ),
+        "step1_sft_resume_cmd": (
+            f"{rustymetal_bin} lora-train --resume {sft_adapter} --max-steps-this-run 8 "
+            f"--data {target / 'sft_train.jsonl'} --out {sft_adapter} --grad-checkpoint --low-mem {default_model}"
         ),
         "step2_dpo_cmd": (
             f"{rustymetal_bin} dpo-train --loss dpo --beta 0.1 --label-smoothing 0.05 "
             f"--data {target / 'dpo_train.jsonl'} --init-adapter {sft_adapter} "
             f"--ref-from-init-adapter --cache-ref-logprobs {ref_cache} "
-            f"--out {dpo_adapter} --lr 3e-5 --lr-schedule cosine --warmup-steps 5 "
-            f"--steps 85 --accum 4 --grad-checkpoint --low-mem --seed 42 {default_model}"
+            f"--out {dpo_adapter} --lr 3e-5 --lr-schedule cosine --warmup-steps 3 "
+            f"--steps 22 --accum 4 --grad-checkpoint --low-mem --seed 42 {default_model}"
         ),
     }
     recipe_path = target / "rustymetal_recipe.json"
@@ -670,163 +664,59 @@ def _evaluate_loaded_server(
     return metrics
 
 
-def run_v20b_inkling2_pipeline(
+GPU_LOCK_SCRIPT = "/Users/kylebamboo/rustmlx/SWM/eval_harness/gpu_lock.py"
+GPU_LOCK_PYTHON = "/opt/homebrew/bin/python3.13"
+
+
+def _run_locked(holder: str, cmd: list[str], *, use_gpu_lock: bool = True) -> None:
+    if use_gpu_lock and Path(GPU_LOCK_SCRIPT).exists():
+        full = [
+            GPU_LOCK_PYTHON,
+            GPU_LOCK_SCRIPT,
+            "run-locked",
+            "--holder",
+            holder,
+            "--wait-seconds",
+            "-1",
+            "--poll-interval",
+            "15",
+            "--wait-for-gate",
+            "--",
+            *cmd,
+        ]
+    else:
+        full = cmd
+    subprocess.run(full, check=True)
+
+
+def _read_sft_completed_steps(sft_adapter: Path) -> int:
+    st_p = sft_adapter / "trainer_state.json"
+    if not st_p.exists():
+        return 0
+    try:
+        st = json.loads(st_p.read_text(encoding="utf-8"))
+        for k in ("step", "global_step", "completed_steps", "t"):
+            if k in st and isinstance(st[k], (int, float)):
+                return int(st[k])
+    except Exception:
+        pass
+    return 0
+
+
+def run_v20b_inkling2_eval_only(
     *,
     model_path: str = "/Users/kylebamboo/models/hf/Inkling-2-Mini",
     rustymetal_bin: str = "/Users/kylebamboo/rustmlx/target/release/rustymetal",
     student_dir: Path = STUDENT_OUT_DIR,
-    sft_steps: int = 170,
-    dpo_steps: int = 85,
+    sft_steps: int = 42,
+    dpo_steps: int = 22,
 ) -> dict[str, Any]:
-    """Run full `v2.0b-student` on `Inkling-2-Mini`: LoRA SFT -> DPO -> Single-Load Base/SFT/DPO Eval."""
-    build_v20b_student_datasets(out_dir=student_dir)
-    rmx_info = export_rustymetal_bundle(
-        student_dir=student_dir,
-        rustymetal_bin=rustymetal_bin,
-        default_model=model_path,
-    )
-    bundle_dir = Path(rmx_info["bundle_dir"])
-    wsp_dir = bundle_dir / "wsp_edits"
-    wsp_adapter = bundle_dir / "adapter_wsp"
+    """Single-load `rustymetal serve --low-mem` eval of Base vs. LoRA SFT vs. LoRA SFT+DPO."""
+    bundle_dir = student_dir / "rustymetal_bundle"
     sft_adapter = bundle_dir / "adapter_sft"
     dpo_adapter = bundle_dir / "adapter_dpo"
-    ref_cache = bundle_dir / "dpo_ref_logprobs.safetensors"
-
-    # Stage 0: KL-bounded WSP contrastive geometry edit + zero-GPU PEFT export (~5 MB, zero 19 GB shard copy)
-    wsp_ready = (wsp_adapter / "adapter_model.safetensors").exists()
-    print(f"=== [v2.0b] Step 0/4: rustymetal wsp edit (max_kl=0.012, top_cols=24, low-mem) on {model_path} ===", flush=True)
-    if not wsp_ready:
-        wsp_proc = subprocess.run(
-            [
-                rustymetal_bin,
-                "wsp",
-                "edit",
-                "--model",
-                model_path,
-                "--contrastive-pairs",
-                str(bundle_dir / "wsp_contrastive_pairs.jsonl"),
-                "--target",
-                "attention",
-                "--top-cols",
-                "24",
-                "--max-kl",
-                "0.012",
-                "--budget",
-                "50",
-                "--low-mem",
-                "--out",
-                str(wsp_dir),
-            ],
-            check=False,
-        )
-        edits_json = wsp_dir / "edits.json"
-        if wsp_proc.returncode == 0 and edits_json.exists():
-            exp_proc = subprocess.run(
-                [
-                    rustymetal_bin,
-                    "wsp",
-                    "export",
-                    "--edits",
-                    str(edits_json),
-                    "--model",
-                    model_path,
-                    "--format",
-                    "peft",
-                    "--out",
-                    str(wsp_adapter),
-                ],
-                check=False,
-            )
-            wsp_ready = exp_proc.returncode == 0 and (wsp_adapter / "adapter_model.safetensors").exists()
-        print(f"  WSP Stage 0 status: ready={wsp_ready} (rc={wsp_proc.returncode})", flush=True)
-    else:
-        print(f"  Reusing existing WSP PEFT adapter at {wsp_adapter}", flush=True)
-
-    print(f"=== [v2.0b] Step 1/4: rustymetal lora-train (SFT, {sft_steps} steps, low-mem) on {model_path} ===", flush=True)
-    if not (sft_adapter / "adapter_model.safetensors").exists():
-        subprocess.run(
-            [
-                rustymetal_bin,
-                "lora-train",
-                "--data",
-                str(bundle_dir / "sft_train.jsonl"),
-                "--out",
-                str(sft_adapter),
-                "--rank",
-                "16",
-                "--alpha",
-                "32",
-                "--dropout",
-                "0.05",
-                "--lr",
-                "1.5e-4",
-                "--lr-schedule",
-                "cosine",
-                "--warmup-steps",
-                "10",
-                "--loraplus-lr-ratio",
-                "16.0",
-                "--steps",
-                str(sft_steps),
-                "--accum",
-                "4",
-                "--grad-checkpoint",
-                "--low-mem",
-                "--seed",
-                "42",
-                model_path,
-            ],
-            check=True,
-        )
-    else:
-        print(f"  Reusing existing SFT adapter at {sft_adapter}", flush=True)
-
-    print(f"=== [v2.0b] Step 2/4: rustymetal dpo-train (DPO, {dpo_steps} steps, low-mem) from {sft_adapter} ===", flush=True)
-    if not (dpo_adapter / "adapter_model.safetensors").exists():
-        subprocess.run(
-            [
-                rustymetal_bin,
-                "dpo-train",
-                "--loss",
-                "dpo",
-                "--beta",
-                "0.1",
-                "--label-smoothing",
-                "0.05",
-                "--data",
-                str(bundle_dir / "dpo_train.jsonl"),
-                "--init-adapter",
-                str(sft_adapter),
-                "--ref-from-init-adapter",
-                "--cache-ref-logprobs",
-                str(ref_cache),
-                "--out",
-                str(dpo_adapter),
-                "--lr",
-                "3e-5",
-                "--lr-schedule",
-                "cosine",
-                "--warmup-steps",
-                "5",
-                "--steps",
-                str(dpo_steps),
-                "--accum",
-                "4",
-                "--grad-checkpoint",
-                "--low-mem",
-                "--seed",
-                "42",
-                model_path,
-            ],
-            check=True,
-        )
-    else:
-        print(f"  Reusing existing DPO adapter at {dpo_adapter}", flush=True)
-
-    print("=== [v2.0b] Step 3/4: Single-Load rustymetal serve Eval (Base vs WSP vs SFT vs DPO vs WSP+DPO) ===", flush=True)
     port = _find_free_port()
     base_url = f"http://127.0.0.1:{port}"
-    lora_arg = f"{wsp_adapter},{sft_adapter},{dpo_adapter}" if wsp_ready else f"{sft_adapter},{dpo_adapter}"
     srv = subprocess.Popen(
         [
             rustymetal_bin,
@@ -845,7 +735,7 @@ def run_v20b_inkling2_pipeline(
             "--temp",
             "0.0",
             "--lora",
-            lora_arg,
+            f"{sft_adapter},{dpo_adapter}",
             "--lora-init-without-apply",
             model_path,
         ],
@@ -854,12 +744,13 @@ def run_v20b_inkling2_pipeline(
     )
     scoreboard: dict[str, Any] = {
         "model": model_path,
-        "wsp_enabled": wsp_ready,
+        "wsp_enabled": False,
+        "sft_steps": sft_steps,
+        "dpo_steps": dpo_steps,
         "generated_at": datetime.now(UTC).isoformat(),
         "stages": {},
     }
     try:
-        # Wait for server ready
         ready = False
         for _ in range(180):
             if srv.poll() is not None:
@@ -876,21 +767,11 @@ def run_v20b_inkling2_pipeline(
         if not ready:
             raise RuntimeError("rustymetal serve did not become ready within 180s")
 
-        eval_plan = (
-            [
-                ("base_zeroshot", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}, {"id": 2, "scale": 0.0}]),
-                ("wsp_only", [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}, {"id": 2, "scale": 0.0}]),
-                ("lora_sft", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 1.0}, {"id": 2, "scale": 0.0}]),
-                ("lora_sft_dpo", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}, {"id": 2, "scale": 1.0}]),
-                ("wsp_plus_sft_dpo", [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}, {"id": 2, "scale": 1.0}]),
-            ]
-            if wsp_ready
-            else [
-                ("base_zeroshot", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}]),
-                ("lora_sft", [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}]),
-                ("lora_sft_dpo", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 1.0}]),
-            ]
-        )
+        eval_plan = [
+            ("base_zeroshot", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}]),
+            ("lora_sft", [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}]),
+            ("lora_sft_dpo", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 1.0}]),
+        ]
         for stage_name, scales in eval_plan:
             print(f"  Switching /lora-adapters -> {stage_name}: {scales}", flush=True)
             httpx.post(f"{base_url}/lora-adapters", json=scales, timeout=15.0).raise_for_status()
@@ -915,7 +796,7 @@ def run_v20b_inkling2_pipeline(
     md = [
         "# v2.0b-student Anti-Goodhart Evaluation Scoreboard (`Inkling-2-Mini` via `rustymetal`)",
         "",
-        f"- **Model:** `{model_path}` | **SFT Steps:** `{sft_steps}` | **DPO Steps:** `{dpo_steps}`",
+        f"- **Model:** `{model_path}` | **SFT Steps:** `{sft_steps}` (2 epochs, chunked `--max-steps-this-run 8`) | **DPO Steps:** `{dpo_steps}` (1 epoch, `--init-adapter` + `--ref-from-init-adapter` + `--cache-ref-logprobs`) | **WSP Stage 0:** skipped for 85-pair bundle",
         "",
         "| Stage | `2x2` Item Acc (`72`) | **Paired Twin-Flip (`18`)** | `INDEX_100` Footing | Neg-Control False Esc. | Live Pos Recall | Promotion Gate |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | :---: |",
@@ -929,23 +810,201 @@ def run_v20b_inkling2_pipeline(
     return {"scoreboard_json": str(sb_json), "scoreboard_md": str(sb_md), "scoreboard": scoreboard}
 
 
+def run_v20b_inkling2_pipeline(
+    *,
+    model_path: str = "/Users/kylebamboo/models/hf/Inkling-2-Mini",
+    rustymetal_bin: str = "/Users/kylebamboo/rustmlx/target/release/rustymetal",
+    student_dir: Path = STUDENT_OUT_DIR,
+    sft_steps: int = 42,
+    sft_chunk_steps: int = 8,
+    dpo_steps: int = 22,
+    use_gpu_lock: bool = True,
+) -> dict[str, Any]:
+    """Cooperative per-chunk `gpu_lock.py` pipeline on `Inkling-2-Mini`:
+    1. Chunked LoRA SFT (0->8->...->42 via --max-steps-this-run 8 + --resume, yielding gpu.lock every ~12-15m).
+    2. Bounded DPO (22 steps via --init-adapter + --ref-from-init-adapter + persistent --cache-ref-logprobs; NEVER --resume across SFT->DPO).
+    3. Single-load `rustymetal serve --low-mem` Eval (Base vs. LoRA SFT vs. LoRA SFT+DPO).
+    """
+    build_v20b_student_datasets(out_dir=student_dir)
+    rmx_info = export_rustymetal_bundle(
+        student_dir=student_dir,
+        rustymetal_bin=rustymetal_bin,
+        default_model=model_path,
+    )
+    bundle_dir = Path(rmx_info["bundle_dir"])
+    sft_adapter = bundle_dir / "adapter_sft"
+    dpo_adapter = bundle_dir / "adapter_dpo"
+    ref_cache = bundle_dir / "dpo_ref_logprobs.safetensors"
+
+    # Step 1: Cooperative chunked SFT (yields gpu.lock after every `sft_chunk_steps` steps!)
+    chunk_idx = 0
+    while True:
+        done = _read_sft_completed_steps(sft_adapter)
+        if done >= sft_steps and (sft_adapter / "adapter_model.safetensors").exists():
+            print(f"=== [v2.0b] SFT complete ({done}/{sft_steps} steps) at {sft_adapter} ===", flush=True)
+            break
+        chunk_idx += 1
+        if done == 0 and not (sft_adapter / "trainer_state.json").exists():
+            print(f"=== [v2.0b] SFT Chunk {chunk_idx}: 0->{min(sft_chunk_steps, sft_steps)} / {sft_steps} ===", flush=True)
+            cmd = [
+                rustymetal_bin,
+                "lora-train",
+                "--data",
+                str(bundle_dir / "sft_train.jsonl"),
+                "--out",
+                str(sft_adapter),
+                "--rank",
+                "16",
+                "--alpha",
+                "32",
+                "--dropout",
+                "0.05",
+                "--lr",
+                "1.5e-4",
+                "--lr-schedule",
+                "cosine",
+                "--warmup-steps",
+                "5",
+                "--loraplus-lr-ratio",
+                "16.0",
+                "--steps",
+                str(sft_steps),
+                "--accum",
+                "4",
+                "--max-steps-this-run",
+                str(sft_chunk_steps),
+                "--grad-checkpoint",
+                "--low-mem",
+                "--seed",
+                "42",
+                model_path,
+            ]
+        else:
+            print(
+                f"=== [v2.0b] SFT Chunk {chunk_idx} (--resume): {done}->{min(done + sft_chunk_steps, sft_steps)} / {sft_steps} ===",
+                flush=True,
+            )
+            cmd = [
+                rustymetal_bin,
+                "lora-train",
+                "--resume",
+                str(sft_adapter),
+                "--max-steps-this-run",
+                str(sft_chunk_steps),
+                "--data",
+                str(bundle_dir / "sft_train.jsonl"),
+                "--out",
+                str(sft_adapter),
+                "--grad-checkpoint",
+                "--low-mem",
+                model_path,
+            ]
+        _run_locked(f"ngo-v20b-inkling2-sft-c{chunk_idx}", cmd, use_gpu_lock=use_gpu_lock)
+        new_done = _read_sft_completed_steps(sft_adapter)
+        if new_done <= done:
+            # Guard against infinite loop if trainer_state.json uses a different counter key
+            if (sft_adapter / "adapter_model.safetensors").exists() and chunk_idx * sft_chunk_steps >= sft_steps:
+                break
+            raise RuntimeError(f"SFT chunk {chunk_idx} did not advance trainer_state.json step ({done} -> {new_done})")
+
+    # Step 2: SFT -> DPO handoff using --init-adapter + --ref-from-init-adapter + persistent --cache-ref-logprobs (NEVER --resume!)
+    if not (dpo_adapter / "adapter_model.safetensors").exists():
+        print(
+            f"=== [v2.0b] DPO ({dpo_steps} steps, --init-adapter + --ref-from-init-adapter + --cache-ref-logprobs) ===",
+            flush=True,
+        )
+        dpo_cmd = [
+            rustymetal_bin,
+            "dpo-train",
+            "--loss",
+            "dpo",
+            "--beta",
+            "0.1",
+            "--label-smoothing",
+            "0.05",
+            "--data",
+            str(bundle_dir / "dpo_train.jsonl"),
+            "--init-adapter",
+            str(sft_adapter),
+            "--ref-from-init-adapter",
+            "--cache-ref-logprobs",
+            str(ref_cache),
+            "--out",
+            str(dpo_adapter),
+            "--lr",
+            "3e-5",
+            "--lr-schedule",
+            "cosine",
+            "--warmup-steps",
+            "3",
+            "--steps",
+            str(dpo_steps),
+            "--accum",
+            "4",
+            "--grad-checkpoint",
+            "--low-mem",
+            "--seed",
+            "42",
+            model_path,
+        ]
+        _run_locked("ngo-v20b-inkling2-dpo", dpo_cmd, use_gpu_lock=use_gpu_lock)
+    else:
+        print(f"=== [v2.0b] Reusing existing DPO adapter at {dpo_adapter} ===", flush=True)
+
+    # Step 3: Single-Load Eval inside its own bounded gpu_lock acquisition
+    print("=== [v2.0b] Single-Load Eval (Base vs. LoRA SFT-42 vs. LoRA SFT+DPO-22) ===", flush=True)
+    eval_cmd = [
+        str(REPO_ROOT / ".venv" / "bin" / "python"),
+        "-u",
+        "-m",
+        "adjudicate.v20b_student",
+        "--action",
+        "eval_inkling2",
+        "--model",
+        model_path,
+        "--sft-steps",
+        str(sft_steps),
+        "--dpo-steps",
+        str(dpo_steps),
+    ]
+    _run_locked("ngo-v20b-inkling2-eval", eval_cmd, use_gpu_lock=use_gpu_lock)
+    sb_json = REPORTS_DIR / "v20b_inkling2_eval_scoreboard.json"
+    sb_md = REPORTS_DIR / "v20b_inkling2_eval_scoreboard.md"
+    return {
+        "scoreboard_json": str(sb_json),
+        "scoreboard_md": str(sb_md),
+        "scoreboard": json.loads(sb_json.read_text(encoding="utf-8")) if sb_json.exists() else {},
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="v2.0b-student dataset compiler and evaluator")
-    parser.add_argument("--action", choices=["build", "train_inkling2"], default="build")
+    parser.add_argument("--action", choices=["build", "train_inkling2", "eval_inkling2"], default="build")
     parser.add_argument("--model", type=str, default="/Users/kylebamboo/models/hf/Inkling-2-Mini")
-    parser.add_argument("--sft-steps", type=int, default=170)
-    parser.add_argument("--dpo-steps", type=int, default=85)
+    parser.add_argument("--sft-steps", type=int, default=42)
+    parser.add_argument("--sft-chunk-steps", type=int, default=8)
+    parser.add_argument("--dpo-steps", type=int, default=22)
+    parser.add_argument("--no-gpu-lock", action="store_true")
     args = parser.parse_args()
     if args.action == "build":
         res = build_v20b_student_datasets()
         bundle = export_mlx_sft_dpo_bundle()
         rmx = export_rustymetal_bundle(default_model=args.model)
         print(json.dumps({"manifest": res, "mlx_bundle": bundle, "rustymetal_bundle": rmx}, indent=2))
+    elif args.action == "eval_inkling2":
+        out = run_v20b_inkling2_eval_only(
+            model_path=args.model,
+            sft_steps=args.sft_steps,
+            dpo_steps=args.dpo_steps,
+        )
+        print(json.dumps({"scoreboard_json": out["scoreboard_json"], "scoreboard_md": out["scoreboard_md"]}, indent=2))
     elif args.action == "train_inkling2":
         out = run_v20b_inkling2_pipeline(
             model_path=args.model,
             sft_steps=args.sft_steps,
+            sft_chunk_steps=args.sft_chunk_steps,
             dpo_steps=args.dpo_steps,
+            use_gpu_lock=not args.no_gpu_lock,
         )
         print(json.dumps({"scoreboard_json": out["scoreboard_json"], "scoreboard_md": out["scoreboard_md"]}, indent=2))
 
