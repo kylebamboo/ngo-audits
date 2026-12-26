@@ -837,6 +837,103 @@ def test_public_release_security_hardening(tmp_path) -> None:
         fb.DEFAULT_FEEDBACK_DB = orig_db
 
 
+def test_red_team_input_sanitization_and_common_tricks(tmp_path) -> None:
+    """Verify defense against Unicode bidi/zero-width spoofing, HTML/URI injection, form-CSRF, LIKE wildcards, and XFF rate-limit spoofing."""
+    from workbench import feedback as fb
+
+    orig_db = fb.DEFAULT_FEEDBACK_DB
+    fb.DEFAULT_FEEDBACK_DB = tmp_path / "redteam_feedback.db"
+    srv = create_server("127.0.0.1", 0, public_mode=True)
+    host, port = srv.server_address
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            base = f"http://{host}:{port}"
+
+            # 1. Server header must NOT leak Python version
+            r_h = client.get(f"{base}/api/health")
+            assert "python" not in (r_h.headers.get("server") or "").lower()
+
+            # 2. Zero-width invisible characters cannot bypass min-length check
+            r_zw = client.post(
+                f"{base}/api/feedback/comment",
+                json={"target_id": "story:story-boston-hq", "body": "\u200b\u200c\u200d\ufeff  "},
+            )
+            assert r_zw.status_code == 400
+
+            # 3. HTML tags & javascript: URI schemes rejected in comments/authors
+            for bad_body in (
+                "<script>alert(1)</script> hello",
+                "Check this out: javascript:alert(1)",
+                "<iframe src='https://evil.example'></iframe>",
+            ):
+                r_xss = client.post(
+                    f"{base}/api/feedback/comment",
+                    json={"target_id": "story:story-boston-hq", "body": bad_body},
+                )
+                assert r_xss.status_code == 400, f"Should reject {bad_body!r}"
+
+            # 4. Unicode bidi override stripped cleanly from legitimate comment + duplicate rejected
+            r_ok = client.post(
+                f"{base}/api/feedback/comment",
+                json={"target_id": "story:story-boston-hq", "author": "Admin\u202eSpoof", "body": "Good\u202e finding!"},
+            )
+            assert r_ok.status_code == 201
+            assert "\u202e" not in r_ok.json()["comment"]["author"]
+            assert "\u202e" not in r_ok.json()["comment"]["body"]
+
+            r_dup = client.post(
+                f"{base}/api/feedback/comment",
+                json={"target_id": "story:story-boston-hq", "author": "Other", "body": "Good finding!"},
+            )
+            assert r_dup.status_code == 400
+
+            # 5. Classic HTML <form enctype="text/plain"> CSRF trick rejected with 415
+            r_ct = client.post(
+                f"{base}/api/feedback/like",
+                content=b'{"target_id":"story:story-boston-hq","client_id":"u_form_csrf_01"}',
+                headers={"Content-Type": "text/plain"},
+            )
+            assert r_ct.status_code == 415
+
+            # 6. Nested JSON objects & NaN rejected
+            r_nest = client.post(
+                f"{base}/api/feedback/like",
+                json={"target_id": "story:story-boston-hq", "client_id": {"nested": "bad"}},
+            )
+            assert r_nest.status_code == 400
+
+            # 7. Null-byte in query parameter rejected (400) & oversized URI rejected (414)
+            r_nul = client.get(f"{base}/api/search?q=care%00drop")
+            assert r_nul.status_code == 400
+            r_big = client.get(f"{base}/api/search?q=" + ("a" * 2200))
+            assert r_big.status_code == 414
+
+            # 8. SQL LIKE wildcard injection ('%%%%%') must NOT match everything
+            r_like = client.get(f"{base}/api/search", params={"q": "%%%%%"})
+            assert r_like.status_code == 200
+            assert r_like.json()["results"] == []
+
+            # 9. Spoofing random X-Forwarded-For headers must NOT bypass rate limiter!
+            hit_429 = False
+            for i in range(10):
+                rr = client.post(
+                    f"{base}/api/feedback/comment",
+                    json={"target_id": "story:story-gavi-vaccines", "body": f"Unique comment #{i} with spoofed XFF"},
+                    headers={"X-Forwarded-For": f"10.0.0.{i + 10}"},
+                )
+                if rr.status_code == 429:
+                    hit_429 = True
+                    break
+            assert hit_429, "Spoofed X-Forwarded-For bypassed per-IP rate limiter!"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        fb.DEFAULT_FEEDBACK_DB = orig_db
+
+
+
 
 
 

@@ -68,13 +68,18 @@ def get_macro_overview(*, parquet_root: Path = PARQUET_DIR, artifacts_root: Path
     }
 
 
+def _escape_sql_like(raw: str) -> str:
+    """Escape SQL LIKE wildcards (%, _, \\) so user search terms cannot trigger wildcard abuse."""
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def search_entities(query: str, *, limit: int = 25, parquet_root: Path = PARQUET_DIR) -> list[dict[str, Any]]:
     """Search crosswalk + IRS EO BMF by EIN, UEI, or normalized organization name."""
-    q = query.strip()
+    q = query.strip()[:100]
     if not q:
         return []
     digits = re.sub(r"[^0-9]", "", q)
-    pat = f"%{q.upper()}%"
+    pat = f"%{_escape_sql_like(q.upper())}%"
     norm_dir = parquet_root / "normalized"
     cw_p = norm_dir / "entity_crosswalk.parquet"
     bmf_p = parquet_root / "irs_eo_bmf.parquet"
@@ -88,7 +93,7 @@ def search_entities(query: str, *, limit: int = 25, parquet_root: Path = PARQUET
                 FROM read_parquet('{_esc(cw_p)}')
                 WHERE (? <> '' AND ein = ?)
                    OR upper(COALESCE(uei, '')) = upper(?)
-                   OR upper(COALESCE(canonical_name_norm, '')) LIKE ?
+                   OR upper(COALESCE(canonical_name_norm, '')) LIKE ? ESCAPE '\\'
                 ORDER BY CASE WHEN entity_class = 'US_501C3' THEN 0 ELSE 1 END, canonical_name_norm
                 LIMIT ?
                 """,
@@ -112,7 +117,7 @@ def search_entities(query: str, *, limit: int = 25, parquet_root: Path = PARQUET
                 SELECT ein, org_name, state, ntee_code, bmf_revenue_amt
                 FROM read_parquet('{_esc(bmf_p)}')
                 WHERE (? <> '' AND ein = ?)
-                   OR upper(COALESCE(name_norm, '')) LIKE ?
+                   OR upper(COALESCE(name_norm, '')) LIKE ? ESCAPE '\\'
                 ORDER BY bmf_revenue_amt DESC NULLS LAST
                 LIMIT ?
                 """,

@@ -109,6 +109,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     timeout = 15.0
 
+    def version_string(self) -> str:
+        """Mask Python/OS version fingerprinting in the HTTP Server header."""
+        return "usaid-workbench"
+
+    def _sanitize_param(self, qs: dict[str, list[str]], key: str, default: str = "", *, max_len: int = 128) -> str:
+        raw = (qs.get(key) or [default])[0]
+        if "\x00" in raw:
+            raise ValueError(f"Null byte rejected in parameter '{key}'.")
+        cleaned = "".join(ch for ch in raw if ch >= " " and ch != "\x7f").strip()
+        if len(cleaned) > max_len:
+            raise ValueError(f"Parameter '{key}' exceeds maximum length ({max_len}).")
+        return cleaned
+
     def _send_security_headers(self, *, is_html: bool = False) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -174,10 +187,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         return client_ip in ("127.0.0.1", "::1")
 
     def _effective_client_ip(self) -> str:
-        xff = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For") or ""
-        if xff:
-            return xff.split(",")[0].strip()[:64] or "unknown"
-        return (self.client_address[0] if self.client_address else "") or "unknown"
+        peer_ip = (self.client_address[0] if self.client_address else "") or "unknown"
+        trust_proxy = os.environ.get("USAID_TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+        # Only honor forwarded IP headers when explicitly behind a local trusted reverse proxy
+        if trust_proxy and peer_ip in ("127.0.0.1", "::1"):
+            xff = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For") or ""
+            if xff:
+                return xff.split(",")[0].strip()[:64] or peer_ip
+        return peer_ip
 
     def _require_loopback(self) -> bool:
         if not self._is_true_loopback():
@@ -205,6 +222,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self) -> None:
+        if len(self.path) > 2048:
+            self._send_json({"error": "uri_too_long", "detail": "Request URI exceeds 2048 bytes."}, status=HTTPStatus.REQUEST_URI_TOO_LONG)
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -220,72 +240,72 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(get_macro_overview())
                 return
             if path == "/api/search":
-                q = (qs.get("q") or [""])[0]
+                q = self._sanitize_param(qs, "q", "", max_len=100)
                 self._send_json({"results": search_entities(q)})
                 return
             if path == "/api/glossary":
                 self._send_json({"terms": PLAIN_TERMS_GLOSSARY})
                 return
             if path == "/api/leads":
-                det = (qs.get("detector") or ["d02_termination_ledger_mismatch"])[0]
+                det = self._sanitize_param(qs, "detector", "d02_termination_ledger_mismatch", max_len=80)
                 if det == "PEOPLE_CONNECTORS" and not self._require_loopback():
                     return
                 lim = self._parse_int_param(qs, "limit", 100, 1, 500)
-                official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
+                official = self._sanitize_param(qs, "official", "0", max_len=8).lower() in ("1", "true", "yes")
                 payload = {"detector": det, "leads": get_detector_leads(det, limit=lim)}
                 self._send_json(payload if official else translate_payload(payload))
                 return
             if path == "/api/org-people":
                 if not self._require_loopback():
                     return
-                ein = (qs.get("ein") or [""])[0]
+                ein = self._sanitize_param(qs, "ein", "", max_len=20)
                 lim = self._parse_int_param(qs, "limit", 40, 1, 200)
                 self._send_json(get_org_people_cross_section(ein, limit=lim))
                 return
             if path == "/api/drilldown":
-                kind = (qs.get("kind") or ["org"])[0].strip().lower()
-                tid = (qs.get("id") or [""])[0]
+                kind = self._sanitize_param(qs, "kind", "org", max_len=24).lower()
+                tid = self._sanitize_param(qs, "id", "", max_len=96)
                 is_loopback = self._is_true_loopback()
                 if kind == "person" and not self._require_loopback():
                     return
-                official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
+                official = self._sanitize_param(qs, "official", "0", max_len=8).lower() in ("1", "true", "yes")
                 payload = get_investigative_drilldown(kind, tid, include_stage1c=is_loopback)
                 self._send_json(payload if official else translate_payload(payload))
                 return
             if path == "/api/graph":
-                ident = (qs.get("id") or ["521943638"])[0]
+                ident = self._sanitize_param(qs, "id", "521943638", max_len=64)
                 self._send_json(get_entity_graph(ident))
                 return
             if path == "/api/capture-curve":
-                ein = (qs.get("ein") or ["521943638"])[0]
+                ein = self._sanitize_param(qs, "ein", "521943638", max_len=20)
                 self._send_json(get_ngo_capture_curve(ein))
                 return
             if path == "/api/dossiers":
                 self._send_json(get_dossiers_and_engagements())
                 return
             if path == "/api/stories":
-                official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
+                official = self._sanitize_param(qs, "official", "0", max_len=8).lower() in ("1", "true", "yes")
                 payload = get_investigative_stories()
                 self._send_json(payload if official else translate_payload(payload))
                 return
             if path == "/api/live-blind-feed":
-                official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
+                official = self._sanitize_param(qs, "official", "0", max_len=8).lower() in ("1", "true", "yes")
                 payload = get_live_blind_feed()
                 self._send_json(payload if official else translate_payload(payload))
                 return
             if path == "/api/feedback/summary":
-                cid = (qs.get("client_id") or [""])[0]
+                cid = self._sanitize_param(qs, "client_id", "", max_len=64)
                 self._send_json(get_feedback_summary(client_id=cid))
                 return
             if path == "/api/feedback/comments":
-                tid = (qs.get("target_id") or [""])[0]
-                cid = (qs.get("client_id") or [""])[0]
+                tid = self._sanitize_param(qs, "target_id", "", max_len=140)
+                cid = self._sanitize_param(qs, "client_id", "", max_len=64)
                 lim = self._parse_int_param(qs, "limit", 100, 1, 200)
                 self._send_json(get_target_feedback(tid, client_id=cid, limit=lim))
                 return
             if path == "/api/dossier-detail":
-                kind = (qs.get("kind") or [""])[0]
-                item_id = (qs.get("id") or [""])[0]
+                kind = self._sanitize_param(qs, "kind", "", max_len=24)
+                item_id = self._sanitize_param(qs, "id", "", max_len=96)
                 detail = get_dossier_detail(kind, item_id)
                 if detail is None:
                     self._send_json({"error": "not_found", "kind": kind, "id": item_id}, status=HTTPStatus.NOT_FOUND)
@@ -340,6 +360,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "internal_error", "detail": "An internal server error occurred."}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _read_json_body(self, *, max_bytes: int = 16384) -> dict[str, Any]:
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            raise PermissionError("Content-Type must be application/json.")
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            raise ValueError("Chunked transfer encoding is not supported.")
         raw_len = self.headers.get("Content-Length") or "0"
         try:
             length = int(raw_len)
@@ -348,15 +373,23 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if length <= 0 or length > max_bytes:
             raise ValueError(f"Request body must be between 1 and {max_bytes} bytes.")
         raw = self.rfile.read(length)
+        def _reject_nan(tok: str) -> Any:
+            raise ValueError(f"Non-standard JSON token rejected: {tok}")
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"), parse_constant=_reject_nan)
         except Exception as exc:
-            raise ValueError("Request body must be valid JSON.") from exc
+            raise ValueError("Request body must be valid UTF-8 JSON.") from exc
         if not isinstance(data, dict):
             raise ValueError("JSON body must be an object.")
+        for k, v in data.items():
+            if not isinstance(k, str) or (v is not None and not isinstance(v, (str, int, float, bool))):
+                raise ValueError("Nested objects and arrays are not allowed in feedback payload.")
         return data
 
     def do_POST(self) -> None:
+        if len(self.path) > 2048:
+            self._send_json({"error": "uri_too_long", "detail": "Request URI exceeds 2048 bytes."}, status=HTTPStatus.REQUEST_URI_TOO_LONG)
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
@@ -398,6 +431,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(res, status=HTTPStatus.CREATED)
                 return
             self._send_json({"error": "not_found", "path": path}, status=HTTPStatus.NOT_FOUND)
+        except PermissionError as exc:
+            self._send_json({"error": "unsupported_media_type", "detail": str(exc)}, status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
         except ValueError as exc:
             self._send_json({"error": "bad_request", "detail": str(exc)}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:

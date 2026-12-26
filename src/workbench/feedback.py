@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,13 @@ DEFAULT_FEEDBACK_DB = ARTIFACTS_DIR / "workbench_feedback.db"
 
 _TARGET_ID_RE = re.compile(r"^[A-Za-z0-9:._/@-]{2,140}$")
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
-_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# Strip ASCII C0/DEL control chars, Unicode Bidi overrides (RLO/LRO/LRI/RLI/FSI/PDI), and zero-width/invisible chars
+_UNSAFE_CHARS_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]"
+)
+_EXCESS_NEWLINES_RE = re.compile(r"\n{3,}")
+_DANGEROUS_SCHEME_RE = re.compile(r"\b(?:javascript|vbscript|data\s*:\s*text/html)\s*:", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<\s*/?\s*(?:script|iframe|object|embed|svg|style|link|meta|img|a)\b[^>]*>", re.IGNORECASE)
 
 
 def _validate_target_id(target_id: str) -> str:
@@ -38,8 +45,17 @@ def _validate_client_id(client_id: str | None) -> str:
     return cid
 
 
-def _clean_text(raw: str | None, *, max_len: int) -> str:
-    s = _CTRL_CHARS_RE.sub("", str(raw or "")).strip()
+def _clean_text(raw: str | None, *, max_len: int, allow_newlines: bool = True) -> str:
+    s = unicodedata.normalize("NFKC", str(raw or ""))
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    s = _UNSAFE_CHARS_RE.sub("", s)
+    if not allow_newlines:
+        s = re.sub(r"\s+", " ", s)
+    else:
+        s = _EXCESS_NEWLINES_RE.sub("\n\n", s)
+    s = s.strip()
+    if _DANGEROUS_SCHEME_RE.search(s) or _HTML_TAG_RE.search(s):
+        raise ValueError("HTML tags and executable URI schemes are not allowed in comments.")
     if len(s) > max_len:
         s = s[:max_len].strip()
     return s
@@ -195,10 +211,11 @@ def add_comment(
 ) -> dict[str, Any]:
     """Append a validated plain-text reader comment for `target_id` with bounded storage caps."""
     tid = _validate_target_id(target_id)
-    clean_body = _clean_text(body, max_len=1500)
-    if len(clean_body) < 2:
-        raise ValueError("Comment must be at least 2 characters long.")
-    clean_author = _clean_text(author, max_len=60) or "Reader"
+    clean_body = _clean_text(body, max_len=1500, allow_newlines=True)
+    visible_chars = re.sub(r"\s+", "", clean_body)
+    if len(visible_chars) < 2:
+        raise ValueError("Comment must contain at least 2 visible characters.")
+    clean_author = _clean_text(author, max_len=60, allow_newlines=False) or "Reader"
     now = datetime.now(UTC).isoformat()
     with _connect(db_path) as conn:
         target_cnt = int(
@@ -209,6 +226,15 @@ def add_comment(
         global_cnt = int(conn.execute("SELECT COUNT(*) FROM feedback_comments").fetchone()[0])
         if global_cnt >= max_global:
             raise ValueError("Global comment capacity reached.")
+        recent_bodies = [
+            str(r[0]).strip().lower()
+            for r in conn.execute(
+                "SELECT body FROM feedback_comments WHERE target_id = ? ORDER BY id DESC LIMIT 5",
+                (tid,),
+            ).fetchall()
+        ]
+        if clean_body.lower() in recent_bodies:
+            raise ValueError("Duplicate comment already posted on this item.")
         cur = conn.execute(
             "INSERT INTO feedback_comments (target_id, author, body, created_at) VALUES (?, ?, ?, ?)",
             (tid, clean_author, clean_body, now),
