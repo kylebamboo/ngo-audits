@@ -111,9 +111,90 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert "securityLevel: 'strict'" in r_html.text
             assert "async function fetchJson" in r_html.text
             assert 'aria-live="polite"' in r_html.text
+
+            # WCAG 2.2 Level AA compliance regressions
+            assert 'class="skip-link"' in r_html.text  # SC 2.4.1 Bypass Blocks
+            assert '<main id="main-content" class="page" tabindex="-1">' in r_html.text  # SC 2.4.1
+            assert "scroll-padding-top:" in r_html.text  # SC 2.4.11 Focus Not Obscured
+            assert "scroll-margin-top:" in r_html.text  # SC 2.4.11
+            assert ":focus-visible" in r_html.text  # SC 2.4.7 Focus Visible
+            assert "panGraph(" in r_html.text  # SC 2.5.7 Dragging Movements alternative
+            assert 'aria-label="Pan graph left"' in r_html.text  # SC 2.5.7 + 4.1.2
+            assert "--control-border:" in r_html.text  # SC 1.4.11 Non-text Contrast
+            assert 'id="chart-sr-summary"' in r_html.text  # SC 1.1.1 Non-text Content
+            assert 'id="graph-sr-summary"' in r_html.text  # SC 1.1.1
+            assert '<caption class="sr-only">' in r_html.text  # SC 1.3.1 Info & Relationships
+            assert '<th scope="col">' in r_html.text  # SC 1.3.1
+            assert "prefers-reduced-motion: reduce" in r_html.text  # SC 2.3.3
+            assert "tr.setAttribute('role', 'button')" not in r_html.text  # Real <button> inside cells
+            assert "buildActionCell(" in r_html.text
+            assert 'for="det-select"' in r_html.text  # SC 3.3.2 Labels or Instructions
+            assert 'for="doc-select"' in r_html.text
+            assert ".scrollIntoView({ behavior: 'smooth' })" not in r_html.text  # Always via scrollToSection()
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def _wcag_contrast_ratio(hex_a: str, hex_b: str) -> float:
+    def _rel_lum(h: str) -> float:
+        h = h.lstrip("#")
+        rgb = [int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    l1, l2 = _rel_lum(hex_a), _rel_lum(hex_b)
+    hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_wcag22_aa_color_contrast_tokens() -> None:
+    """Verify Light and Dark CSS variables satisfy WCAG 2.2 AA (4.5:1 text, 3.0:1 UI borders)."""
+    from pathlib import Path
+
+    html = Path("src/workbench/static/index.html").read_text(encoding="utf-8")
+    root_block = re.search(r":root\s*\{([^}]+)\}", html)
+    dark_block = re.search(r"body\.dark\s*\{([^}]+)\}", html)
+    assert root_block and dark_block
+
+    def _parse_vars(block: str) -> dict[str, str]:
+        return {m.group(1): m.group(2) for m in re.finditer(r"--([\w-]+)\s*:\s*(#[0-9a-fA-F]{6})", block)}
+
+    light = _parse_vars(root_block.group(1))
+    dark = _parse_vars(dark_block.group(1))
+
+    for mode_name, v in (("light", light), ("dark", dark)):
+        # Normal text >= 4.5:1 (SC 1.4.3)
+        text_pairs = [
+            ("ink", "paper"),
+            ("ink", "bg"),
+            ("ink-soft", "paper"),
+            ("muted", "paper"),
+            ("muted", "bg"),
+            ("navy", "paper"),
+            ("navy", "navy-soft"),
+            ("primary-ink", "primary-bg"),
+            ("crimson", "paper"),
+            ("crimson", "crimson-soft"),
+            ("forest", "paper"),
+            ("forest", "forest-soft"),
+            ("amber", "paper"),
+            ("amber", "amber-soft"),
+        ]
+        for fg, bg in text_pairs:
+            ratio = _wcag_contrast_ratio(v[fg], v[bg])
+            assert ratio >= 4.5, f"{mode_name} {fg} on {bg} contrast {ratio:.2f}:1 < 4.5:1"
+
+        # UI component borders & focus rings >= 3.0:1 (SC 1.4.11)
+        ui_pairs = [
+            ("control-border", "paper"),
+            ("control-border", "bg"),
+            ("focus-ring", "paper"),
+            ("focus-ring", "bg"),
+        ]
+        for fg, bg in ui_pairs:
+            ratio = _wcag_contrast_ratio(v[fg], v[bg])
+            assert ratio >= 3.0, f"{mode_name} {fg} on {bg} UI contrast {ratio:.2f}:1 < 3.0:1"
 
 
 def test_plain_english_human_rounding_and_hash_stripping() -> None:

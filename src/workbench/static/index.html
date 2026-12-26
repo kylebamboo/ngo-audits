@@ -13,16 +13,20 @@
       --paper: #ffffff;
       --paper-alt: #f0eee7;
       --ink: #14181f;
-      --ink-soft: #3a4250;
-      --muted: #5c6675;
-      --border: #dcd8cc;
-      --navy: #1d4ed8;
+      --ink-soft: #374151;
+      --muted: #4b5563;
+      --border: #d5d0c3;
+      --control-border: #6b7280;
+      --navy: #1e40af;
       --navy-soft: #e8effe;
-      --crimson: #b91c1c;
+      --primary-bg: #1e40af;
+      --primary-ink: #ffffff;
+      --focus-ring: #1e40af;
+      --crimson: #991b1b;
       --crimson-soft: #fdecec;
       --forest: #166534;
       --forest-soft: #e8f7ee;
-      --amber: #92400e;
+      --amber: #78350f;
       --amber-soft: #fef3c7;
       --chart-bg: #ffffff;
       --chart-grid: #e7e5dc;
@@ -37,16 +41,20 @@
       --paper-alt: #1b2432;
       --ink: #f1f5f9;
       --ink-soft: #cbd5e1;
-      --muted: #94a3b8;
-      --border: #2b3648;
-      --navy: #60a5fa;
-      --navy-soft: rgba(96, 165, 250, 0.16);
-      --crimson: #f87171;
-      --crimson-soft: rgba(248, 113, 113, 0.16);
-      --forest: #4ade80;
-      --forest-soft: rgba(74, 222, 128, 0.16);
-      --amber: #fbbf24;
-      --amber-soft: rgba(251, 191, 36, 0.16);
+      --muted: #a8b5c8;
+      --border: #334155;
+      --control-border: #7e8fa8;
+      --navy: #93c5fd;
+      --navy-soft: #182740;
+      --primary-bg: #93c5fd;
+      --primary-ink: #0b0f16;
+      --focus-ring: #93c5fd;
+      --crimson: #fca5a5;
+      --crimson-soft: #2c1b22;
+      --forest: #86efac;
+      --forest-soft: #162d24;
+      --amber: #fcd34d;
+      --amber-soft: #2e2617;
       --chart-bg: #141a24;
       --chart-grid: #243044;
       --graph-bg: #0f1520;
@@ -57,7 +65,50 @@
 
     html {
       scroll-behavior: smooth;
+      scroll-padding-top: 112px;
       font-size: 17px;
+    }
+
+    /* WCAG 2.2 SC 2.4.1 Bypass Blocks: visible skip link on keyboard focus */
+    .skip-link {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      z-index: 100;
+      background: var(--primary-bg);
+      color: var(--primary-ink);
+      font-weight: 750;
+      font-size: 16px;
+      padding: 12px 18px;
+      border-radius: 10px;
+      text-decoration: none;
+      transform: translateY(-160%);
+    }
+
+    .skip-link:focus, .skip-link:focus-visible {
+      transform: translateY(0);
+      outline: 3px solid var(--ink);
+      outline-offset: 2px;
+    }
+
+    /* WCAG 2.2 SC 2.4.11 Focus Not Obscured + SC 2.4.7 Focus Visible */
+    a, button, input, select, summary, [tabindex] {
+      scroll-margin-top: 112px;
+    }
+
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    summary:focus-visible,
+    [tabindex]:focus-visible {
+      outline: 3px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .checkbox-pill:focus-within {
+      outline: 3px solid var(--focus-ring);
+      outline-offset: 2px;
     }
 
     body {
@@ -128,11 +179,14 @@
     }
 
     .nav-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 40px;
       text-decoration: none;
       color: var(--ink-soft);
       font-size: 14.5px;
-      font-weight: 600;
-      padding: 7px 12px;
+      font-weight: 650;
+      padding: 8px 13px;
       border-radius: 999px;
       transition: background 0.15s ease, color 0.15s ease;
     }
@@ -146,12 +200,13 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      min-height: 40px;
       text-decoration: none;
       background: var(--ink);
       color: var(--paper);
-      font-size: 14px;
-      font-weight: 650;
-      padding: 8px 14px;
+      font-size: 14.5px;
+      font-weight: 700;
+      padding: 8px 15px;
       border-radius: 999px;
     }
 
@@ -226,14 +281,14 @@
     }
 
     .chip {
-      border: 1px solid var(--border);
+      border: 1.5px solid var(--control-border);
       background: var(--paper-alt);
       color: var(--ink);
       border-radius: 999px;
-      padding: 6px 14px;
-      font-size: 14px;
-      font-weight: 600;
-      min-height: 36px;
+      padding: 8px 15px;
+      font-size: 14.5px;
+      font-weight: 650;
+      min-height: 40px;
       cursor: pointer;
     }
 
@@ -243,13 +298,13 @@
       color: var(--navy);
     }
 
-    /* Form Controls */
+    /* Form Controls (WCAG 1.4.11 >= 3:1 control borders, 2.5.8 >= 44px target height) */
     input, select, button {
       font-family: inherit;
       font-size: 16px;
       min-height: 46px;
       border-radius: 10px;
-      border: 1px solid var(--border);
+      border: 1.5px solid var(--control-border);
       background: var(--paper);
       color: var(--ink);
       padding: 10px 15px;
@@ -257,16 +312,11 @@
 
     input::placeholder { color: var(--muted); }
 
-    input:focus-visible, select:focus-visible, button:focus-visible {
-      outline: 3px solid var(--navy);
-      outline-offset: 2px;
-    }
-
     button.primary {
-      background: var(--navy);
-      border-color: var(--navy);
-      color: #ffffff;
-      font-weight: 700;
+      background: var(--primary-bg);
+      border-color: var(--primary-bg);
+      color: var(--primary-ink);
+      font-weight: 750;
       cursor: pointer;
       white-space: nowrap;
     }
@@ -275,7 +325,7 @@
 
     button.sec {
       background: var(--paper-alt);
-      border-color: var(--border);
+      border-color: var(--control-border);
       color: var(--ink);
       font-weight: 650;
       cursor: pointer;
@@ -286,6 +336,33 @@
       border-color: var(--navy);
       background: var(--navy-soft);
       color: var(--navy);
+    }
+
+    button.pan-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 8px 12px;
+      font-size: 17px;
+      line-height: 1;
+    }
+
+    button.row-link-btn {
+      background: transparent;
+      border: none;
+      padding: 4px 2px;
+      min-height: 36px;
+      color: var(--navy);
+      font-weight: 700;
+      font-size: 16px;
+      text-align: left;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+      border-radius: 6px;
+    }
+
+    button.row-link-btn:hover {
+      color: var(--ink);
     }
 
     /* Big-Number Overview Strip */
@@ -518,18 +595,19 @@
       min-height: 46px;
       padding: 0 14px;
       border-radius: 10px;
-      border: 1px solid var(--border);
+      border: 1.5px solid var(--control-border);
       background: var(--paper);
       font-size: 15px;
-      font-weight: 600;
+      font-weight: 650;
       cursor: pointer;
     }
 
     .checkbox-pill input[type="checkbox"] {
-      width: 18px;
-      height: 18px;
-      min-height: 18px;
+      width: 22px;
+      height: 22px;
+      min-height: 22px;
       margin: 0;
+      accent-color: var(--primary-bg);
     }
 
     #chart {
@@ -762,12 +840,21 @@
       #cy { height: 400px; }
       #chart { height: 370px; }
     }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        transition-duration: 0.001ms !important;
+        animation-duration: 0.001ms !important;
+      }
+    }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="masthead">
     <div class="masthead-inner">
-      <a class="site-brand" href="#">
+      <a class="site-brand" href="#main-content">
         <strong>Follow the Foreign-Aid Dollar</strong>
         <span>Public Audit</span>
       </a>
@@ -777,13 +864,13 @@
         <a class="nav-link" href="#sec-graph">Connections Map</a>
         <a class="nav-link" href="#sec-queue">Watchlist</a>
         <a class="nav-link" href="#sec-dossiers">More Briefs</a>
-        <button id="theme-btn" type="button" aria-pressed="false" class="sec" style="min-height:36px;padding:6px 12px;font-size:14px;" onclick="toggleTheme()">Dark Mode</button>
-        <a id="hf-top-link" class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Raw Data (Hugging Face) &#8599;</a>
+        <button id="theme-btn" type="button" aria-pressed="false" class="sec" style="min-height:40px;padding:7px 14px;font-size:14.5px;" onclick="toggleTheme()">Dark Mode</button>
+        <a id="hf-top-link" class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Raw Data (Hugging Face) <span aria-hidden="true">&#8599;</span><span class="sr-only"> (opens in a new tab)</span></a>
       </nav>
     </div>
   </header>
 
-  <main class="page">
+  <main id="main-content" class="page" tabindex="-1">
     <div id="status-toast" class="status-toast" role="status" aria-live="polite"></div>
 
     <!-- Editorial Hero -->
@@ -840,7 +927,8 @@
             <button id="btn-curve" type="button" aria-pressed="false" class="sec" onclick="loadCaptureCurve(currentEin)">Selected Charity Overhead</button>
           </div>
         </div>
-        <div id="chart"></div>
+        <p id="chart-sr-summary" class="sr-only" aria-live="polite">Loading foreign-aid spending chart summary.</p>
+        <div id="chart" role="region" aria-label="Foreign-aid spending interactive chart" aria-describedby="chart-sr-summary"></div>
       </div>
     </section>
 
@@ -862,21 +950,26 @@
               <input id="sec-enrich" type="checkbox" />
               <span>Include SEC</span>
             </label>
+            <button type="button" class="sec pan-btn" aria-label="Pan graph left" onclick="panGraph(120, 0)">&larr;</button>
+            <button type="button" class="sec pan-btn" aria-label="Pan graph up" onclick="panGraph(0, 120)">&uarr;</button>
+            <button type="button" class="sec pan-btn" aria-label="Pan graph down" onclick="panGraph(0, -120)">&darr;</button>
+            <button type="button" class="sec pan-btn" aria-label="Pan graph right" onclick="panGraph(-120, 0)">&rarr;</button>
             <button type="button" class="sec" onclick="zoomGraph(1.25)">Zoom +</button>
             <button type="button" class="sec" onclick="zoomGraph(0.8)">Zoom &minus;</button>
             <button type="button" class="sec" onclick="fitGraph()">Reset View</button>
             <button id="wheel-btn" type="button" aria-pressed="false" class="sec" onclick="toggleWheelZoom()">Scroll Zoom: Off</button>
           </div>
         </div>
-        <div id="cy"></div>
+        <p id="graph-sr-summary" class="sr-only" aria-live="polite">Loading organization connection map summary.</p>
+        <div id="cy" role="region" aria-label="Interactive entity and family connection map" aria-describedby="graph-sr-summary"></div>
         <div class="graph-caption">
-          <span>Drag to move around &bull; Scroll Zoom stays off so page scrolling stays effortless.</span>
+          <span>Drag or use the arrow &amp; zoom buttons to navigate without dragging &bull; Scroll Zoom stays off so page scrolling stays effortless.</span>
           <div class="legend">
-            <span class="legend-item"><i class="dot" style="background:#dc2626;"></i>Main Group / GOP</span>
-            <span class="legend-item"><i class="dot" style="background:#2563eb;"></i>Agency / Dem</span>
-            <span class="legend-item"><i class="dot" style="background:#16a34a;"></i>Grantee / Charity</span>
-            <span class="legend-item"><i class="dot" style="background:#d97706;"></i>Affiliate / Company</span>
-            <span class="legend-item"><i class="dot" style="background:#9333ea;"></i>Leader / Official</span>
+            <span class="legend-item"><i class="dot" aria-hidden="true" style="background:#dc2626;"></i>Main Group / GOP</span>
+            <span class="legend-item"><i class="dot" aria-hidden="true" style="background:#2563eb;"></i>Agency / Dem</span>
+            <span class="legend-item"><i class="dot" aria-hidden="true" style="background:#16a34a;"></i>Grantee / Charity</span>
+            <span class="legend-item"><i class="dot" aria-hidden="true" style="background:#d97706;"></i>Affiliate / Company</span>
+            <span class="legend-item"><i class="dot" aria-hidden="true" style="background:#9333ea;"></i>Leader / Official</span>
           </div>
         </div>
         <div id="family-roster"></div>
@@ -887,11 +980,12 @@
     <section id="sec-queue" class="section-block">
       <div class="section-intro">
         <h2>Red-Flag Watchlist</h2>
-        <p>Browse individual public-record mismatches by category. Click any row to jump straight to that organization's chart and connection map.</p>
+        <p>Browse individual public-record mismatches by category. Activate any highlighted organization to jump straight to its chart and connection map.</p>
       </div>
       <div class="panel-card">
         <div class="panel-bar">
-          <select id="det-select" onchange="loadLeads(this.value)" aria-label="Choose red-flag category">
+          <label class="sr-only" for="det-select">Choose red-flag category</label>
+          <select id="det-select" onchange="loadLeads(this.value)">
             <option value="d02_termination_ledger_mismatch" selected>Canceled Contracts vs. Actual Spending</option>
             <option value="d01_vanishing_field_dollar">Charities Where Overhead Grew While Overseas Aid Shrank</option>
             <option value="d03_award_reincarnation">Canceled Programs That Reappeared at Another Agency</option>
@@ -900,16 +994,17 @@
             <option value="d10_co_located_hybrids_and_vendor_self_dealing">Charities &amp; For-Profit Firms Sharing One Office</option>
             <option value="POI_PATHS">Public Officials &amp; Family Ties to Aid Recipients (Local)</option>
           </select>
-          <span id="queue-count" class="pill info">Loading...</span>
+          <span id="queue-count" class="pill info" aria-live="polite">Loading...</span>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Scrollable watchlist table">
           <table id="leads-tbl">
+            <caption class="sr-only">Flagged public-record mismatches sorted by dollar amount</caption>
             <thead>
               <tr>
-                <th>What Was Flagged</th>
-                <th>Program / Organization</th>
-                <th>Public ID / Link</th>
-                <th class="num">Amount</th>
+                <th scope="col">What Was Flagged</th>
+                <th scope="col">Program / Organization</th>
+                <th scope="col">Public ID / Link</th>
+                <th scope="col" class="num">Amount</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -926,8 +1021,8 @@
       </div>
       <div class="panel-card">
         <div class="panel-bar">
-          <span class="panel-title">Browse Verified Briefs</span>
-          <select id="doc-select" onchange="renderSelectedDoc()" aria-label="Choose audit brief" style="flex:1 1 320px;max-width:560px;"></select>
+          <label class="panel-title" for="doc-select">Browse Verified Briefs</label>
+          <select id="doc-select" onchange="renderSelectedDoc()" style="flex:1 1 320px;max-width:560px;"></select>
         </div>
         <div class="digest-body">
           <h3 id="digest-title" class="digest-headline">Loading brief...</h3>
@@ -949,7 +1044,7 @@
         <strong>Want every raw row, exact dollar figure, and cryptographic hash?</strong><br />
         We publish the complete 1946–2026 ZSTD Parquet archive (32.6 Million public records) free on Hugging Face so any citizen, reporter, or auditor can verify every calculation independently.
       </div>
-      <a class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Download Full Dataset on Hugging Face &#8599;</a>
+      <a class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Download Full Dataset on Hugging Face <span aria-hidden="true">&#8599;</span><span class="sr-only"> (opens in a new tab)</span></a>
     </footer>
   </main>
 
@@ -1205,8 +1300,8 @@ function renderFeaturedStories(stories) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'sec';
-      btn.style.minHeight = '38px';
-      btn.style.fontSize = '14.5px';
+      btn.style.minHeight = '44px';
+      btn.style.fontSize = '15px';
       btn.textContent = 'See Charity Chart & Connections';
       btn.addEventListener('click', () => quickInspect(s.explore_ein));
       actions.appendChild(btn);
@@ -1215,13 +1310,13 @@ function renderFeaturedStories(stories) {
       const btn2 = document.createElement('button');
       btn2.type = 'button';
       btn2.className = 'sec';
-      btn2.style.minHeight = '38px';
-      btn2.style.fontSize = '14.5px';
+      btn2.style.minHeight = '44px';
+      btn2.style.fontSize = '15px';
       btn2.textContent = 'Browse Watchlist Rows';
       btn2.addEventListener('click', () => {
         document.getElementById('det-select').value = s.explore_detector;
         loadLeads(s.explore_detector);
-        document.getElementById('sec-queue').scrollIntoView({ behavior: 'smooth' });
+        scrollToSection('sec-queue');
       });
       actions.appendChild(btn2);
     }
@@ -1263,15 +1358,21 @@ function renderChartMessage(msg) {
 function renderMacroChart() {
   setChartTab('btn-macro');
   document.getElementById('chart-heading').textContent = 'Total Foreign-Aid Spending vs. Audits & Cuts (2001–2026)';
+  const srEl = document.getElementById('chart-sr-summary');
   if (typeof Plotly === 'undefined') {
+    srEl.textContent = 'Chart unavailable offline.';
     renderChartMessage('Interactive chart library is unavailable offline. All numbers above remain available.');
     return;
   }
   const rows = (overviewData && overviewData.reconciliation_by_year) || [];
   if (rows.length === 0) {
+    srEl.textContent = 'No yearly reconciliation data available.';
     renderChartMessage('No yearly reconciliation data available yet.');
     return;
   }
+  const firstYr = rows[0].fiscal_year;
+  const lastYr = rows[rows.length - 1].fiscal_year;
+  srEl.textContent = `Line and bar chart comparing yearly ForeignAssistance.gov totals, USAspending awards, CPA-audited totals, and reported termination savings from ${firstYr} to ${lastYr}.`;
   document.getElementById('chart').replaceChildren();
   const x = rows.map(r => r.fiscal_year);
   const c = chartColors();
@@ -1302,10 +1403,13 @@ async function loadCaptureCurve(ein) {
     const s = data.series || [];
     const orgName = data.org_name || `EIN ${ein}`;
     document.getElementById('chart-heading').textContent = `${orgName} — Overhead vs. Overseas Aid Over Time`;
+    const srEl = document.getElementById('chart-sr-summary');
     if (s.length === 0) {
+      srEl.textContent = `No U.S. charity Form 990 filings on record for ${orgName}.`;
       renderChartMessage(`No U.S. charity Form 990 tax filings are on record for ${orgName} (for example, it may be a private contractor, university unit, or overseas organization).`);
       return;
     }
+    srEl.textContent = `Line chart for ${orgName} across ${s.length} tax years (${s[0].tax_year} to ${s[s.length - 1].tax_year}) showing overhead plus consultants, overseas spending, and taxpayer grant share.`;
     document.getElementById('chart').replaceChildren();
     const c = chartColors();
     Plotly.newPlot('chart', [
@@ -1355,6 +1459,10 @@ async function loadPoiGraph(nodeId) {
       a.rel = 'noopener noreferrer';
       a.style.color = 'var(--navy)';
       a.textContent = '(Wikipedia Source)';
+      const srExt = document.createElement('span');
+      srExt.className = 'sr-only';
+      srExt.textContent = ' (opens in a new tab)';
+      a.appendChild(srExt);
       titleEl.appendChild(a);
     }
     renderCytoscape(data.elements || []);
@@ -1382,6 +1490,10 @@ async function loadPoiFamilyNetwork(nodeId) {
       a.rel = 'noopener noreferrer';
       a.style.color = 'var(--navy)';
       a.textContent = '(Wikipedia Source)';
+      const srExt2 = document.createElement('span');
+      srExt2.className = 'sr-only';
+      srExt2.textContent = ' (opens in a new tab)';
+      a.appendChild(srExt2);
       titleEl.appendChild(a);
     }
     renderCytoscape(data.elements || []);
@@ -1398,10 +1510,14 @@ async function loadPoiFamilyNetwork(nodeId) {
       wrap.className = 'table-wrap';
       wrap.style.maxHeight = '360px';
       const tbl = document.createElement('table');
+      const cap = document.createElement('caption');
+      cap.className = 'sr-only';
+      cap.textContent = `Connected relatives, political affiliations, charity ties, and company ties for ${data.label || nodeId}`;
+      tbl.appendChild(cap);
       const thead = document.createElement('thead');
       const hr = document.createElement('tr');
       for (const h of ['Person (Relation)', 'Political Affiliation', 'Charity Ties', 'Company Ties']) {
-        const th = document.createElement('th'); th.textContent = h; hr.appendChild(th);
+        const th = document.createElement('th'); th.scope = 'col'; th.textContent = h; hr.appendChild(th);
       }
       thead.appendChild(hr); tbl.appendChild(thead);
       const tb = document.createElement('tbody');
@@ -1461,10 +1577,22 @@ async function doPoiFamilySearch() {
   }
 }
 
+function scrollToSection(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth' });
+}
+
 function zoomGraph(factor) {
   if (!cy) return;
   const z = cy.zoom() * factor;
   cy.zoom({ level: Math.max(0.2, Math.min(3.5, z)), renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+}
+
+function panGraph(dx, dy) {
+  if (!cy) return;
+  cy.panBy({ x: dx, y: dy });
 }
 
 function fitGraph() {
@@ -1482,9 +1610,11 @@ function toggleWheelZoom() {
 
 function renderCytoscape(elements) {
   const container = document.getElementById('cy');
+  const srEl = document.getElementById('graph-sr-summary');
   if (cy) { cy.destroy(); cy = null; }
   container.replaceChildren();
   if (typeof cytoscape === 'undefined') {
+    srEl.textContent = 'Connection map unavailable offline.';
     const box = document.createElement('div');
     box.className = 'empty-state';
     box.textContent = 'Interactive connection map library is unavailable offline.';
@@ -1492,12 +1622,16 @@ function renderCytoscape(elements) {
     return;
   }
   if (!elements || elements.length === 0) {
+    srEl.textContent = 'No connected entities or officers found for this lookup.';
     const box = document.createElement('div');
     box.className = 'empty-state';
     box.textContent = 'No connected grants, affiliates, or officers were found for this lookup.';
     container.appendChild(box);
     return;
   }
+  const nodeCnt = elements.filter(e => e.data && !e.data.source).length;
+  const edgeCnt = elements.length - nodeCnt;
+  srEl.textContent = `Connection map displaying ${nodeCnt} people or organizations and ${edgeCnt} links. Use the pan and zoom buttons above to navigate without dragging.`;
   const isDark = document.body.classList.contains('dark');
   const colors = {
     agency:'#2563eb', target_entity:'#dc2626', schedule_r_affiliate:'#d97706',
@@ -1550,16 +1684,22 @@ function renderCytoscape(elements) {
   });
 }
 
-function makeRowInteractive(tr, onActivate) {
-  tr.tabIndex = 0;
-  tr.setAttribute('role', 'button');
-  tr.addEventListener('click', onActivate);
-  tr.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      onActivate();
-    }
+function buildActionCell(label, onActivate) {
+  const td = document.createElement('td');
+  if (!onActivate) {
+    td.textContent = label;
+    return td;
+  }
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'row-link-btn';
+  btn.textContent = label;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    onActivate();
   });
+  td.appendChild(btn);
+  return td;
 }
 
 async function loadLeads(det) {
@@ -1575,17 +1715,18 @@ async function loadLeads(det) {
       for (const p of paths) {
         const usd = formatHumanUsd(p.usaid_exposure_const_2026 || 0);
         const chain = p.person_a_id === p.person_b_id ? `${p.person_a_name} → ${p.org_name}` : `${p.person_a_name} → ${p.person_b_name} → ${p.org_name}`;
-        const tr = document.createElement('tr');
-        makeRowInteractive(tr, () => {
+        const onAct = () => {
           loadPoiGraph(String(p.person_a_id || ''));
-          document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
-        });
+          scrollToSection('sec-graph');
+        };
+        const tr = document.createElement('tr');
+        tr.addEventListener('click', onAct);
         const td1 = document.createElement('td');
         const sp = document.createElement('span');
         sp.className = 'pill warn';
         sp.textContent = humanizeFlag(p.path_type || '');
         td1.appendChild(sp);
-        const td2 = document.createElement('td'); td2.textContent = chain;
+        const td2 = buildActionCell(chain, onAct);
         const td3 = document.createElement('td'); td3.textContent = String(p.relation_chain || '').replaceAll('_', ' ');
         const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
         tr.append(td1, td2, td3, td4);
@@ -1602,20 +1743,21 @@ async function loadLeads(det) {
       const usd = formatHumanUsd(l.constant_dollars || 0);
       const ev = l.evidence || {};
       const friendlyTarget = ev.org_name || ev.recipient_name || ev.phy_addr_norm || String(l.award_identifier || 'Federal Award');
+      const onAct = id
+        ? () => {
+            loadGraph(id);
+            if (ein) loadCaptureCurve(ein);
+            scrollToSection('sec-charts');
+          }
+        : null;
       const tr = document.createElement('tr');
-      if (id) {
-        makeRowInteractive(tr, () => {
-          loadGraph(id);
-          if (ein) loadCaptureCurve(ein);
-          document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
-        });
-      }
+      if (onAct) tr.addEventListener('click', onAct);
       const td1 = document.createElement('td');
       const sp = document.createElement('span');
       sp.className = 'pill amber';
       sp.textContent = humanizeFlag(l.status_flag || '');
       td1.appendChild(sp);
-      const td2 = document.createElement('td'); td2.textContent = String(friendlyTarget);
+      const td2 = buildActionCell(String(friendlyTarget), onAct);
       const td3 = document.createElement('td'); td3.textContent = id ? `ID ${id}` : String(l.award_identifier || '—');
       const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
       tr.append(td1, td2, td3, td4);
@@ -1706,13 +1848,13 @@ async function loadSelectedDocDetail() {
 async function quickInspect(ein) {
   document.getElementById('q').value = ein;
   await Promise.allSettled([loadGraph(ein), loadCaptureCurve(ein)]);
-  document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
+  scrollToSection('sec-charts');
 }
 
 async function quickPoi(name) {
   document.getElementById('poi-q').value = name;
   await doPoiFamilySearch();
-  document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
+  scrollToSection('sec-graph');
 }
 
 async function doSearch() {
@@ -1734,7 +1876,7 @@ async function doSearch() {
     } else {
       renderChartMessage(`Found ${first.name || target}, which does not file U.S. charity Form 990 tax returns. See its federal connections in the map below.`);
     }
-    document.getElementById('sec-charts').scrollIntoView({ behavior: 'smooth' });
+    scrollToSection('sec-charts');
   } catch (err) {
     if (err.name === 'AbortError') return;
     showStatus(`Lookup failed: ${err.message}`, { isError: true });
