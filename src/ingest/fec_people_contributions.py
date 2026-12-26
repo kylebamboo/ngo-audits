@@ -116,6 +116,7 @@ _CYCLE_SCHEMA = pa.schema(
         ("donor_name_raw", pa.string()),
         ("donor_state", pa.string()),
         ("donor_city", pa.string()),
+        ("donor_zip5", pa.string()),
         ("donor_employer", pa.string()),
         ("donor_occupation", pa.string()),
         ("match_basis", pa.string()),
@@ -178,25 +179,41 @@ def load_target_people_index(
     targets: dict[str, dict[str, Any]] = {}
     last_names: set[str] = set()
 
-    def _add_target(fl_key: str, mi: str | None, states: set[str], org_toks: set[str], priority: bool) -> None:
+    def _add_target(
+        fl_key: str,
+        mi: str | None,
+        states: set[str],
+        zips: set[str],
+        org_toks: set[str],
+        priority: bool,
+    ) -> None:
         if not fl_key or " " not in fl_key:
             return
         last = fl_key.rsplit(" ", 1)[1]
         last_names.add(last)
         rec = targets.get(fl_key)
         if rec is None:
-            rec = {"mis": set(), "states": set(), "org_toks": set(), "priority": priority, "last": last}
+            rec = {"mis": set(), "states": set(), "zips": set(), "org_toks": set(), "priority": priority, "last": last}
             targets[fl_key] = rec
         if mi:
             rec["mis"].add(mi)
         for st in states:
             if st:
                 rec["states"].update(_METRO_STATE_CLUSTERS.get(st, {st}))
+        for z in zips:
+            if z and len(z) == 5:
+                rec["zips"].add(z)
         rec["org_toks"].update(org_toks)
         if priority:
             rec["priority"] = True
 
     with memory_duckdb() as conn:
+        bmf_p = parquet_root / "irs_eo_bmf.parquet"
+        bmf_zip_sql = (
+            f"SELECT ein, MAX(LEFT(REGEXP_REPLACE(COALESCE(zip5, ''), '[^0-9]', '', 'g'), 5)) AS org_zip5 FROM read_parquet('{_esc(bmf_p)}') GROUP BY ein"
+            if bmf_p.exists()
+            else "SELECT NULL::VARCHAR AS ein, NULL::VARCHAR AS org_zip5 WHERE FALSE"
+        )
         if roles_p.exists():
             # Include all Power Connectors + all clean USAID-funded NGO Board/C-Suite + Gov/FFATA/SEC/SchedL
             conn_fls_sql = (
@@ -212,12 +229,14 @@ def load_target_people_index(
                     GROUP BY fl_key
                 ),
                 conns AS ({conn_fls_sql}),
+                bmf_z AS ({bmf_zip_sql}),
                 eligible AS (
-                    SELECT r.fl_key, r.middle_initial, r.org_state, r.org_name,
+                    SELECT r.fl_key, r.middle_initial, r.org_state, bz.org_zip5, r.org_name,
                            (c.fl_key IS NOT NULL) AS is_conn
                     FROM read_parquet('{_esc(roles_p)}') r
                     JOIN bare_cnt b USING (fl_key)
                     LEFT JOIN conns c USING (fl_key)
+                    LEFT JOIN bmf_z bz ON r.org_id = bz.ein
                     WHERE b.ngo_cnt <= 15
                       AND (
                           c.fl_key IS NOT NULL
@@ -228,21 +247,23 @@ def load_target_people_index(
                 SELECT fl_key,
                        LIST(DISTINCT middle_initial) FILTER (WHERE middle_initial IS NOT NULL) AS mis,
                        LIST(DISTINCT UPPER(org_state)) FILTER (WHERE org_state IS NOT NULL AND LENGTH(org_state) = 2) AS sts,
+                       LIST(DISTINCT org_zip5) FILTER (WHERE org_zip5 IS NOT NULL AND LENGTH(org_zip5) = 5) AS zips,
                        LIST(DISTINCT org_name) AS orgs,
                        BOOL_OR(is_conn) AS is_conn
                 FROM eligible
                 GROUP BY fl_key
                 """
             ).fetchall()
-            for fl_k, mis, sts, orgs, is_conn in rows:
+            for fl_k, mis, sts, zips, orgs, is_conn in rows:
                 toks = _extract_org_tokens([str(o) for o in (orgs or [])[:25]])
                 st_set = {str(s).upper() for s in (sts or []) if s}
+                zip_set = {str(z) for z in (zips or []) if z}
                 mi_list = [str(m) for m in (mis or []) if m]
                 if not mi_list:
-                    _add_target(str(fl_k), None, st_set, toks, bool(is_conn))
+                    _add_target(str(fl_k), None, st_set, zip_set, toks, bool(is_conn))
                 else:
                     for m in mi_list:
-                        _add_target(str(fl_k), m, st_set, toks, bool(is_conn))
+                        _add_target(str(fl_k), m, st_set, zip_set, toks, bool(is_conn))
 
         # Add Senate LDA foreign-aid lobbyists (1999–2026) — DC/MD/VA metro default
         if lda_p.exists():
@@ -251,7 +272,7 @@ def load_target_people_index(
             ).fetchall():
                 fl_k, mi, _ = parse_fec_donor_name(str(lname))
                 if fl_k:
-                    _add_target(fl_k, mi, {"DC", "MD", "VA"}, _extract_org_tokens([str(c) for c in (clients or [])]), True)
+                    _add_target(fl_k, mi, {"DC", "MD", "VA"}, set(), _extract_org_tokens([str(c) for c in (clients or [])]), True)
 
         # Add Wikidata historical leaders (1946–2026)
         if wiki_p.exists():
@@ -260,7 +281,7 @@ def load_target_people_index(
             ).fetchall():
                 fl_k, mi, _ = parse_fec_donor_name(str(pname))
                 if fl_k:
-                    _add_target(fl_k, mi, {"DC", "MD", "VA", "NY"}, _extract_org_tokens([str(org)]), True)
+                    _add_target(fl_k, mi, {"DC", "MD", "VA", "NY"}, set(), _extract_org_tokens([str(org)]), True)
 
     return targets, last_names
 
@@ -387,7 +408,6 @@ def ingest_fec_cycle(
     matched: list[dict[str, Any]] = []
     scanned = 0
     fa_emp_re = _FA_EMPLOYER_RE
-    common_surnames = _COMMON_SURNAMES
     conduit_ids = _CONDUIT_CMTE_IDS
 
     assert tar_proc.stdout is not None
@@ -434,6 +454,7 @@ def ingest_fec_cycle(
             continue
 
         state = parts[9].strip().upper()[:2]
+        zip5 = re.sub(r"[^0-9]", "", parts[10])[:5]
         match_basis: str | None = None
 
         if is_emp_hit:
@@ -447,23 +468,18 @@ def ingest_fec_cycle(
             if donor_mi and t_mis and (donor_mi not in t_mis):
                 continue
 
-            # Check distinctive org token overlap in employer string
+            # High-precision corroboration: employer org token OR (exact middle_initial + ZIP5)
             emp_up = employer.upper()
             org_tok_hit = bool(emp_up and any(tok in emp_up for tok in trec["org_toks"]))
-            state_hit = bool(state and state in trec["states"])
+            zip5_hit = bool(zip5 and len(zip5) == 5 and zip5 in trec["zips"])
+            mi_exact = bool(donor_mi and donor_mi in t_mis)
 
             if org_tok_hit:
                 match_basis = "EMPLOYER_ORG_TOKEN"
-            elif state_hit:
-                # Extra guard on top-100 US surnames: require middle-initial exact match or priority connector
-                if last_nm in common_surnames:
-                    if donor_mi and donor_mi in t_mis:
-                        match_basis = "BOARD_STATE_MI_MATCH"
-                    else:
-                        continue
-                else:
-                    match_basis = "BOARD_STATE_MATCH"
+            elif zip5_hit and mi_exact:
+                match_basis = "ZIP5_MI_VERIFIED"
             else:
+                # Reject bare (first, last, state) collisions without employer/org-token or MI+ZIP5 corroboration
                 continue
 
         cmte_info = cmtes.get(cmte_id)
@@ -489,6 +505,7 @@ def ingest_fec_cycle(
                 "donor_name_raw": donor_raw[:100],
                 "donor_state": state,
                 "donor_city": parts[8].strip().upper()[:50],
+                "donor_zip5": zip5,
                 "donor_employer": employer[:100],
                 "donor_occupation": parts[12].strip()[:80],
                 "match_basis": match_basis,
@@ -543,11 +560,21 @@ def build_fec_person_highlights(parquet_root: Path = PARQUET_DIR) -> dict[str, A
         return {"rows": 0, "cycles": []}
 
     glob_p = _esc(cycles_dir / "cycle=*.parquet")
+    # Strict high-precision corroboration fence:
+    # Keep ONLY FEC rows backed by:
+    #   1. EMPLOYER_VERIFIED (direct USAID NGO / Beltway contractor employer match), OR
+    #   2. EMPLOYER_ORG_TOKEN (FEC employer shares distinctive org token with person's NGO/company), OR
+    #   3. ZIP5_MI_VERIFIED (exact middle initial + exact org ZIP5).
+    # NEVER surface bare (first, last, state) collisions!
     with memory_duckdb() as conn:
         # Roll up per (fl_key, middle_initial_group) + compute top PACs, Super PACs & candidates
         agg_sql = f"""
         WITH raw AS (
-            SELECT * FROM read_parquet('{glob_p}', union_by_name=true)
+            SELECT
+                *,
+                match_basis AS verified_basis
+            FROM read_parquet('{glob_p}', union_by_name=true)
+            WHERE match_basis IN ('EMPLOYER_VERIFIED', 'EMPLOYER_ORG_TOKEN', 'ZIP5_MI_VERIFIED')
         ),
         mi_cnt AS (
             SELECT fl_key, COUNT(DISTINCT middle_initial) FILTER (WHERE middle_initial IS NOT NULL) AS distinct_mis
@@ -620,11 +647,11 @@ def build_fec_person_highlights(parquet_root: Path = PARQUET_DIR) -> dict[str, A
                 MAX(fl_key) AS fl_key,
                 CASE WHEN COUNT(DISTINCT middle_initial) FILTER (WHERE middle_initial IS NOT NULL) = 1
                      THEN MAX(middle_initial) ELSE NULL END AS middle_initial,
-                MIN(CASE match_basis
+                MIN(CASE verified_basis
                     WHEN 'EMPLOYER_VERIFIED' THEN '1_EMPLOYER_VERIFIED'
                     WHEN 'EMPLOYER_ORG_TOKEN' THEN '2_EMPLOYER_ORG_TOKEN'
-                    WHEN 'BOARD_STATE_MI_MATCH' THEN '3_BOARD_STATE_MI_MATCH'
-                    ELSE '4_BOARD_STATE_MATCH' END) AS best_match_rank,
+                    WHEN 'ZIP5_MI_VERIFIED' THEN '3_ZIP5_MI_VERIFIED'
+                    ELSE '4_CITY_STATE_MI_VERIFIED' END) AS best_match_rank,
                 MIN(cycle_year) AS min_cycle,
                 MAX(cycle_year) AS max_cycle,
                 COUNT(DISTINCT cycle_year) AS cycles_active,

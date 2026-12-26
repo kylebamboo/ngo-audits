@@ -1182,8 +1182,10 @@
           <label class="sr-only" for="det-select">Choose spending view or red-flag category</label>
           <select id="det-select" onchange="loadLeads(this.value)">
             <option value="TOP_RECIPIENTS" selected>Where the Money Went: Top Spending Recipients (2001–2026)</option>
+            <option value="WORLD_BANK_BUCKETS">World Bank Trust Fund Split: USAID (072) + State (019) Nominal vs. Outlays</option>
+            <option value="REGIME_ZONES">USAID (072) in Post-Coup, Sanctioned &amp; Autocratic Zones (Nominal vs. Outlays)</option>
             <option value="UNMASKED_REDACTED">Unmasked "Redacted" Aid: $51.1 Billion Recovered From Public Cross-Records</option>
-            <option value="PEOPLE_CONNECTORS">Board &amp; C-Suite Connectors: NGOs, Companies, Lobbying &amp; Political PACs (Local)</option>
+            <option value="PEOPLE_CONNECTORS">Board &amp; C-Suite Connectors: NGOs, Companies, Lobbying &amp; Individual FEC Giving (Local)</option>
             <option value="d02_termination_ledger_mismatch">Canceled Contracts vs. Actual Spending</option>
             <option value="d01_vanishing_field_dollar">Charities Where Overhead Grew While Overseas Aid Shrank</option>
             <option value="d03_award_reincarnation">Canceled Programs That Reappeared at Another Agency</option>
@@ -1201,7 +1203,7 @@
               <tr>
                 <th scope="col">Organization &amp; What Was Spent (TLDR)</th>
                 <th scope="col">Type / Flag</th>
-                <th scope="col" class="num">Amount</th>
+                <th scope="col" id="leads-amt-hdr" class="num">Amount (2026 USD)</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -1666,7 +1668,7 @@ async function loadOrgPeople(ein) {
     hdr.className = 'roster-hdr';
     const interlockCnt = people.filter(p => (p.other_ngo_count || 0) > 0 || (p.company_ties || []).length > 0 || (p.gov_ties || []).length > 0 || (p.lobby_ties || []).length > 0).length;
     const fecCnt = people.filter(p => p.political_giving && p.political_giving.total_usd > 0).length;
-    hdr.textContent = `Board & C-Suite Cross-Section: ${data.org_name || ein} (${people.length} leaders, ${interlockCnt} linked across orgs/gov, ${fecCnt} with FEC political giving records)`;
+    hdr.textContent = `Board & C-Suite Cross-Section: ${data.org_name || ein} (${people.length} leaders, ${interlockCnt} linked across orgs/gov, ${fecCnt} with corroborated individual FEC giving; 501(c)(3) charities cannot operate PACs)`;
     host.appendChild(hdr);
 
     const wrap = document.createElement('div');
@@ -1675,12 +1677,12 @@ async function loadOrgPeople(ein) {
     const tbl = document.createElement('table');
     const cap = document.createElement('caption');
     cap.className = 'sr-only';
-    cap.textContent = `Board members and C-suite executives for ${data.org_name || ein} cross-sectioned against other nonprofits, companies, lobbying, government rosters, and FEC political contributions`;
+    cap.textContent = `Board members and C-suite executives for ${data.org_name || ein} cross-sectioned against other nonprofits, companies, Senate LDA lobbying, government rosters, and corroborated individual FEC contributions`;
     tbl.appendChild(cap);
 
     const thead = document.createElement('thead');
     const hr = document.createElement('tr');
-    for (const h of ['Leader & Role', 'Tenure & Pay', 'Other NGO Boards / C-Suite', 'Company, Lobbying & Gov Ties', 'FEC Political Giving & PACs']) {
+    for (const h of ['Leader & Role', 'Tenure & Pay', 'Other NGO Boards / C-Suite', 'Company, Lobbying & Gov Ties', 'Individual Giving (FEC)']) {
       const th = document.createElement('th'); th.scope = 'col'; th.textContent = h; hr.appendChild(th);
     }
     thead.appendChild(hr); tbl.appendChild(thead);
@@ -2640,13 +2642,23 @@ async function loadLeads(det) {
     }
     const data = await fetchJson('/api/leads?detector=' + encodeURIComponent(det) + '&limit=50', 'leads');
     const leads = data.leads || [];
+    const amtHdr = document.getElementById('leads-amt-hdr');
+    if (amtHdr) {
+      amtHdr.textContent = (det === 'WORLD_BANK_BUCKETS' || det === 'REGIME_ZONES')
+        ? 'Nominal / Actual Outlays'
+        : 'Amount (2026 USD)';
+    }
     countEl.textContent = det === 'TOP_RECIPIENTS'
       ? `Top ${leads.length} funded organizations`
-      : det === 'UNMASKED_REDACTED'
-        ? `Top ${leads.length} unmasked recipients`
-        : det === 'PEOPLE_CONNECTORS'
-          ? `Top ${leads.length} cross-sector leaders`
-          : `Top ${leads.length} flagged records`;
+      : det === 'WORLD_BANK_BUCKETS'
+        ? `${leads.length} World Bank trust fund buckets`
+        : det === 'REGIME_ZONES'
+          ? `${leads.length} USAID (072) crisis & regime windows`
+          : det === 'UNMASKED_REDACTED'
+            ? `Top ${leads.length} unmasked recipients`
+            : det === 'PEOPLE_CONNECTORS'
+              ? `Top ${leads.length} cross-sector leaders`
+              : `Top ${leads.length} flagged records`;
     for (const l of leads) {
       const id = String(l.ein || l.uei || '');
       const ein = String(l.ein || '');
@@ -2701,7 +2713,22 @@ async function loadLeads(det) {
 
       const tdAmt = document.createElement('td');
       tdAmt.className = 'num';
-      tdAmt.textContent = usd;
+      if ((det === 'WORLD_BANK_BUCKETS' || det === 'REGIME_ZONES') && typeof l.nominal_obligated_usd === 'number') {
+        const nomEl = document.createElement('div');
+        nomEl.textContent = formatHumanUsd(l.nominal_obligated_usd);
+        const subEl = document.createElement('div');
+        subEl.className = 'lead-sub-id';
+        subEl.textContent = `Outlays: ${formatHumanUsd(l.actual_outlays_usd || 0)}`;
+        tdAmt.append(nomEl, subEl);
+        if (typeof l.const_2026_usd === 'number' && l.const_2026_usd > 0) {
+          const c26El = document.createElement('div');
+          c26El.className = 'lead-sub-id';
+          c26El.textContent = `2026 USD: ${formatHumanUsd(l.const_2026_usd)}`;
+          tdAmt.appendChild(c26El);
+        }
+      } else {
+        tdAmt.textContent = usd;
+      }
 
       tr.append(tdMain, tdTag, tdAmt);
       tbody.appendChild(tr);

@@ -321,3 +321,47 @@ def test_fec_donor_name_parsing_and_highlight_formatting() -> None:
     assert "PACs:" in hl["pac_line"]
 
 
+def test_world_bank_buckets_and_regime_zones_live() -> None:
+    from workbench.queries import (
+        get_crisis_zone_aid,
+        get_investigative_stories,
+        get_world_bank_buckets,
+    )
+
+    wb = get_world_bank_buckets()
+    assert len(wb) >= 6
+    by_id = {r["award_identifier"]: r for r in wb}
+    assert "ASST_NON_7200EE22IO00002_072" in by_id
+    peace = by_id["ASST_NON_7200EE22IO00002_072"]
+    assert peace["nominal_obligated_usd"] > 25e9
+    assert peace["actual_outlays_usd"] > 25e9
+    assert "USAID (072)" in peace["short_tag"]
+    # Green Climate Fund must be explicitly tagged State Dept. (019), not USAID (072)
+    gcf = by_id["ASST_NON_SAQMIP23GR0027_019"]
+    assert "State Dept. (019)" in gcf["short_tag"]
+    # ARTF must clarify $0.00 post-Aug 2021
+    artf = by_id["ASST_NON_AID306IO1200001_072"]
+    assert "FY2002-2019" in artf["tldr"] and "$0.00" in artf["tldr"]
+
+    rz = get_crisis_zone_aid()
+    tags = {r["status_flag"] for r in rz}
+    assert {"SEC_7008_COUP_JUNTA", "SANCTIONED_OR_UNRECOGNIZED_TERRITORY", "CIVIL_SOCIETY_IN_AUTOCRACIES"} <= tags
+    # Syria must split Assad era vs post-Assad transition
+    syr_rows = [r for r in rz if r["evidence"]["country_iso3"] == "SYR"]
+    assert len(syr_rows) == 2
+    for r in rz:
+        assert "nominal_obligated_usd" in r and "actual_outlays_usd" in r
+
+    # Verify new investigative stories exist & contain zero AI-tells
+    st = get_investigative_stories()
+    stories = st.get("featured_stories") or st.get("stories") or []
+    ids = {s["id"] for s in stories}
+    assert "story-world-bank-buckets" in ids
+    assert "story-sec7008-crisis-zones" in ids
+    for s in stories:
+        blob = " ".join(str(s.get(k, "")) for k in ("headline", "deck", "what_we_found", "why_it_matters", "open_question")).lower()
+        assert "in plain english" not in blob
+        assert " — " not in blob
+
+
+

@@ -503,6 +503,14 @@ def get_top_recipients(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) -> 
                 f"{ag_lbl} funded {format_human_usd(tot26)} across {int(awd_cnt):,} awards{c_txt} "
                 f"(recipient identities masked in USAspending; switch to 'Unmasked Redacted Aid' to inspect {unm_lbl} we recovered from public cross-records)."
             )
+        elif raw_up in ("INTERNATIONAL BANK FOR RECONSTRUCTION AND DEVELOPMENT", "WORLD BANK THE", "THE WORLD BANK") or str(uei or "") == "LJ47VMQX7KM4":
+            base_txt = (
+                "USAID (072) + State (019) funded $43.4 Billion nominal ($51.2 Billion in 2026 USD) through World Bank trust funds: "
+                "86% went to two accounts (Ukraine PEACE budget support at $27.5 Billion nominal / $27.5 Billion outlays under USAID 072, "
+                "and The Global Fund FIF trustee account at $10.2 Billion nominal under USAID 072), plus CGIAR ($1.8 Billion), "
+                "State Dept. Green Climate Fund ($1.5 Billion), and GPE ($927 Million). "
+                "Switch to 'World Bank Trust Fund Split' for nominal vs. outlay figures and unmasked Afghanistan ARTF."
+            )
         else:
             base_txt = f"{ag_lbl} funded {format_human_usd(tot26)} across {int(awd_cnt):,} awards{c_txt}"
             if topic:
@@ -1110,15 +1118,396 @@ def get_org_people_cross_section(
     return {"ein": clean, "org_name": org_name, "people_count": len(people), "people": people}
 
 
+def get_world_bank_buckets(*, parquet_root: Path = PARQUET_DIR) -> list[dict[str, Any]]:
+    """Decompose USAID (072) + State (019) World Bank trust funds into exact Nominal, Actual Outlay, and 2026 USD buckets."""
+    norm_dir = parquet_root / "normalized"
+    sa_p = norm_dir / "awards_standalone.parquet"
+    ch_p = norm_dir / "awards_child_orders.parquet"
+    unm_p = norm_dir / "redacted_award_unmasking.parquet"
+    if not sa_p.exists() or not ch_p.exists():
+        return []
+
+    unm_join = (
+        f"LEFT JOIN read_parquet('{_esc(unm_p)}') u USING (generated_unique_award_id)"
+        if unm_p.exists()
+        else "LEFT JOIN (SELECT NULL::VARCHAR AS generated_unique_award_id, NULL::VARCHAR AS resolved_recipient_name WHERE FALSE) u USING (generated_unique_award_id)"
+    )
+    with memory_duckdb() as conn:
+        rows = conn.execute(
+            f"""
+            WITH all_a AS (
+                SELECT a.generated_unique_award_id, a.awarding_agency_code,
+                       COALESCE(u.resolved_recipient_name, a.recipient_name_norm) AS rec,
+                       a.recipient_uei, a.pop_country_code, a.min_fiscal_year, a.max_fiscal_year,
+                       a.net_obligated, a.cumulative_outlays, a.effective_outlay_usd, a.net_obligated_const_2026,
+                       a.award_description, (u.generated_unique_award_id IS NOT NULL) AS was_redacted
+                FROM (
+                    SELECT * FROM read_parquet('{_esc(sa_p)}')
+                    UNION ALL
+                    SELECT * FROM read_parquet('{_esc(ch_p)}')
+                ) a
+                {unm_join}
+                WHERE a.recipient_uei = 'LJ47VMQX7KM4'
+                   OR UPPER(COALESCE(u.resolved_recipient_name, a.recipient_name_norm)) LIKE '%WORLD BANK%'
+                   OR UPPER(COALESCE(u.resolved_recipient_name, a.recipient_name_norm)) LIKE '%INTERNATIONAL BANK FOR RECONSTRUCTION%'
+            )
+            SELECT
+                CASE
+                    WHEN generated_unique_award_id = 'ASST_NON_7200EE22IO00002_072' THEN 'UKRAINE_PEACE'
+                    WHEN generated_unique_award_id = 'ASST_NON_AIDGHHG000200002_072' THEN 'GLOBAL_FUND'
+                    WHEN was_redacted AND pop_country_code = 'AFG' THEN 'AFG_ARTF_UNMASKED'
+                    WHEN UPPER(COALESCE(award_description,'')) LIKE '%CGIAR%' OR UPPER(COALESCE(award_description,'')) LIKE '%IARC%' THEN 'CGIAR'
+                    WHEN UPPER(COALESCE(award_description,'')) LIKE '%GREEN CLIMATE%' THEN 'GREEN_CLIMATE'
+                    WHEN UPPER(COALESCE(award_description,'')) LIKE '%GLOBAL PARTNERSHIP FOR EDUCATION%' THEN 'GPE'
+                    WHEN UPPER(COALESCE(award_description,'')) LIKE '%PANDEMIC%' OR UPPER(COALESCE(award_description,'')) LIKE '%PPR FIF%' THEN 'PANDEMIC_FUND'
+                    ELSE 'OTHER_WB_FUNDS'
+                END AS bucket_key,
+                STRING_AGG(DISTINCT awarding_agency_code, '+') AS agencies,
+                COUNT(*) AS awd_cnt,
+                MIN(min_fiscal_year) AS y0,
+                MAX(max_fiscal_year) AS y1,
+                SUM(COALESCE(net_obligated, 0.0)) AS nom_usd,
+                SUM(COALESCE(cumulative_outlays, 0.0)) AS filec_out_usd,
+                SUM(COALESCE(effective_outlay_usd, 0.0)) AS eff_out_usd,
+                SUM(COALESCE(net_obligated_const_2026, 0.0)) AS c26_usd
+            FROM all_a
+            GROUP BY 1
+            ORDER BY nom_usd DESC
+            """
+        ).fetchall()
+
+    meta_map: dict[str, tuple[str, str, str, str]] = {
+        "UKRAINE_PEACE": (
+            "Ukraine Direct Budget Support (World Bank PEACE)",
+            "USAID (072) Sovereign Reimbursement",
+            "ASST_NON_7200EE22IO00002_072",
+            "Single grant reimbursing Ukrainian civil-servant salaries, teachers, first responders, and pensions after expenditure verification. A raw USAspending CSV comma-shift blanked out UKR on $25B+ of tranches, obscuring public line-item tracking; GAO also flagged USAID oversight verification gaps.",
+        ),
+        "GLOBAL_FUND": (
+            "The Global Fund (HIV, TB & Malaria Trustee Account)",
+            "USAID (072) FIF Trustee",
+            "ASST_NON_AIDGHHG000200002_072",
+            "Held by the World Bank strictly as Financial Intermediary Fund (FIF) trustee on a cost-recovery treasury basis (not a 6.5%-13% UN implementing fee), transferring U.S. contributions to The Global Fund in Geneva (FY2007-2017, pre-File C era).",
+        ),
+        "AFG_ARTF_UNMASKED": (
+            "Afghanistan Reconstruction Trust Fund (ARTF, Unmasked)",
+            "USAID (072) Unmasked Redacted",
+            "ASST_NON_AID306IO1200001_072",
+            "Previously masked under 'Miscellaneous Foreign Awardees' until cross-record unmasking recovered it. All $3.8 Billion nominal was obligated FY2002-2019 for on-budget Afghan ministries; $0.00 was obligated after the Aug 2021 collapse (only a $0 Dec 2023 closeout mod). SIGAR reported ~$57.6M in residual funds potentially accessible to the Taliban.",
+        ),
+        "CGIAR": (
+            "CGIAR Global Agricultural Research Trust Fund",
+            "USAID (072) Multi-Donor Trust",
+            "ASST_NON_AIDBFSG1100002_072",
+            "Multi-donor agricultural research trust fund administered at the World Bank across FY2004-2025.",
+        ),
+        "GREEN_CLIMATE": (
+            "Green Climate Fund Trust Fund",
+            "State Dept. (019) FIF Trustee",
+            "ASST_NON_SAQMIP23GR0027_019",
+            "State Department (019, not USAID 072) contributions to the Green Climate Fund Financial Intermediary Fund ($1.0 Billion in FY2023 + $500 Million in FY2016 nominal), where the World Bank serves as cost-recovery financial trustee.",
+        ),
+        "GPE": (
+            "Global Partnership for Education (GPE) Trust Fund",
+            "USAID (072) FIF Trustee",
+            "ASST_NON_AIDEGEEIO1300003_072",
+            "Multilateral education financing trust fund held at the World Bank (FY2013-2024).",
+        ),
+        "PANDEMIC_FUND": (
+            "Pandemic Preparedness & Response FIF",
+            "State Dept. (019) FIF Trustee",
+            "ASST_NON_SAQMIP22GR0380_019",
+            "State Department (019) contribution to the World Bank Pandemic Fund FIF (FY2022-2025), fully disbursed.",
+        ),
+        "OTHER_WB_FUNDS": (
+            "Other World Bank Country & Sector Trust Funds",
+            "USAID (072) + State (019)",
+            "LJ47VMQX7KM4",
+            "Remaining ~168 smaller country and regional trust funds across ~40 countries (including Chernobyl shelter $312M 2026 USD and Kosovo debt support $225M 2026 USD).",
+        ),
+    }
+
+    out: list[dict[str, Any]] = []
+    for bkey, agencies, awd_cnt, y0, y1, nom_u, fc_u, eff_u, c26_u in rows:
+        title, badge, awd_id, note = meta_map.get(
+            str(bkey),
+            (str(bkey), f"Agency {agencies}", "LJ47VMQX7KM4", "World Bank trust fund bucket."),
+        )
+        outlay_disp = float(fc_u or 0.0) if float(fc_u or 0.0) > 0 else float(eff_u or 0.0)
+        outlay_lbl = (
+            f"Actual Outlays (File C): {format_human_usd(fc_u)}"
+            if float(fc_u or 0.0) > 0
+            else (
+                f"Estimated/Pre-2017 Outlays: {format_human_usd(eff_u)}"
+                if float(eff_u or 0.0) > 0
+                else "Pre-2017 File C reporting era"
+            )
+        )
+        tldr = (
+            f"Nominal Obligated: {format_human_usd(nom_u)} ({format_human_usd(c26_u)} in 2026 USD) | "
+            f"{outlay_lbl} ({int(awd_cnt)} award{'s' if int(awd_cnt) != 1 else ''}, FY{int(y0 or 0)}-{int(y1 or 0)}). {note}"
+        )
+        out.append(
+            {
+                "detector_id": "WORLD_BANK_BUCKETS",
+                "ein": None,
+                "uei": "LJ47VMQX7KM4",
+                "award_identifier": awd_id,
+                "constant_dollars": float(nom_u or 0.0),
+                "nominal_obligated_usd": float(nom_u or 0.0),
+                "actual_outlays_usd": outlay_disp,
+                "const_2026_usd": float(c26_u or 0.0),
+                "status_flag": badge,
+                "display_name": title,
+                "short_tag": badge,
+                "tldr": tldr,
+                "evidence": {
+                    "agencies": str(agencies),
+                    "award_count": int(awd_cnt),
+                    "nominal_obligated_usd": float(nom_u or 0.0),
+                    "filec_outlays_usd": float(fc_u or 0.0),
+                    "effective_outlays_usd": float(eff_u or 0.0),
+                    "const_2026_usd": float(c26_u or 0.0),
+                },
+            }
+        )
+    return out
+
+
+def get_crisis_zone_aid(*, parquet_root: Path = PARQUET_DIR) -> list[dict[str, Any]]:
+    """Return strictly USAID (072) Nominal Obligated vs. Actual Disbursed Outlays across coup, sanctioned & autocratic zones."""
+    prime_files = list((parquet_root / "usaspending_prime").glob("**/*.parquet"))
+    norm_dir = parquet_root / "normalized"
+    sa_p = norm_dir / "awards_standalone.parquet"
+    ch_p = norm_dir / "awards_child_orders.parquet"
+    if not prime_files or not sa_p.exists() or not ch_p.exists():
+        return []
+
+    prime_glob = _esc(parquet_root / "usaspending_prime" / "**" / "*.parquet")
+    specs = [
+        (
+            "SEC_7008_COUP_JUNTA",
+            "Section 7008 Coup State",
+            "SDN",
+            "2021-10-25",
+            "2026-12-31",
+            "Sudan (Post-Oct 2021 Military Coup)",
+            "Direct government aid barred under Section 7008; humanitarian & food assistance flowed off-budget via UN agencies (WFP, IOM) and NGOs under 'notwithstanding' authorities amid RSF/SAF civil war.",
+        ),
+        (
+            "SEC_7008_COUP_JUNTA",
+            "Section 7008 Coup State",
+            "MMR",
+            "2021-02-01",
+            "2026-12-31",
+            "Myanmar (Post-Feb 2021 Military Coup)",
+            "Off-budget UN food relief and non-emergency education/scholarship grants inside junta-controlled territory; over half of award dollars masked behind redacted labels.",
+        ),
+        (
+            "SEC_7008_COUP_JUNTA",
+            "Section 7008 Coup State",
+            "MLI",
+            "2021-06-01",
+            "2026-12-31",
+            "Mali (Post-2021 Coup & Africa Corps Era)",
+            "Off-budget humanitarian and health delivery via UN/NGOs (State Dept. UN peacekeeping assessments excluded from this USAID 072 total).",
+        ),
+        (
+            "SEC_7008_COUP_JUNTA",
+            "Section 7008 Coup State",
+            "BFA",
+            "2022-02-01",
+            "2026-12-31",
+            "Burkina Faso (Post-Jan 2022 Coup)",
+            "Off-budget WFP food, PATH health, and IRC protection grants inside military-junta territory under humanitarian exemptions.",
+        ),
+        (
+            "SEC_7008_COUP_JUNTA",
+            "Section 7008 Coup State",
+            "NER",
+            "2023-07-26",
+            "2026-12-31",
+            "Niger (Post-Jul 2023 Coup)",
+            "Continued off-budget WFP, health, and education awards following the July 2023 coup and subsequent U.S. troop withdrawal from Air Base 201 (State delayed formal coup certification until Oct 2023).",
+        ),
+        (
+            "SANCTIONED_OR_UNRECOGNIZED_TERRITORY",
+            "Sanctioned / Unrecognized",
+            "SYR",
+            "2014-01-01",
+            "2024-12-08",
+            "Syria (Assad & Caesar Sanctions Era, 2014-Dec 2024)",
+            "Cross-border and humanitarian response during the Assad regime (which fell Dec 8, 2024). Note pre-2017 File C reporting gap; 74% of USAID dollars carried redacted recipient labels.",
+        ),
+        (
+            "SANCTIONED_OR_UNRECOGNIZED_TERRITORY",
+            "Sanctioned / Unrecognized",
+            "SYR",
+            "2024-12-09",
+            "2026-12-31",
+            "Syria (Post-Assad Transition, Dec 2024-2026)",
+            "Minimal new USAID obligations logged after the Dec 2024 collapse of the Assad regime ahead of the 2025 foreign-aid freeze.",
+        ),
+        (
+            "SANCTIONED_OR_UNRECOGNIZED_TERRITORY",
+            "Sanctioned / Unrecognized",
+            "YEM",
+            "2015-03-01",
+            "2026-12-31",
+            "Yemen (Houthi Takeover & War, Mar 2015-2026)",
+            "Emergency food and famine relief (led by WFP) operating across Houthi- and coalition-contested areas, with 28% redacted and persistent checkpoint/diversion oversight risks.",
+        ),
+        (
+            "SANCTIONED_OR_UNRECOGNIZED_TERRITORY",
+            "Sanctioned / Unrecognized",
+            "AFG",
+            "2021-08-15",
+            "2026-12-31",
+            "Afghanistan (Post-Taliban Takeover, Aug 2021-2026)",
+            "Off-budget humanitarian aid, shelter, and private-sector contracts after the Aug 2021 U.S. withdrawal (nearly half redacted). SIGAR flagged Taliban indirect tax/access risks and post-2021 oversight resistance.",
+        ),
+        (
+            "SANCTIONED_OR_UNRECOGNIZED_TERRITORY",
+            "Sanctioned / Unrecognized",
+            "VEN",
+            "2019-01-01",
+            "2026-12-31",
+            "Venezuela (Maduro Sanctions Era, 2019-2026)",
+            "Humanitarian food and civil-society programs while the U.S. did not recognize the Maduro government; 70% of USAID award dollars masked behind redacted labels.",
+        ),
+        (
+            "CIVIL_SOCIETY_IN_AUTOCRACIES",
+            "Civil Society (Non-Regime)",
+            "CHN",
+            "2018-01-01",
+            "2026-12-31",
+            "China (Tibetan Resilience & Civil Society, 2018-2026)",
+            "Targeted Tibetan cultural and community resilience grants (Winrock, Rockefeller Philanthropy) rather than bilateral government aid. State Dept. (019) embassy guards/construction excluded.",
+        ),
+        (
+            "CIVIL_SOCIETY_IN_AUTOCRACIES",
+            "Civil Society (Non-Regime)",
+            "BLR",
+            "2020-08-09",
+            "2026-12-31",
+            "Belarus (Post-2020 Crackdown Civil Society)",
+            "Independent media and civil-society support grants after the disputed 2020 election (not bilateral aid to the Lukashenko government); 62% masked for grantee safety.",
+        ),
+        (
+            "CIVIL_SOCIETY_IN_AUTOCRACIES",
+            "Civil Society (Non-Regime)",
+            "CUB",
+            "2015-01-01",
+            "2026-12-31",
+            "Cuba (Civil Society & Humanitarian Network, 2015-2026)",
+            "Independent civil-society and humanitarian grants (PADF, Outreach Aid to the Americas) aimed outside the Cuban state rather than bilateral government funding.",
+        ),
+    ]
+
+    union_parts = [
+        f"SELECT {idx} AS idx, '{tag}' AS regime_tag, '{iso}' AS iso, DATE '{d0}' AS d0, DATE '{d1}' AS d1"
+        for idx, (tag, _lbl_tag, iso, d0, d1, _title, _note) in enumerate(specs)
+    ]
+    spec_cte = " UNION ALL ".join(union_parts)
+
+    with memory_duckdb() as conn:
+        rows = conn.execute(
+            f"""
+            WITH specs AS ({spec_cte}),
+            tx AS (
+                SELECT s.idx, p.generated_unique_award_id,
+                       SUM(CAST(p.federal_action_obligation AS DOUBLE)) AS win_ob,
+                       BOOL_OR(
+                           UPPER(COALESCE(p.recipient_name_norm, '')) LIKE '%MISCELLANEOUS%'
+                           OR UPPER(COALESCE(p.recipient_name_norm, '')) LIKE '%UNDISCLOSED%'
+                       ) AS is_red
+                FROM specs s
+                JOIN read_parquet('{prime_glob}', union_by_name=true) p
+                  ON p.awarding_agency_code = '072'
+                 AND p.pop_country_code = s.iso
+                 AND TRY_CAST(p.action_date AS DATE) BETWEEN s.d0 AND s.d1
+                GROUP BY 1, 2
+            ),
+            awd AS (
+                SELECT generated_unique_award_id, cumulative_outlays
+                FROM read_parquet('{_esc(sa_p)}')
+                UNION ALL
+                SELECT generated_unique_award_id, cumulative_outlays
+                FROM read_parquet('{_esc(ch_p)}')
+            )
+            SELECT tx.idx,
+                   COUNT(*) AS awd_cnt,
+                   SUM(tx.win_ob) AS nom_ob_usd,
+                   SUM(CASE WHEN tx.is_red THEN tx.win_ob ELSE 0.0 END) AS red_usd,
+                   SUM(LEAST(GREATEST(tx.win_ob, 0.0), COALESCE(awd.cumulative_outlays, 0.0))) AS outlay_usd
+            FROM tx
+            LEFT JOIN awd USING (generated_unique_award_id)
+            GROUP BY tx.idx
+            """
+        ).fetchall()
+
+    by_idx = {int(r[0]): r for r in rows}
+    out: list[dict[str, Any]] = []
+    for idx, (regime_tag, short_tag, iso, d0, d1, title, note) in enumerate(specs):
+        rec = by_idx.get(idx)
+        if not rec:
+            continue
+        _, awd_cnt, nom_u, red_u, out_u = rec
+        nom_f = float(nom_u or 0.0)
+        out_f = float(out_u or 0.0)
+        red_pct = round(100.0 * float(red_u or 0.0) / nom_f, 1) if nom_f > 0 else 0.0
+        tldr = (
+            f"USAID (072) Nominal Obligated: {format_human_usd(nom_f)} | "
+            f"Actual Outlays (File C): {format_human_usd(out_f)} | "
+            f"Redacted: {red_pct:.1f}% ({int(awd_cnt)} awards, {d0[:4]}-{d1[:4]}). {note}"
+        )
+        out.append(
+            {
+                "detector_id": "REGIME_ZONES",
+                "ein": None,
+                "uei": None,
+                "award_identifier": f"{iso}:{d0[:4]}-{d1[:4]}",
+                "constant_dollars": nom_f,
+                "nominal_obligated_usd": nom_f,
+                "actual_outlays_usd": out_f,
+                "status_flag": regime_tag,
+                "display_name": title,
+                "short_tag": short_tag,
+                "tldr": tldr,
+                "evidence": {
+                    "regime_tag": regime_tag,
+                    "country_iso3": iso,
+                    "window_start": d0,
+                    "window_end": d1,
+                    "award_count": int(awd_cnt),
+                    "nominal_obligated_usd": nom_f,
+                    "actual_outlays_usd": out_f,
+                    "redacted_pct": red_pct,
+                },
+            }
+        )
+    cat_order = {
+        "SEC_7008_COUP_JUNTA": 0,
+        "SANCTIONED_OR_UNRECOGNIZED_TERRITORY": 1,
+        "CIVIL_SOCIETY_IN_AUTOCRACIES": 2,
+    }
+    out.sort(key=lambda r: (cat_order.get(r["status_flag"], 9), -float(r["nominal_obligated_usd"])))
+    return out
+
+
 def get_detector_leads(
     detector_id: str,
     *,
     limit: int = 100,
     parquet_root: Path = PARQUET_DIR,
 ) -> list[dict[str, Any]]:
-    """Return top leads for one M3-passing detector (or TOP_RECIPIENTS / UNMASKED_REDACTED / PEOPLE_CONNECTORS)."""
+    """Return top leads for one M3-passing detector (or curated investigative views)."""
     if detector_id == "TOP_RECIPIENTS":
         return get_top_recipients(limit=limit, parquet_root=parquet_root)
+    if detector_id == "WORLD_BANK_BUCKETS":
+        return get_world_bank_buckets(parquet_root=parquet_root)
+    if detector_id == "REGIME_ZONES":
+        return get_crisis_zone_aid(parquet_root=parquet_root)
     if detector_id == "UNMASKED_REDACTED":
         return get_unmasked_redacted_leads(limit=limit, parquet_root=parquet_root)
     if detector_id == "PEOPLE_CONNECTORS":
@@ -1733,6 +2122,60 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "explore_detector": "UNMASKED_REDACTED",
             "hf_url": HF_DATASET_URL,
             "verdict_badge": "Verified Across Public Filings",
+        },
+        {
+            "id": "story-world-bank-buckets",
+            "kicker": "World Bank Clearinghouse",
+            "headline": "$43.4 Billion Nominal ($51.2 Billion in 2026 USD) Routed Through the World Bank Went Mostly to Two Accounts",
+            "figure": "$27.5 Billion",
+            "figure_label": "Ukraine PEACE budget support (100% disbursed)",
+            "deck": (
+                "USAspending summarizes U.S. foreign assistance (USAID 072 + State 019) to the World Bank as '$51.2 Billion across 43 countries.' "
+                "Cracking open the trust funds shows 86% went to just two accounts: Ukraine direct budget support and The Global Fund trustee account."
+            ),
+            "what_we_found": (
+                "One USAID grant (7200EE22IO00002) wired $27.5 Billion nominal ($27.5 Billion actual outlays; $29.8 Billion in 2026 USD) into Ukraine's PEACE fund to reimburse public salaries and pensions, "
+                "while a raw CSV comma-shift blanked out UKR on $25 Billion+ of those tranches. Another $10.2 Billion nominal ($14.4 Billion 2026 USD) sat in The Global Fund FIF trustee account, "
+                "$1.5 Billion came from State Dept. (019) for the Green Climate Fund, and $3.8 Billion nominal ($5.4 Billion 2026 USD) for Afghanistan's ARTF (FY2002-2019; $0 obligated after Aug 2021) was hidden behind redacted labels."
+            ),
+            "why_it_matters": (
+                "World Bank FIF trustee accounts operate on cost-recovery treasury fees (distinct from 6.5%-13% UN implementing cascades), yet routing tens of billions through single clearinghouse lines removes public line-item visibility on USAspending.gov."
+            ),
+            "open_question": (
+                "GAO reported that USAID did not regularly verify all available PEACE budget-support data, and SIGAR found ~$57.6 Million in residual funds potentially accessible to the Taliban after Kabul fell."
+            ),
+            "explore_ein": None,
+            "explore_detector": "WORLD_BANK_BUCKETS",
+            "hf_url": HF_DATASET_URL,
+            "verdict_badge": "Nominal + File C Outlays",
+        },
+        {
+            "id": "story-sec7008-crisis-zones",
+            "kicker": "Coups, Sanctions & Oversight",
+            "headline": "USAID Disbursed $1.6 Billion Inside Five Post-Coup States and Over $4.5 Billion Across Sanctioned Territories",
+            "figure": "$1.6 Billion",
+            "figure_label": "Actual USAID (072) outlays in 5 coup states",
+            "deck": (
+                "Stripping out State Department (019) embassy guards and construction isolates pure USAID (072) spending inside military-junta states, sanctioned territories, and autocracies, "
+                "comparing nominal obligations against actual Treasury File C outlays."
+            ),
+            "what_we_found": (
+                "After coups in Sudan, Myanmar, Mali, Burkina Faso, and Niger, USAID obligated $1.76 Billion nominal and actually disbursed $1.61 Billion off-budget through UN agencies and NGOs. "
+                "Across sanctioned or unrecognized territories, USAID disbursed $2.01 Billion in Assad-era Syria (2014-Dec 2024; 74% redacted; $0.3 Million post-Assad), "
+                "$1.24 Billion in Yemen, $837 Million in post-Taliban Afghanistan (49% redacted), and $483 Million in Maduro-era Venezuela (70% redacted). "
+                "Separate non-regime civil-society grants in China ($24M), Belarus ($18M), and Cuba ($12M) are tracked in their own category."
+            ),
+            "why_it_matters": (
+                "Section 7008 bars direct assistance 'to the government of' a coup state while exempting democracy aid and 'notwithstanding' humanitarian relief. "
+                "The real oversight pressure points are delayed executive coup certifications, checkpoint/FX diversion risks inside junta zones, and 49%-74% redaction rates that shield contractors from public scrutiny."
+            ),
+            "open_question": (
+                "Auditors need sub-grant tracking and local FX conversion disclosures to verify how much off-budget humanitarian cash reaches civilians versus local regime levies or stacked UN/INGO overhead."
+            ),
+            "explore_ein": None,
+            "explore_detector": "REGIME_ZONES",
+            "hf_url": HF_DATASET_URL,
+            "verdict_badge": "USAID (072) Only",
         },
         {
             "id": "story-gavi-vaccines",
