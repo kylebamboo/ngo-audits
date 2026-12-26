@@ -2,108 +2,635 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>USAID Full-History Forensic Workbench (1946–2026)</title>
   <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
   <style>
-    :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --warn:#f85149; --ok:#3fb950; }
-    * { box-sizing: border-box; }
-    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
-    header { display:flex; align-items:center; gap:12px; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
-    header h1 { font-size:15px; margin:0; letter-spacing:0.3px; }
-    .kpi { font-size:12px; padding:4px 9px; border-radius:6px; background:#21262d; border:1px solid var(--border); }
-    .kpi b { color:var(--accent); }
-    .kpi.gap b { color:var(--warn); }
-    .search-box { margin-left:auto; display:flex; gap:6px; }
-    input, select, button { background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; font-size:12px; }
-    button { cursor:pointer; background:#238636; border-color:#2ea043; font-weight:600; }
-    button.sec { background:#21262d; border-color:var(--border); font-weight:500; }
-    .grid { flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:8px; padding:8px; min-height:0; }
-    .pane { background:var(--panel); border:1px solid var(--border); border-radius:8px; display:flex; flex-direction:column; min-height:0; overflow:hidden; }
-    .pane-hdr { display:flex; align-items:center; justify-content:space-between; padding:7px 12px; border-bottom:1px solid var(--border); font-size:12px; font-weight:600; color:var(--muted); }
-    .pane-body { flex:1; position:relative; overflow:auto; padding:8px; min-height:0; }
-    #cy { width:100%; height:100%; min-height:260px; }
-    #chart { width:100%; height:100%; min-height:260px; }
-    table { width:100%; border-collapse:collapse; font-size:11.5px; }
-    th, td { text-align:left; padding:5px 6px; border-bottom:1px solid #21262d; }
-    tr:hover { background:#21262d; cursor:pointer; }
-    .badge { padding:2px 6px; border-radius:4px; font-size:10px; font-weight:600; background:#1f6feb33; color:var(--accent); }
-    .badge.ok { background:#23863633; color:var(--ok); }
-    .badge.warn { background:#f8514933; color:var(--warn); }
-    pre { white-space:pre-wrap; font-size:11.5px; line-height:1.45; margin:0; color:#c9d1d9; }
-    .tabs { display:flex; gap:6px; }
+    :root {
+      --bg: #0b0f16;
+      --surface: #131922;
+      --surface-2: #1b2330;
+      --border: #2c3747;
+      --text: #eef3f8;
+      --muted: #9aa7b8;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.16);
+      --warn: #f87171;
+      --warn-soft: rgba(248, 113, 113, 0.16);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.16);
+      --amber: #fbbf24;
+      --radius: 14px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      font-size: 16px;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      overflow-y: auto;
+      overflow-x: hidden;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Sticky Top Navigation & Global Search */
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(19, 25, 34, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 14px clamp(16px, 3vw, 28px);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .topbar-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: clamp(20px, 2.2vw, 25px);
+      font-weight: 750;
+      letter-spacing: -0.015em;
+      color: #ffffff;
+    }
+
+    .brand .subtitle {
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    .search-box {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1 1 320px;
+      max-width: 520px;
+    }
+
+    .search-box input {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .nav-pills {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .nav-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+      color: var(--text);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .nav-pill:hover, .nav-pill:focus-visible {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      outline: none;
+    }
+
+    /* Controls */
+    input, select, button {
+      font-family: inherit;
+      font-size: 15px;
+      min-height: 42px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      padding: 9px 14px;
+    }
+
+    input::placeholder { color: #748399; }
+
+    input:focus-visible, select:focus-visible, button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    button {
+      cursor: pointer;
+      background: #238636;
+      border-color: #2ea043;
+      color: #ffffff;
+      font-weight: 650;
+      white-space: nowrap;
+      transition: filter 0.15s ease, background 0.15s ease;
+    }
+
+    button:hover { filter: brightness(1.08); }
+
+    button.sec {
+      background: var(--surface-2);
+      border-color: var(--border);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    button.sec:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    button.sec.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: #ffffff;
+    }
+
+    /* Main Single-Column Flow Container */
+    main.shell {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 22px clamp(14px, 3vw, 28px) 72px;
+      display: flex;
+      flex-direction: column;
+      gap: 26px;
+    }
+
+    /* KPI Strip */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 14px;
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .kpi-label {
+      font-size: 13px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .kpi-val {
+      font-size: clamp(24px, 2.5vw, 30px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--accent);
+      line-height: 1.15;
+    }
+
+    .kpi-card.gap .kpi-val { color: var(--warn); }
+    .kpi-card.ok .kpi-val { color: var(--ok); }
+
+    /* Single-Unit Display Sections */
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      scroll-margin-top: 136px;
+    }
+
+    .card-hdr {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 18px 20px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .card-hdr-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: clamp(18px, 1.8vw, 21px);
+      font-weight: 750;
+      color: #ffffff;
+    }
+
+    .card-meta {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--accent);
+      word-break: break-word;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .toolbar input {
+      flex: 1 1 240px;
+      min-width: 180px;
+    }
+
+    .toolbar select {
+      flex: 1 1 280px;
+      max-width: 100%;
+    }
+
+    .checkbox-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 42px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 14.5px;
+      color: var(--text);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .checkbox-pill input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      min-height: 18px;
+      margin: 0;
+      accent-color: var(--accent);
+    }
+
+    .card-body {
+      padding: 18px 20px;
+    }
+
+    .card-body.flush {
+      padding: 0;
+    }
+
+    /* Cytoscape Graph Stage */
+    #cy {
+      width: 100%;
+      height: clamp(460px, 60vh, 680px);
+      background: radial-gradient(circle at top, #101724 0%, #0b0f16 70%);
+    }
+
+    .graph-hint {
+      padding: 10px 20px;
+      border-top: 1px solid var(--border);
+      background: #0f141d;
+      color: var(--muted);
+      font-size: 13.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--text);
+    }
+
+    .dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    /* Plotly Stage */
+    #chart {
+      width: 100%;
+      height: clamp(420px, 52vh, 560px);
+    }
+
+    /* Tables (Horizontal Scroll Safe, Generous Sizing) */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      max-height: 540px;
+      overflow-y: auto;
+      border-top: 1px solid var(--border);
+    }
+
+    #family-roster {
+      display: none;
+      border-top: 1px solid var(--border);
+      background: #0e131b;
+    }
+
+    .roster-hdr {
+      padding: 12px 20px;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--text);
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 15px;
+      min-width: 640px;
+    }
+
+    thead th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: #161e2b;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      text-align: left;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    tbody td {
+      padding: 13px 16px;
+      border-bottom: 1px solid #1e2736;
+      vertical-align: middle;
+      color: var(--text);
+    }
+
+    tbody tr:hover {
+      background: #1c2636;
+      cursor: pointer;
+    }
+
+    td.num, th.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      font-weight: 650;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 700;
+      background: var(--accent-soft);
+      color: var(--accent);
+      line-height: 1.3;
+      word-break: break-word;
+    }
+
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.warn { background: var(--warn-soft); color: var(--warn); }
+
+    /* Dossiers & Mermaid */
+    #mermaid-box {
+      margin-bottom: 18px;
+      padding: 16px;
+      background: #0d121a;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow-x: auto;
+    }
+
+    #mermaid-box:empty { display: none; }
+
+    #doc-body {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 15px;
+      line-height: 1.7;
+      margin: 0;
+      padding: 20px 22px;
+      background: #0d121a;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: #dbe4ef;
+      max-height: 680px;
+      overflow-y: auto;
+    }
+
+    #doc-body.expanded {
+      max-height: none;
+    }
+
+    .status-banner {
+      display: none;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      color: #ffffff;
+      font-size: 14.5px;
+    }
+
+    @media (max-width: 720px) {
+      .topbar-inner { padding: 12px 14px; }
+      .search-box { max-width: 100%; }
+      .card-hdr { padding: 14px 16px; }
+      .card-body { padding: 14px 16px; }
+      #cy { height: 420px; }
+      #chart { height: 380px; }
+      #doc-body { font-size: 14px; padding: 14px 16px; }
+    }
   </style>
 </head>
 <body>
-  <header>
-    <h1>USAID Forensic Engine (1946–2026)</h1>
-    <div id="kpis" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
-    <div class="search-box">
-      <input id="q" placeholder="EIN, UEI, or NGO name (e.g. 521943638)" style="width:240px;" />
-      <button onclick="doSearch()">Inspect</button>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-row">
+        <div class="brand">
+          <h1>USAID Forensic Engine (1946–2026)</h1>
+          <span class="subtitle">Single-column forensic audit workbench &bull; Ephemeral DuckDB + ZSTD Parquet</span>
+        </div>
+        <div class="search-box">
+          <input id="q" placeholder="Search EIN, UEI, or NGO name (e.g. 521943638)" />
+          <button onclick="doSearch()">Inspect</button>
+        </div>
+      </div>
+      <nav class="nav-pills" aria-label="Dashboard sections">
+        <a class="nav-pill" href="#sec-graph">1. Entity &amp; POI Graph</a>
+        <a class="nav-pill" href="#sec-charts">2. Reconciliation &amp; Capture</a>
+        <a class="nav-pill" href="#sec-queue">3. Detector Queue</a>
+        <a class="nav-pill" href="#sec-dossiers">4. Verified Dossiers</a>
+      </nav>
     </div>
   </header>
 
-  <div class="grid">
-    <!-- Pane 1: Cytoscape Multi-Hop Entity & Flow Graph -->
-    <div class="pane">
-      <div class="pane-hdr">
-        <span>1. MULTI-HOP ENTITY &amp; WIKIPEDIA POI GRAPH (Cytoscape)</span>
-        <div class="tabs">
-          <input id="poi-q" placeholder="POI name / QID (e.g. Tim Kaine)" style="width:155px;padding:3px 7px;" />
-          <button class="sec" onclick="doPoiSearch()">POI</button>
-          <button class="sec" onclick="doPoiFamilySearch()" title="5-level BFS family tree (L0->L5), deduped with shared NGO/company overlap loops & political ties">Family (5L)</button>
-          <label style="display:flex;align-items:center;gap:3px;font-size:11px;color:var(--muted);"><input id="sec-enrich" type="checkbox" style="margin:0;" />SEC</label>
-          <span id="graph-title" style="color:var(--accent)">EIN 521943638</span>
+  <main class="shell">
+    <div id="status-banner" class="status-banner"></div>
+
+    <!-- Macro KPI Cards -->
+    <section id="kpis" class="kpi-strip" aria-label="Macro ledger totals">
+      <div class="kpi-card"><span class="kpi-label">Loading ledger totals</span><span class="kpi-val">...</span></div>
+    </section>
+
+    <!-- Section 1: Multi-Hop Entity & Wikipedia POI Graph -->
+    <section id="sec-graph" class="card">
+      <div class="card-hdr">
+        <div class="card-hdr-top">
+          <h2 class="card-title">1. Multi-Hop Entity &amp; Wikipedia POI Graph</h2>
+          <span id="graph-title" class="card-meta">EIN 521943638</span>
+        </div>
+        <div class="toolbar">
+          <input id="poi-q" placeholder="POI name or QID (e.g. Tim Kaine)" />
+          <button class="sec" onclick="doPoiSearch()">POI Ego Graph</button>
+          <button class="sec" onclick="doPoiFamilySearch()" title="5-level BFS family tree (L0->L5), deduped with shared NGO/company overlap loops &amp; political ties">Family Tree (5L)</button>
+          <label class="checkbox-pill" title="Include SEC EDGAR corporate ties during 5-level family traversal">
+            <input id="sec-enrich" type="checkbox" />
+            <span>SEC Ties</span>
+          </label>
+          <button class="sec" onclick="zoomGraph(1.25)">Zoom +</button>
+          <button class="sec" onclick="zoomGraph(0.8)">Zoom &minus;</button>
+          <button class="sec" onclick="fitGraph()">Fit</button>
+          <button id="wheel-btn" class="sec" onclick="toggleWheelZoom()">Scroll Zoom: Off</button>
         </div>
       </div>
-      <div class="pane-body" style="padding:0;display:flex;flex-direction:column;">
-        <div id="cy" style="flex:1;min-height:200px;"></div>
-        <div id="family-roster" style="display:none;max-height:145px;overflow:auto;border-top:1px solid var(--border);padding:6px 8px;background:#0d1117;font-size:11px;"></div>
+      <div class="card-body flush">
+        <div id="cy"></div>
+        <div class="graph-hint">
+          <span>Drag to pan &bull; Use Zoom +/&minus;/Fit buttons or toggle Scroll Zoom so page scrolling stays smooth.</span>
+          <div class="legend">
+            <span class="legend-item"><i class="dot" style="background:#f85149;"></i>Target / GOP</span>
+            <span class="legend-item"><i class="dot" style="background:#58a6ff;"></i>Agency / Dem</span>
+            <span class="legend-item"><i class="dot" style="background:#3fb950;"></i>Subgrantee / NGO</span>
+            <span class="legend-item"><i class="dot" style="background:#d29922;"></i>Affiliate / Corp</span>
+            <span class="legend-item"><i class="dot" style="background:#bc8cff;"></i>Officer / POI</span>
+          </div>
+        </div>
+        <div id="family-roster"></div>
       </div>
-    </div>
+    </section>
 
-    <!-- Pane 2: Macro Cross-Ledger Divergence & 20-Year Capture Curve -->
-    <div class="pane">
-      <div class="pane-hdr">
-        <span>2. CROSS-LEDGER RECONCILIATION &amp; CAPTURE CURVE (Plotly)</span>
-        <div class="tabs">
-          <button class="sec" onclick="renderMacroChart()">Macro 2001–2026</button>
-          <button class="sec" onclick="loadCaptureCurve(currentEin)">NGO Capture Curve</button>
+    <!-- Section 2: Cross-Ledger Reconciliation & Capture Curve -->
+    <section id="sec-charts" class="card">
+      <div class="card-hdr">
+        <div class="card-hdr-top">
+          <h2 class="card-title">2. Cross-Ledger Reconciliation &amp; Capture Curve</h2>
+          <div class="toolbar">
+            <button id="btn-macro" class="sec active" onclick="renderMacroChart()">Macro 2001–2026</button>
+            <button id="btn-curve" class="sec" onclick="loadCaptureCurve(currentEin)">NGO Capture Curve</button>
+          </div>
         </div>
       </div>
-      <div class="pane-body" style="padding:0;"><div id="chart"></div></div>
-    </div>
-
-    <!-- Pane 3: Live Detector Queue & Dossiers -->
-    <div class="pane">
-      <div class="pane-hdr">
-        <span>3. FAIL-CLOSED DETECTOR QUEUE &amp; WIKIPEDIA POI PATHS</span>
-        <select id="det-select" onchange="loadLeads(this.value)">
-          <option value="d01_vanishing_field_dollar">d01_v4: Two-Arm Capture Drift</option>
-          <option value="d02_termination_ledger_mismatch" selected>d02: DOGE vs USAspending</option>
-          <option value="d03_award_reincarnation">d03: USAID -> State/DFC</option>
-          <option value="d04_capacity_and_notch_bunching">d04: Missing Audit &amp; Hours</option>
-          <option value="d05_table_clone_and_entropy">d05: Table Clones</option>
-          <option value="POI_PATHS">Stage 1C: Wikipedia POI Paths (Local)</option>
-        </select>
+      <div class="card-body flush">
+        <div id="chart"></div>
       </div>
-      <div class="pane-body"><table id="leads-tbl"><thead><tr><th>Flag</th><th>Award / ID</th><th>EIN/UEI</th><th>2026 USD</th></tr></thead><tbody></tbody></table></div>
-    </div>
+    </section>
 
-    <!-- Pane 4: GAGAS 5-Cs Verified Dossiers & Mermaid Lineage -->
-    <div class="pane">
-      <div class="pane-hdr">
-        <span>4. VERIFIED #NGO-USAID-DOSSIERS &amp; BIG 4 BINDERS</span>
-        <select id="doc-select" onchange="renderSelectedDoc()"></select>
+    <!-- Section 3: Live Detector Queue & Wikipedia POI Paths -->
+    <section id="sec-queue" class="card">
+      <div class="card-hdr">
+        <div class="card-hdr-top">
+          <h2 class="card-title">3. Fail-Closed Detector Queue &amp; Wikipedia POI Paths</h2>
+          <span id="queue-count" class="card-meta"></span>
+        </div>
+        <div class="toolbar">
+          <select id="det-select" onchange="loadLeads(this.value)" aria-label="Select detector queue">
+            <option value="d01_vanishing_field_dollar">d01_v4: Two-Arm Capture Drift</option>
+            <option value="d02_termination_ledger_mismatch" selected>d02: DOGE vs USAspending</option>
+            <option value="d03_award_reincarnation">d03: USAID -&gt; State/DFC</option>
+            <option value="d04_capacity_and_notch_bunching">d04: Missing Audit &amp; Hours</option>
+            <option value="d05_table_clone_and_entropy">d05: Table Clones</option>
+            <option value="d10_co_located_hybrids_and_vendor_self_dealing">d10: Co-Located 501(c)(3) / For-Profit Hybrids</option>
+            <option value="POI_PATHS">Stage 1C: Wikipedia POI Paths (Local)</option>
+          </select>
+        </div>
       </div>
-      <div class="pane-body">
-        <div id="mermaid-box" style="margin-bottom:10px;"></div>
+      <div class="card-body flush">
+        <div class="table-wrap">
+          <table id="leads-tbl">
+            <thead>
+              <tr>
+                <th>Flag / Type</th>
+                <th>Award / Path</th>
+                <th>EIN / UEI / Relation</th>
+                <th class="num">2026 USD</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Verified Dossiers & Big 4 Binders -->
+    <section id="sec-dossiers" class="card">
+      <div class="card-hdr">
+        <div class="card-hdr-top">
+          <h2 class="card-title">4. Verified Dossiers &amp; Big 4 Binders</h2>
+          <button id="expand-doc-btn" class="sec" onclick="toggleDocExpand()">Expand Full Height</button>
+        </div>
+        <div class="toolbar">
+          <select id="doc-select" onchange="renderSelectedDoc()" aria-label="Select verified dossier"></select>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="mermaid-box"></div>
         <pre id="doc-body">Loading verified dossiers...</pre>
       </div>
-    </div>
-  </div>
+    </section>
+  </main>
 
 <script>
 mermaid.initialize({ startOnLoad: false, theme: 'dark' });
@@ -111,50 +638,89 @@ let overviewData = null;
 let docsBundle = null;
 let currentEin = '521943638';
 let cy = null;
+let wheelZoomEnabled = false;
+
+function setStatus(msg) {
+  const el = document.getElementById('status-banner');
+  if (!msg) { el.style.display = 'none'; el.textContent = ''; return; }
+  el.textContent = msg;
+  el.style.display = 'block';
+}
 
 async function init() {
+  document.getElementById('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+  document.getElementById('poi-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doPoiSearch(); });
+
   overviewData = await (await fetch('/api/overview')).json();
   const t = overviewData.totals || {};
-  document.getElementById('kpis').innerHTML = `
-    <span class="kpi">FA Oblig: <b>$${t.fa_oblig_bn || 0}B</b></span>
-    <span class="kpi">USAspending: <b>$${t.usasp_oblig_bn || 0}B</b></span>
-    <span class="kpi gap">FA–USAsp Gap: <b>$${t.fa_vs_usasp_gap_bn || 0}B</b></span>
-    <span class="kpi">FAC 98.*: <b>$${t.fac_98_bn || 0}B</b></span>
-    <span class="kpi">DOGE Claimed: <b>$${t.doge_savings_bn || 0}B</b></span>
-  `;
+  const kpisEl = document.getElementById('kpis');
+  kpisEl.replaceChildren();
+  const cards = [
+    { label: 'ForeignAssistance.gov Oblig', val: `$${t.fa_oblig_bn || 0}B`, cls: '' },
+    { label: 'USAspending 072 Oblig', val: `$${t.usasp_oblig_bn || 0}B`, cls: '' },
+    { label: 'FA vs. USAspending Gap', val: `$${t.fa_vs_usasp_gap_bn || 0}B`, cls: 'gap' },
+    { label: 'FAC 98.* Audited', val: `$${t.fac_98_bn || 0}B`, cls: 'ok' },
+    { label: 'DOGE Claimed Savings', val: `$${t.doge_savings_bn || 0}B`, cls: 'gap' },
+  ];
+  for (const c of cards) {
+    const div = document.createElement('div');
+    div.className = 'kpi-card' + (c.cls ? ' ' + c.cls : '');
+    const lbl = document.createElement('span'); lbl.className = 'kpi-label'; lbl.textContent = c.label;
+    const val = document.createElement('span'); val.className = 'kpi-val'; val.textContent = c.val;
+    div.append(lbl, val);
+    kpisEl.appendChild(div);
+  }
   renderMacroChart();
   await Promise.all([loadGraph(currentEin), loadLeads('d02_termination_ledger_mismatch'), loadDocs()]);
 }
 
+function setChartTab(activeId) {
+  document.getElementById('btn-macro').classList.toggle('active', activeId === 'btn-macro');
+  document.getElementById('btn-curve').classList.toggle('active', activeId === 'btn-curve');
+}
+
 function renderMacroChart() {
+  setChartTab('btn-macro');
   const rows = (overviewData && overviewData.reconciliation_by_year) || [];
   const x = rows.map(r => r.fiscal_year);
   Plotly.newPlot('chart', [
-    { x, y: rows.map(r => r.fa_oblig_usd/1e9), name: 'FA.gov USAID Oblig ($B)', type: 'scatter', mode: 'lines+markers' },
-    { x, y: rows.map(r => r.usasp_oblig_usd/1e9), name: 'USAspending 072 Oblig ($B)', type: 'scatter', mode: 'lines+markers' },
-    { x, y: rows.map(r => r.fac_98_usd/1e9), name: 'FAC 98.* Audited ($B)', type: 'scatter', mode: 'lines' },
+    { x, y: rows.map(r => r.fa_oblig_usd/1e9), name: 'FA.gov USAID Oblig ($B)', type: 'scatter', mode: 'lines+markers', line: { width: 3 }, marker: { size: 7 } },
+    { x, y: rows.map(r => r.usasp_oblig_usd/1e9), name: 'USAspending 072 Oblig ($B)', type: 'scatter', mode: 'lines+markers', line: { width: 3 }, marker: { size: 7 } },
+    { x, y: rows.map(r => r.fac_98_usd/1e9), name: 'FAC 98.* Audited ($B)', type: 'scatter', mode: 'lines', line: { width: 2.5 } },
     { x, y: rows.map(r => r.doge_savings_usd/1e9), name: 'DOGE Claimed Savings ($B)', type: 'bar' }
   ], {
-    paper_bgcolor:'#161b22', plot_bgcolor:'#0d1117', font:{color:'#e6edf3', size:11},
-    margin:{t:20, r:15, l:45, b:35}, legend:{orientation:'h', y:1.12}
-  }, { responsive: true });
+    paper_bgcolor: '#131922',
+    plot_bgcolor: '#0b0f16',
+    font: { color: '#eef3f8', size: 14 },
+    margin: { t: 48, r: 24, l: 64, b: 56 },
+    yaxis: { title: 'USD ($ Billions)', gridcolor: '#1e2736' },
+    xaxis: { title: 'Fiscal Year', gridcolor: '#1e2736' },
+    legend: { orientation: 'h', y: 1.14, font: { size: 13.5 } }
+  }, { responsive: true, scrollZoom: false });
 }
 
 async function loadCaptureCurve(ein) {
+  setChartTab('btn-curve');
   const data = await (await fetch('/api/capture-curve?ein=' + encodeURIComponent(ein))).json();
   const s = data.series || [];
   Plotly.newPlot('chart', [
-    { x: s.map(r => r.tax_year), y: s.map(r => r.overhead_plus_11g_pct), name: 'Mgmt + Line 11g (% Exp)', type:'scatter', mode:'lines+markers', line:{color:'#f85149'} },
-    { x: s.map(r => r.tax_year), y: s.map(r => r.sched_f_foreign_pct), name: 'Schedule F Foreign (% Exp)', type:'scatter', mode:'lines+markers', line:{color:'#3fb950'} },
-    { x: s.map(r => r.tax_year), y: s.map(r => r.govt_dependency_pct), name: 'Govt Grant Dependency (% Rev)', type:'scatter', mode:'lines', line:{color:'#58a6ff', dash:'dot'} }
+    { x: s.map(r => r.tax_year), y: s.map(r => r.overhead_plus_11g_pct), name: 'Mgmt + Line 11g (% Exp)', type:'scatter', mode:'lines+markers', line:{color:'#f87171', width:3}, marker:{size:8} },
+    { x: s.map(r => r.tax_year), y: s.map(r => r.sched_f_foreign_pct), name: 'Schedule F Foreign (% Exp)', type:'scatter', mode:'lines+markers', line:{color:'#4ade80', width:3}, marker:{size:8} },
+    { x: s.map(r => r.tax_year), y: s.map(r => r.govt_dependency_pct), name: 'Govt Grant Dependency (% Rev)', type:'scatter', mode:'lines', line:{color:'#60a5fa', dash:'dot', width:2.5} }
   ], {
-    title: { text: `${data.org_name || ein} — Multi-Decade Capture Curve`, font:{size:12} },
-    paper_bgcolor:'#161b22', plot_bgcolor:'#0d1117', font:{color:'#e6edf3', size:11},
-    margin:{t:35, r:15, l:45, b:35}, yaxis:{title:'%'}, legend:{orientation:'h', y:-0.2}
-  }, { responsive: true });
+    title: { text: `${data.org_name || ein} — Multi-Decade Capture Curve`, font: { size: 17 } },
+    paper_bgcolor: '#131922',
+    plot_bgcolor: '#0b0f16',
+    font: { color: '#eef3f8', size: 14 },
+    margin: { t: 56, r: 24, l: 64, b: 64 },
+    yaxis: { title: 'Share (%)', gridcolor: '#1e2736' },
+    xaxis: { title: 'Tax Year', gridcolor: '#1e2736' },
+    legend: { orientation: 'h', y: -0.22, font: { size: 13.5 } }
+  }, { responsive: true, scrollZoom: false });
 }
 
 async function loadGraph(ident) {
+  document.getElementById('family-roster').style.display = 'none';
   const data = await (await fetch('/api/graph?id=' + encodeURIComponent(ident))).json();
   if (data.ein) currentEin = data.ein;
   document.getElementById('graph-title').textContent = `${data.label || ident} (EIN ${data.ein || 'N/A'})`;
@@ -173,7 +739,7 @@ async function loadPoiGraph(nodeId) {
     a.href = wikiUrl;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
-    a.style.color = '#3fb950';
+    a.style.color = '#4ade80';
     a.textContent = '[Wiki oldid]';
     titleEl.appendChild(a);
   }
@@ -182,7 +748,9 @@ async function loadPoiGraph(nodeId) {
 
 async function loadPoiFamilyNetwork(nodeId) {
   const sec = document.getElementById('sec-enrich').checked ? '1' : '0';
+  setStatus(`Loading 5-level family graph for ${nodeId}...`);
   const data = await (await fetch('/api/poi/family-network?id=' + encodeURIComponent(nodeId) + '&max_depth=5&max_people=60&enrich_sec=' + sec)).json();
+  setStatus('');
   const titleEl = document.getElementById('graph-title');
   const loops = (data.kinship_ngo_overlap_loops || []).length;
   titleEl.textContent = `5L Family (${data.unique_people_count || 0} ppl, L0-L${data.max_level_reached || 0}, ${loops} shared NGO/corp loops): ${data.label || nodeId}`;
@@ -193,7 +761,7 @@ async function loadPoiFamilyNetwork(nodeId) {
     a.href = wikiUrl;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
-    a.style.color = '#3fb950';
+    a.style.color = '#4ade80';
     a.textContent = '[Wiki oldid]';
     titleEl.appendChild(a);
   }
@@ -203,10 +771,17 @@ async function loadPoiFamilyNetwork(nodeId) {
   const profs = data.people_profiles || [];
   if (profs.length > 0) {
     roster.style.display = 'block';
+    const hdr = document.createElement('div');
+    hdr.className = 'roster-hdr';
+    hdr.textContent = `Deduplicated 5-Level Family Roster (${profs.length} unique people)`;
+    roster.appendChild(hdr);
+    const wrap = document.createElement('div');
+    wrap.className = 'table-wrap';
+    wrap.style.maxHeight = '360px';
     const tbl = document.createElement('table');
     const thead = document.createElement('thead');
     const hr = document.createElement('tr');
-    for (const h of ['Person (Rel)', 'Party / Offices', 'NGO Ties', 'Companies / Orgs']) {
+    for (const h of ['Person (Relation)', 'Party / Offices', 'NGO Ties', 'Companies / Orgs']) {
       const th = document.createElement('th'); th.textContent = h; hr.appendChild(th);
     }
     thead.appendChild(hr); tbl.appendChild(thead);
@@ -229,7 +804,9 @@ async function loadPoiFamilyNetwork(nodeId) {
       tr.append(td1, td2, td3, td4);
       tb.appendChild(tr);
     }
-    tbl.appendChild(tb); roster.appendChild(tbl);
+    tbl.appendChild(tb);
+    wrap.appendChild(tbl);
+    roster.appendChild(wrap);
   } else {
     roster.style.display = 'none';
   }
@@ -251,34 +828,93 @@ async function doPoiFamilySearch() {
   await loadPoiFamilyNetwork((first && first.node_id) || q);
 }
 
+function zoomGraph(factor) {
+  if (!cy) return;
+  const z = cy.zoom() * factor;
+  cy.zoom({ level: Math.max(0.2, Math.min(3.5, z)), renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+}
+
+function fitGraph() {
+  if (cy) cy.fit(undefined, 36);
+}
+
+function toggleWheelZoom() {
+  wheelZoomEnabled = !wheelZoomEnabled;
+  const btn = document.getElementById('wheel-btn');
+  btn.textContent = wheelZoomEnabled ? 'Scroll Zoom: On' : 'Scroll Zoom: Off';
+  btn.classList.toggle('active', wheelZoomEnabled);
+  if (cy) cy.userZoomingEnabled(wheelZoomEnabled);
+}
+
 function renderCytoscape(elements) {
   const colors = {
-    agency:'#1f6feb', target_entity:'#f85149', schedule_r_affiliate:'#d29922',
-    subgrantee:'#3fb950', officer:'#a371f7', poi_person:'#bc8cff', poi_org:'#3fb950',
-    party_republican:'#f85149', party_democrat:'#58a6ff', party_independent:'#a371f7', company:'#d29922'
+    agency:'#3b82f6', target_entity:'#f87171', schedule_r_affiliate:'#fbbf24',
+    subgrantee:'#4ade80', officer:'#c084fc', poi_person:'#c084fc', poi_org:'#4ade80',
+    party_republican:'#f87171', party_democrat:'#60a5fa', party_independent:'#c084fc', company:'#fbbf24'
   };
   if (cy) cy.destroy();
   cy = cytoscape({
     container: document.getElementById('cy'),
     elements: elements,
+    userZoomingEnabled: wheelZoomEnabled,
     style: [
-      { selector:'node', style:{ 'label':'data(label)', 'color':'#e6edf3', 'font-size':'10px', 'text-wrap':'wrap', 'text-max-width':'100px', 'background-color': ele => colors[ele.data('kind')] || '#8b949e', 'width':'30px', 'height':'30px' } },
-      { selector:'edge', style:{ 'label':'data(label)', 'color':'#8b949e', 'font-size':'9px', 'width':1.5, 'line-color':'#30363d', 'target-arrow-shape':'triangle', 'target-arrow-color':'#58a6ff', 'curve-style':'bezier' } }
+      {
+        selector: 'node',
+        style: {
+          'label': 'data(label)',
+          'color': '#eef3f8',
+          'font-size': '13px',
+          'font-weight': '600',
+          'text-outline-color': '#0b0f16',
+          'text-outline-width': 2.5,
+          'text-valign': 'bottom',
+          'text-margin-y': 6,
+          'text-wrap': 'wrap',
+          'text-max-width': '150px',
+          'background-color': ele => colors[ele.data('kind')] || '#9aa7b8',
+          'border-width': 2,
+          'border-color': '#0b0f16',
+          'width': '40px',
+          'height': '40px'
+        }
+      },
+      {
+        selector: 'edge',
+        style: {
+          'label': 'data(label)',
+          'color': '#b6c2d2',
+          'font-size': '11.5px',
+          'text-background-color': '#0b0f16',
+          'text-background-opacity': 0.85,
+          'text-background-padding': '3px',
+          'width': 2,
+          'line-color': '#3a4960',
+          'target-arrow-shape': 'triangle',
+          'target-arrow-color': '#60a5fa',
+          'curve-style': 'bezier'
+        }
+      }
     ],
-    layout: { name:'cose', animate:false, padding:20 }
+    layout: { name: 'cose', animate: false, padding: 36, nodeRepulsion: 8000 }
   });
 }
 
 async function loadLeads(det) {
   const tbody = document.querySelector('#leads-tbl tbody');
+  const countEl = document.getElementById('queue-count');
   tbody.replaceChildren();
   if (det === 'POI_PATHS') {
     const data = await (await fetch('/api/poi/paths?limit=80')).json();
-    for (const p of (data.paths || [])) {
+    const paths = data.paths || [];
+    countEl.textContent = `${paths.length} paths`;
+    for (const p of paths) {
       const usd = p.usaid_exposure_const_2026 ? '$' + (p.usaid_exposure_const_2026/1e6).toFixed(1) + 'M' : '$0';
       const chain = p.person_a_id === p.person_b_id ? `${p.person_a_name} -> ${p.org_name}` : `${p.person_a_name} -> ${p.person_b_name} -> ${p.org_name}`;
       const tr = document.createElement('tr');
-      tr.addEventListener('click', () => loadPoiGraph(String(p.person_a_id || '')));
+      tr.addEventListener('click', () => {
+        loadPoiGraph(String(p.person_a_id || ''));
+        document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
+      });
       const td1 = document.createElement('td');
       const sp = document.createElement('span');
       sp.className = 'badge warn';
@@ -286,14 +922,16 @@ async function loadLeads(det) {
       td1.appendChild(sp);
       const td2 = document.createElement('td'); td2.textContent = chain;
       const td3 = document.createElement('td'); td3.textContent = String(p.relation_chain || '');
-      const td4 = document.createElement('td'); td4.textContent = usd;
+      const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
       tr.append(td1, td2, td3, td4);
       tbody.appendChild(tr);
     }
     return;
   }
   const data = await (await fetch('/api/leads?detector=' + encodeURIComponent(det) + '&limit=60')).json();
-  for (const l of (data.leads || [])) {
+  const leads = data.leads || [];
+  countEl.textContent = `${leads.length} leads shown`;
+  for (const l of leads) {
     const id = String(l.ein || l.uei || '');
     const ein = String(l.ein || '');
     const usd = l.constant_dollars ? '$' + (l.constant_dollars/1e6).toFixed(2) + 'M' : '$0';
@@ -302,6 +940,7 @@ async function loadLeads(det) {
       if (id) {
         loadGraph(id);
         if (ein) loadCaptureCurve(ein);
+        document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
       }
     });
     const td1 = document.createElement('td');
@@ -310,8 +949,8 @@ async function loadLeads(det) {
     sp.textContent = String(l.status_flag || '');
     td1.appendChild(sp);
     const td2 = document.createElement('td'); td2.textContent = String(l.award_identifier || '');
-    const td3 = document.createElement('td'); td3.textContent = id;
-    const td4 = document.createElement('td'); td4.textContent = usd;
+    const td3 = document.createElement('td'); td3.textContent = id || '—';
+    const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = usd;
     tr.append(td1, td2, td3, td4);
     tbody.appendChild(tr);
   }
@@ -345,8 +984,12 @@ async function renderSelectedDoc() {
   if (kind === 'dossier') {
     const d = docsBundle.dossiers[Number(idx)];
     body.textContent = d.markdown;
-    const { svg } = await mermaid.render('mmd_' + Date.now(), d.mermaid);
-    mb.innerHTML = svg;
+    if (d.mermaid) {
+      const { svg } = await mermaid.render('mmd_' + Date.now(), d.mermaid);
+      mb.innerHTML = svg;
+    } else {
+      mb.innerHTML = '';
+    }
   } else {
     const e = docsBundle.engagements[Number(idx)];
     mb.innerHTML = '';
@@ -356,14 +999,25 @@ async function renderSelectedDoc() {
   }
 }
 
+function toggleDocExpand() {
+  const body = document.getElementById('doc-body');
+  const btn = document.getElementById('expand-doc-btn');
+  const expanded = body.classList.toggle('expanded');
+  btn.textContent = expanded ? 'Collapse Height' : 'Expand Full Height';
+  btn.classList.toggle('active', expanded);
+}
+
 async function doSearch() {
   const q = document.getElementById('q').value.trim();
   if (!q) return;
+  setStatus(`Searching "${q}"...`);
   const res = await (await fetch('/api/search?q=' + encodeURIComponent(q))).json();
+  setStatus('');
   const first = (res.results || [])[0];
   const target = (first && (first.ein || first.uei)) || q;
   await loadGraph(target);
   if (first && first.ein) await loadCaptureCurve(first.ein);
+  document.getElementById('sec-graph').scrollIntoView({ behavior: 'smooth' });
 }
 
 init();

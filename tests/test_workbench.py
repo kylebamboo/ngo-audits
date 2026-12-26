@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 
 import httpx
@@ -62,6 +63,13 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert r_neg_lim.status_code == 200
             assert "innerHTML = `POI:" not in r_html.text
             assert 'onclick="loadPoiGraph(' not in r_html.text
+
+            # Responsive single-column UX & natural vertical scroll regressions
+            assert 'name="viewport"' in r_html.text
+            assert not re.search(r"(?<![a-z-])height\s*:\s*100vh", r_html.text)
+            assert "grid-template-columns:1fr1fr" not in r_html.text.replace(" ", "")
+            assert "overflow-y: auto" in r_html.text
+            assert "userZoomingEnabled: wheelZoomEnabled" in r_html.text
     finally:
         srv.shutdown()
         srv.server_close()
