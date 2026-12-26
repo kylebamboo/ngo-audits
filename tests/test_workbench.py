@@ -47,6 +47,12 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert r_search.status_code == 200
             assert "results" in r_search.json()
 
+            r_top = client.get(f"{base}/api/leads", params={"detector": "TOP_RECIPIENTS", "limit": 5})
+            assert r_top.status_code == 200
+            top_rows = r_top.json()["leads"]
+            assert len(top_rows) >= 3
+            assert all(row.get("display_name") and "funded" in row.get("tldr", "").lower() for row in top_rows)
+
             r_leads = client.get(
                 f"{base}/api/leads",
                 params={"detector": "d02_termination_ledger_mismatch", "limit": 5},
@@ -59,6 +65,7 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert not first_lead["display_name"].startswith("ASST_NON_")
             assert first_lead.get("short_tag")
             assert len(first_lead.get("tldr", "")) >= 20
+            assert any(w in first_lead["tldr"].lower() for w in ("funded", "paid out"))
 
             r_graph = client.get(f"{base}/api/graph", params={"id": "521943638"})
             assert r_graph.status_code == 200

@@ -1168,17 +1168,18 @@
       </div>
     </section>
 
-    <!-- Section 4: Red-Flag Watchlist -->
+    <!-- Section 4: Spending Breakdown & Red-Flag Watchlist -->
     <section id="sec-queue" class="section-block">
       <div class="section-intro">
-        <h2>Red-Flag Watchlist</h2>
-        <p>Browse individual public-record mismatches by category. Activate any highlighted organization to jump straight to its chart and connection map.</p>
+        <h2>Who Got Paid &amp; Red-Flag Watchlist</h2>
+        <p>Start with the largest recipients of foreign-aid funding and what the money went toward, or switch categories to inspect specific public-record mismatches. Select any organization to open its spending chart and connections map.</p>
       </div>
       <div class="panel-card">
         <div class="panel-bar">
-          <label class="sr-only" for="det-select">Choose red-flag category</label>
+          <label class="sr-only" for="det-select">Choose spending view or red-flag category</label>
           <select id="det-select" onchange="loadLeads(this.value)">
-            <option value="d02_termination_ledger_mismatch" selected>Canceled Contracts vs. Actual Spending</option>
+            <option value="TOP_RECIPIENTS" selected>Where the Money Went: Top Spending Recipients (2001–2026)</option>
+            <option value="d02_termination_ledger_mismatch">Canceled Contracts vs. Actual Spending</option>
             <option value="d01_vanishing_field_dollar">Charities Where Overhead Grew While Overseas Aid Shrank</option>
             <option value="d03_award_reincarnation">Canceled Programs That Reappeared at Another Agency</option>
             <option value="d04_capacity_and_notch_bunching">Missing Independent Audits &amp; Unusual Executive Hours</option>
@@ -1188,13 +1189,13 @@
           </select>
           <span id="queue-count" class="pill info" aria-live="polite">Loading...</span>
         </div>
-        <div class="table-wrap" tabindex="0" role="region" aria-label="Scrollable watchlist table">
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Scrollable spending and watchlist table">
           <table id="leads-tbl">
-            <caption class="sr-only">Flagged public-record mismatches sorted by dollar amount</caption>
+            <caption class="sr-only">Foreign-aid recipients and flagged public-record mismatches sorted by dollar amount</caption>
             <thead>
               <tr>
-                <th scope="col">Organization &amp; Key Finding (TLDR)</th>
-                <th scope="col">Issue</th>
+                <th scope="col">Organization &amp; What Was Spent (TLDR)</th>
+                <th scope="col">Type / Flag</th>
                 <th scope="col" class="num">Amount</th>
               </tr>
             </thead>
@@ -1401,7 +1402,7 @@ async function init() {
     renderFeaturedStories(st.featured_stories || []);
     populateBriefSelect(st.dossier_digests || []);
     renderMacroChart();
-    await Promise.allSettled([loadGraph(currentEin), loadLeads('d02_termination_ledger_mismatch')]);
+    await Promise.allSettled([loadGraph(currentEin), loadLeads('TOP_RECIPIENTS')]);
   } catch (err) {
     showStatus(`Could not load initial audit summary: ${err.message}`, { isError: true });
   }
@@ -2486,7 +2487,7 @@ async function loadLeads(det) {
     }
     const data = await fetchJson('/api/leads?detector=' + encodeURIComponent(det) + '&limit=50', 'leads');
     const leads = data.leads || [];
-    countEl.textContent = `Top ${leads.length} flagged records`;
+    countEl.textContent = det === 'TOP_RECIPIENTS' ? `Top ${leads.length} funded organizations` : `Top ${leads.length} flagged records`;
     for (const l of leads) {
       const id = String(l.ein || l.uei || '');
       const ein = String(l.ein || '');
@@ -2498,7 +2499,7 @@ async function loadLeads(det) {
         ? () => {
             loadGraph(id);
             if (ein) loadCaptureCurve(ein);
-            scrollToSection('sec-charts');
+            scrollToSection(ein ? 'sec-charts' : 'sec-graph');
           }
         : null;
       const tr = document.createElement('tr');
@@ -2527,9 +2528,15 @@ async function loadLeads(det) {
 
       const tdTag = document.createElement('td');
       const sp = document.createElement('span');
-      sp.className = tagText === 'Already Spent' || tagText === '10x Typo' || tagText === 'Undisclosed HQ'
-        ? 'pill warn'
-        : 'pill amber';
+      if (tagText === 'Already Spent' || tagText === '10x Typo' || tagText === 'Undisclosed HQ' || tagText === 'Redacted Bucket') {
+        sp.className = 'pill warn';
+      } else if (tagText === 'U.S. Charity' || tagText === 'UN / Multilateral') {
+        sp.className = 'pill';
+      } else if (tagText === 'For-Profit Contractor' || tagText === 'University / Gov') {
+        sp.className = 'pill info';
+      } else {
+        sp.className = 'pill amber';
+      }
       sp.textContent = tagText;
       tdTag.appendChild(sp);
 
