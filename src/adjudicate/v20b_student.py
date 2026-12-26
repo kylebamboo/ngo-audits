@@ -22,13 +22,18 @@ import ast
 import hashlib
 import json
 import re
+import socket
+import subprocess
+import time
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from common.config import REPO_ROOT
+import httpx
+
+from common.config import ARTIFACTS_DIR, REPO_ROOT
 
 BENCH_V2_DIR = REPO_ROOT / "data" / "benchmarks" / "forensic_ngo_v2"
 STUDENT_OUT_DIR = BENCH_V2_DIR / "student_v20b"
@@ -111,19 +116,28 @@ def _extract_holdout_gold_cases(v20a_scoreboard_path: Path | None = None) -> lis
             tag = str(r.get("tag") or "")
             status = str(r.get("final_status") or "")
             conf = int(r.get("confirmed_count") or 0)
+            pid = str(r.get("packet_id") or "")
             is_ctrl = "CTRL" in tag.upper()
             if is_ctrl or status in ("PROMOTED_DOSSIER", "ROUTED_DETECTOR_PR", "CLOSED_GAP"):
                 expected = "DISCREPANCY_CONFIRMED" if (conf == 3 and not is_ctrl) else "NON_POSITIVE_OR_RESTRAINT"
+                tmap_p = ARTIFACTS_DIR / "private_maps" / f"{pid}.token_map.json"
+                blind_art_p = ""
+                if tmap_p.exists():
+                    tm = json.loads(tmap_p.read_text(encoding="utf-8"))
+                    cand = ARTIFACTS_DIR / "blind_stage" / str(tm.get("blind_packet_id") or "") / "artifact_01.json"
+                    if cand.exists():
+                        blind_art_p = str(cand)
                 gold.append(
                     {
-                        "case_id": f"LIVE_V20A:{tag}:{str(r.get('packet_id', ''))[:8]}",
-                        "group_key": str(r.get("packet_id", ""))[:8].lower(),
+                        "case_id": f"LIVE_V20A:{tag}:{pid[:8]}",
+                        "group_key": pid[:8].lower(),
                         "pocket": r.get("pocket"),
                         "tag": tag,
                         "is_negative_control": is_ctrl or conf == 0,
                         "expected_verdict_class": expected,
                         "council_confirmed_count": conf,
                         "council_final_status": status,
+                        "blind_artifact_path": blind_art_p,
                     }
                 )
     return gold
@@ -399,14 +413,438 @@ def export_mlx_sft_dpo_bundle(
     return {"bundle_dir": str(target), "recipe_path": str(recipe_path)}
 
 
+def export_rustymetal_bundle(
+    *,
+    student_dir: Path = STUDENT_OUT_DIR,
+    rmx_dir: Path | None = None,
+    rustymetal_bin: str = "/Users/kylebamboo/rustmlx/target/release/rustymetal",
+    default_model: str = "/Users/kylebamboo/models/hf/Inkling-2-Mini",
+) -> dict[str, Any]:
+    """Export native `rustymetal` (`~/rustmlx`) QLoRA SFT (`{prompt, response}`) & DPO (`{prompt, chosen, rejected}`) JSONLs."""
+    target = rmx_dir or (student_dir / "rustymetal_bundle")
+    target.mkdir(parents=True, exist_ok=True)
+
+    def _flatten_prompt(msgs: list[dict[str, str]]) -> str:
+        parts = []
+        for m in msgs:
+            role = str(m.get("role") or "").upper()
+            content = str(m.get("content") or "").strip()
+            if content:
+                parts.append(f"[{role}]\n{content}")
+        return "\n\n".join(parts)
+
+    sft_counts: dict[str, int] = {}
+    for split in ("train", "valid"):
+        src = student_dir / f"{split}_sft.jsonl"
+        out_rows = []
+        if src.exists():
+            for ln in src.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                obj = json.loads(ln)
+                msgs = obj.get("messages") or []
+                prompt_msgs = [m for m in msgs if m.get("role") != "assistant"]
+                asst_msgs = [m for m in msgs if m.get("role") == "assistant"]
+                if prompt_msgs and asst_msgs:
+                    out_rows.append(
+                        {
+                            "prompt": _flatten_prompt(prompt_msgs),
+                            "response": str(asst_msgs[-1].get("content") or ""),
+                            "append_eos": True,
+                        }
+                    )
+        (target / f"sft_{split}.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in out_rows) + ("\n" if out_rows else ""),
+            encoding="utf-8",
+        )
+        sft_counts[split] = len(out_rows)
+
+    dpo_counts: dict[str, int] = {}
+    for split in ("train", "valid"):
+        src = student_dir / f"{split}_dpo.jsonl"
+        out_rows = []
+        if src.exists():
+            for ln in src.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                obj = json.loads(ln)
+                p_msgs = obj.get("prompt") or []
+                c_msgs = obj.get("chosen") or []
+                r_msgs = obj.get("rejected") or []
+                if p_msgs and c_msgs and r_msgs:
+                    out_rows.append(
+                        {
+                            "prompt": _flatten_prompt(p_msgs),
+                            "chosen": str(c_msgs[-1].get("content") or ""),
+                            "rejected": str(r_msgs[-1].get("content") or ""),
+                        }
+                    )
+        (target / f"dpo_{split}.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in out_rows) + ("\n" if out_rows else ""),
+            encoding="utf-8",
+        )
+        dpo_counts[split] = len(out_rows)
+
+    sft_adapter = target / "adapter_sft"
+    dpo_adapter = target / "adapter_dpo"
+    ref_cache = target / "dpo_ref_logprobs.safetensors"
+    recipe = {
+        "backend": "rustymetal",
+        "binary": rustymetal_bin,
+        "default_model": default_model,
+        "sft_counts": sft_counts,
+        "dpo_counts": dpo_counts,
+        "step1_sft_cmd": (
+            f"{rustymetal_bin} lora-train --data {target / 'sft_train.jsonl'} "
+            f"--out {sft_adapter} --rank 16 --alpha 32 --dropout 0.05 "
+            f"--lr 1.5e-4 --lr-schedule cosine --warmup-steps 10 --loraplus-lr-ratio 16.0 "
+            f"--steps 170 --accum 4 --grad-checkpoint --seed 42 {default_model}"
+        ),
+        "step2_dpo_cmd": (
+            f"{rustymetal_bin} dpo-train --loss dpo --beta 0.1 --label-smoothing 0.05 "
+            f"--data {target / 'dpo_train.jsonl'} --init-adapter {sft_adapter} "
+            f"--ref-from-init-adapter --cache-ref-logprobs {ref_cache} "
+            f"--out {dpo_adapter} --lr 3e-5 --lr-schedule cosine --warmup-steps 5 "
+            f"--steps 85 --accum 4 --grad-checkpoint --seed 42 {default_model}"
+        ),
+    }
+    recipe_path = target / "rustymetal_recipe.json"
+    recipe_path.write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
+    return {"bundle_dir": str(target), "recipe_path": str(recipe_path), "sft_counts": sft_counts, "dpo_counts": dpo_counts}
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _parse_model_verdict_json(raw_text: str) -> dict[str, Any]:
+    s = (raw_text or "").strip()
+    # Strip markdown code fences or <think> blocks if present
+    s = re.sub(r"<think>.*?</think>", "", s, flags=re.DOTALL | re.IGNORECASE).strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", s, flags=re.DOTALL)
+    if fence:
+        s = fence.group(1).strip()
+    else:
+        m = re.search(r"\{.*\}", s, flags=re.DOTALL)
+        if m:
+            s = m.group(0).strip()
+    try:
+        obj = json.loads(s)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    # Regex fallback for verdict_label
+    lm = re.search(r"\b(DISCREPANCY_CONFIRMED|BENIGN_ACCOUNTING|INSUFFICIENT_EVIDENCE)\b", raw_text or "")
+    return {"verdict_label": lm.group(1) if lm else "INSUFFICIENT_EVIDENCE", "raw_text": (raw_text or "")[:300]}
+
+
+def _query_rustymetal_chat(
+    client: httpx.Client,
+    base_url: str,
+    user_prompt: str,
+    *,
+    max_tokens: int = 384,
+) -> dict[str, Any]:
+    resp = client.post(
+        f"{base_url}/v1/chat/completions",
+        json={
+            "model": "local",
+            "temperature": 0.0,
+            "max_tokens": max_tokens,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT_BLIND_AUDITOR},
+                {
+                    "role": "user",
+                    "content": (
+                        f"{user_prompt}\n\n"
+                        "Respond ONLY with a single JSON object containing keys: "
+                        '{"verdict_label": "DISCREPANCY_CONFIRMED|BENIGN_ACCOUNTING|INSUFFICIENT_EVIDENCE", '
+                        '"recomputed_inflow_usd": "0.00", "recomputed_outflow_usd": "0.00", '
+                        '"recomputed_delta_usd": "0.00", "summary_note": "..."}.'
+                    ),
+                },
+            ],
+        },
+        timeout=120.0,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    content = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+    return _parse_model_verdict_json(content)
+
+
+def _evaluate_loaded_server(
+    base_url: str,
+    *,
+    student_dir: Path,
+    stage_name: str,
+) -> dict[str, Any]:
+    flips = [
+        json.loads(ln)
+        for ln in (student_dir / "eval_2x2_state_flip.jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    gold = [
+        json.loads(ln)
+        for ln in (student_dir / "eval_live_blind_gold.jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    preds_2x2: dict[str, dict[str, Any]] = {}
+    neg_ctrl_preds: dict[str, str] = {}
+    live_pos_hits = 0
+    live_pos_total = 0
+
+    with httpx.Client(timeout=120.0) as client:
+        for idx, item in enumerate(flips, start=1):
+            iid = str(item["item_id"])
+            preds_2x2[iid] = _query_rustymetal_chat(client, base_url, str(item["prompt"]))
+            if idx % 18 == 0:
+                print(f"    [{stage_name}] 2x2 eval {idx}/{len(flips)} done", flush=True)
+
+        for g in gold:
+            cid = str(g["case_id"])
+            art_p = Path(str(g.get("blind_artifact_path") or ""))
+            if not art_p.exists():
+                continue
+            snippet = art_p.read_text(encoding="utf-8")[:10000]
+            prompt = (
+                f"BLIND_COMMON_SIZE_100 LIVE EVALUATION | case={cid} | pocket={g.get('pocket')}\n"
+                f"Evaluate strictly in Index=100.00 units:\n{snippet}"
+            )
+            pred = _query_rustymetal_chat(client, base_url, prompt)
+            lbl = str(pred.get("verdict_label") or "INSUFFICIENT_EVIDENCE").upper()
+            if g.get("is_negative_control"):
+                neg_ctrl_preds[cid] = lbl
+            else:
+                live_pos_total += 1
+                if lbl == "DISCREPANCY_CONFIRMED":
+                    live_pos_hits += 1
+
+    metrics = evaluate_student_predictions(
+        eval_2x2_items=flips,
+        predictions_by_item_id=preds_2x2,
+        negative_control_preds=neg_ctrl_preds,
+    )
+    metrics["live_positive_recall"] = round(live_pos_hits / live_pos_total, 4) if live_pos_total else None
+    metrics["live_positive_hits"] = live_pos_hits
+    metrics["live_positive_total"] = live_pos_total
+    metrics["negative_control_predictions"] = neg_ctrl_preds
+    (student_dir / f"eval_{stage_name}_results.json").write_text(
+        json.dumps({"stage": stage_name, "metrics": metrics, "predictions_2x2": preds_2x2}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return metrics
+
+
+def run_v20b_inkling2_pipeline(
+    *,
+    model_path: str = "/Users/kylebamboo/models/hf/Inkling-2-Mini",
+    rustymetal_bin: str = "/Users/kylebamboo/rustmlx/target/release/rustymetal",
+    student_dir: Path = STUDENT_OUT_DIR,
+    sft_steps: int = 170,
+    dpo_steps: int = 85,
+) -> dict[str, Any]:
+    """Run full `v2.0b-student` on `Inkling-2-Mini`: LoRA SFT -> DPO -> Single-Load Base/SFT/DPO Eval."""
+    build_v20b_student_datasets(out_dir=student_dir)
+    rmx_info = export_rustymetal_bundle(
+        student_dir=student_dir,
+        rustymetal_bin=rustymetal_bin,
+        default_model=model_path,
+    )
+    bundle_dir = Path(rmx_info["bundle_dir"])
+    sft_adapter = bundle_dir / "adapter_sft"
+    dpo_adapter = bundle_dir / "adapter_dpo"
+    ref_cache = bundle_dir / "dpo_ref_logprobs.safetensors"
+
+    print(f"=== [v2.0b] Step 1/3: rustymetal lora-train (SFT, {sft_steps} steps) on {model_path} ===", flush=True)
+    if not (sft_adapter / "adapter_model.safetensors").exists():
+        subprocess.run(
+            [
+                rustymetal_bin,
+                "lora-train",
+                "--data",
+                str(bundle_dir / "sft_train.jsonl"),
+                "--out",
+                str(sft_adapter),
+                "--rank",
+                "16",
+                "--alpha",
+                "32",
+                "--dropout",
+                "0.05",
+                "--lr",
+                "1.5e-4",
+                "--lr-schedule",
+                "cosine",
+                "--warmup-steps",
+                "10",
+                "--loraplus-lr-ratio",
+                "16.0",
+                "--steps",
+                str(sft_steps),
+                "--accum",
+                "4",
+                "--grad-checkpoint",
+                "--seed",
+                "42",
+                model_path,
+            ],
+            check=True,
+        )
+    else:
+        print(f"  Reusing existing SFT adapter at {sft_adapter}", flush=True)
+
+    print(f"=== [v2.0b] Step 2/3: rustymetal dpo-train (DPO, {dpo_steps} steps) from {sft_adapter} ===", flush=True)
+    if not (dpo_adapter / "adapter_model.safetensors").exists():
+        subprocess.run(
+            [
+                rustymetal_bin,
+                "dpo-train",
+                "--loss",
+                "dpo",
+                "--beta",
+                "0.1",
+                "--label-smoothing",
+                "0.05",
+                "--data",
+                str(bundle_dir / "dpo_train.jsonl"),
+                "--init-adapter",
+                str(sft_adapter),
+                "--ref-from-init-adapter",
+                "--cache-ref-logprobs",
+                str(ref_cache),
+                "--out",
+                str(dpo_adapter),
+                "--lr",
+                "3e-5",
+                "--lr-schedule",
+                "cosine",
+                "--warmup-steps",
+                "5",
+                "--steps",
+                str(dpo_steps),
+                "--accum",
+                "4",
+                "--grad-checkpoint",
+                "--seed",
+                "42",
+                model_path,
+            ],
+            check=True,
+        )
+    else:
+        print(f"  Reusing existing DPO adapter at {dpo_adapter}", flush=True)
+
+    print("=== [v2.0b] Step 3/3: Single-Load rustymetal serve Eval (Base vs SFT vs SFT+DPO) ===", flush=True)
+    port = _find_free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    srv = subprocess.Popen(
+        [
+            rustymetal_bin,
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--ctx-size",
+            "8192",
+            "--slots",
+            "1",
+            "--reasoning-format",
+            "none",
+            "--temp",
+            "0.0",
+            "--lora",
+            f"{sft_adapter},{dpo_adapter}",
+            "--lora-init-without-apply",
+            model_path,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    scoreboard: dict[str, Any] = {"model": model_path, "generated_at": datetime.now(UTC).isoformat(), "stages": {}}
+    try:
+        # Wait for server ready
+        ready = False
+        for _ in range(180):
+            if srv.poll() is not None:
+                out = srv.stdout.read().decode("utf-8", errors="ignore") if srv.stdout else ""
+                raise RuntimeError(f"rustymetal serve exited early ({srv.returncode}): {out[-1000:]}")
+            try:
+                r = httpx.get(f"{base_url}/v1/models", timeout=2.0)
+                if r.status_code == 200:
+                    ready = True
+                    break
+            except Exception:
+                pass
+            time.sleep(1.0)
+        if not ready:
+            raise RuntimeError("rustymetal serve did not become ready within 180s")
+
+        for stage_name, scales in (
+            ("base_zeroshot", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}]),
+            ("lora_sft", [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}]),
+            ("lora_sft_dpo", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 1.0}]),
+        ):
+            print(f"  Switching /lora-adapters -> {stage_name}: {scales}", flush=True)
+            httpx.post(f"{base_url}/lora-adapters", json=scales, timeout=15.0).raise_for_status()
+            m = _evaluate_loaded_server(base_url, student_dir=student_dir, stage_name=stage_name)
+            scoreboard["stages"][stage_name] = m
+            print(
+                f"  RESULT [{stage_name}]: 2x2_item={m['item_accuracy']} paired_flip={m['paired_twin_flip_consistency']} "
+                f"footing={m['equation_footing_rate']} neg_fp={m['negative_control_false_escalations']}/{m['negative_control_total']} "
+                f"live_pos={m['live_positive_hits']}/{m['live_positive_total']} gate={m['promotion_gate_passed']}",
+                flush=True,
+            )
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+
+    sb_json = REPORTS_DIR / "v20b_inkling2_eval_scoreboard.json"
+    sb_json.write_text(json.dumps(scoreboard, indent=2) + "\n", encoding="utf-8")
+
+    md = [
+        "# v2.0b-student Anti-Goodhart Evaluation Scoreboard (`Inkling-2-Mini` via `rustymetal`)",
+        "",
+        f"- **Model:** `{model_path}` | **SFT Steps:** `{sft_steps}` | **DPO Steps:** `{dpo_steps}`",
+        "",
+        "| Stage | `2x2` Item Acc (`72`) | **Paired Twin-Flip (`18`)** | `INDEX_100` Footing | Neg-Control False Esc. | Live Pos Recall | Promotion Gate |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | :---: |",
+    ]
+    for st, m in scoreboard["stages"].items():
+        md.append(
+            f"| `{st}` | `{m['item_accuracy']:.1%}` | **`{m['paired_twin_flip_consistency']:.1%}`** (`{m['scenarios_passed']}/{m['scenarios_total']}`) | `{m['equation_footing_rate']}` | `{m['negative_control_false_escalations']}/{m['negative_control_total']}` | `{m['live_positive_hits']}/{m['live_positive_total']}` | `{'PASS' if m['promotion_gate_passed'] else 'FAIL'}` |"
+        )
+    sb_md = REPORTS_DIR / "v20b_inkling2_eval_scoreboard.md"
+    sb_md.write_text("\n".join(md) + "\n", encoding="utf-8")
+    return {"scoreboard_json": str(sb_json), "scoreboard_md": str(sb_md), "scoreboard": scoreboard}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="v2.0b-student dataset compiler and evaluator")
-    parser.add_argument("--action", choices=["build"], default="build")
+    parser.add_argument("--action", choices=["build", "train_inkling2"], default="build")
+    parser.add_argument("--model", type=str, default="/Users/kylebamboo/models/hf/Inkling-2-Mini")
+    parser.add_argument("--sft-steps", type=int, default=170)
+    parser.add_argument("--dpo-steps", type=int, default=85)
     args = parser.parse_args()
     if args.action == "build":
         res = build_v20b_student_datasets()
         bundle = export_mlx_sft_dpo_bundle()
-        print(json.dumps({"manifest": res, "mlx_bundle": bundle}, indent=2))
+        rmx = export_rustymetal_bundle(default_model=args.model)
+        print(json.dumps({"manifest": res, "mlx_bundle": bundle, "rustymetal_bundle": rmx}, indent=2))
+    elif args.action == "train_inkling2":
+        out = run_v20b_inkling2_pipeline(
+            model_path=args.model,
+            sft_steps=args.sft_steps,
+            dpo_steps=args.dpo_steps,
+        )
+        print(json.dumps({"scoreboard_json": out["scoreboard_json"], "scoreboard_md": out["scoreboard_md"]}, indent=2))
 
 
 if __name__ == "__main__":
