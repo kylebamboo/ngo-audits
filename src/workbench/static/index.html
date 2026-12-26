@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Follow the Foreign-Aid Dollar — Public Audit Report (1946–2026)</title>
+  <title>Follow the Foreign-Aid Dollar: Public Audit Report (1946–2026)</title>
   <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
@@ -719,7 +719,7 @@
       font-weight: 750;
     }
 
-    /* Plain-English Archive & Collapsible Technical Appendix */
+    /* Audit Briefs & Collapsible Technical Appendix */
     .digest-body {
       padding: 22px 24px;
       display: flex;
@@ -875,12 +875,12 @@
 
     <!-- Editorial Hero -->
     <section class="hero">
-      <span class="kicker">Independent Public-Record Investigation &bull; 1946–2026</span>
-      <h1>Where U.S. Foreign-Aid Money Goes — And Where the Public Books Don't Match</h1>
+      <span class="kicker">Public-Record Audit &bull; 1946–2026</span>
+      <h1>Where U.S. Foreign-Aid Money Goes, and Where the Public Books Disagree</h1>
       <p class="lead">
         We cross-checked 80 years of federal foreign-aid spending, millions of government contracts, charity tax returns,
-        and independent CPA audits. Every number below is rounded for plain reading; zero allegations of intent or fraud are made —
-        only verifiable differences between official public filings.
+        and independent CPA audits. Dollar amounts below are rounded. These findings document differences between public filings
+        and make no allegation of intent or wrongdoing.
       </p>
       <div class="search-row">
         <label class="sr-only" for="q">Search charity, contractor, or EIN</label>
@@ -897,27 +897,27 @@
       </div>
     </section>
 
-    <!-- Big-Number Plain-English Summary Strip -->
+    <!-- Big-Number Summary Strip -->
     <section id="kpis" class="kpi-grid" aria-label="Big picture numbers">
       <div class="kpi-card"><span class="num">...</span><span class="label">Loading federal totals</span></div>
     </section>
 
-    <!-- Section 1: Featured Investigative Reporting Stories -->
+    <!-- Section 1: Featured Findings -->
     <section id="sec-stories" class="section-block">
       <div class="section-intro">
-        <h2>Top Findings in Plain English</h2>
-        <p>Each report below was cross-checked across official IRS, Treasury, Labor Department, and federal contract files and reviewed by three independent AI auditors working blind.</p>
+        <h2>Key Findings</h2>
+        <p>Each report below was cross-checked across IRS, Treasury, Labor Department, and federal contract files, then reviewed blind with organization names and dollar scale masked.</p>
       </div>
       <div id="story-list" class="story-list">
-        <article class="story-card"><p class="story-deck">Loading investigative summaries...</p></article>
+        <article class="story-card"><p class="story-deck">Loading findings...</p></article>
       </div>
     </section>
 
     <!-- Section 2: Spending Over Time (Plotly) -->
     <section id="sec-charts" class="section-block">
       <div class="section-intro">
-        <h2>Follow the Money Over Time</h2>
-        <p>Compare what agencies reported spending in total against award-by-award records, independent CPA audits, and reported 2025 contract cuts — or zoom into a single charity's overhead trend.</p>
+        <h2>Spending Over Time</h2>
+        <p>Compare total reported foreign aid against award-by-award records, independent CPA audits, and 2025 contract cuts, or inspect a single charity's overhead trend.</p>
       </div>
       <div class="panel-card">
         <div class="panel-bar">
@@ -935,7 +935,7 @@
     <!-- Section 3: Interactive Connections Map (Cytoscape) -->
     <section id="sec-graph" class="section-block">
       <div class="section-intro">
-        <h2>Who Is Connected to Whom?</h2>
+        <h2>Connections &amp; Affiliates</h2>
         <p>See how federal agencies, charities, affiliates, sub-grantees, and public figures connect. Search an organization above or explore a public official's family and board network below.</p>
       </div>
       <div class="panel-card">
@@ -963,7 +963,7 @@
         <p id="graph-sr-summary" class="sr-only" aria-live="polite">Loading organization connection map summary.</p>
         <div id="cy" role="region" aria-label="Interactive entity and family connection map" aria-describedby="graph-sr-summary"></div>
         <div class="graph-caption">
-          <span>Drag or use the arrow &amp; zoom buttons to navigate without dragging &bull; Scroll Zoom stays off so page scrolling stays effortless.</span>
+          <span>Drag or use the arrow and zoom buttons to move around the map. Scroll zoom stays off so page scrolling works normally.</span>
           <div class="legend">
             <span class="legend-item"><i class="dot" aria-hidden="true" style="background:#dc2626;"></i>Main Group / GOP</span>
             <span class="legend-item"><i class="dot" aria-hidden="true" style="background:#2563eb;"></i>Agency / Dem</span>
@@ -1017,7 +1017,7 @@
     <section id="sec-dossiers" class="section-block">
       <div class="section-intro">
         <h2>More Audit Briefs &amp; Researcher Appendix</h2>
-        <p>Every dossier is summarized in plain English first. If you are a journalist, CPA, or researcher who wants exact line numbers or raw files, expand the technical appendix or download the full archive on Hugging Face.</p>
+        <p>Each brief opens with a short summary. Expand the technical appendix for exact line numbers and diagrams, or download the raw files on Hugging Face.</p>
       </div>
       <div class="panel-card">
         <div class="panel-bar">
@@ -1026,7 +1026,7 @@
         </div>
         <div class="digest-body">
           <h3 id="digest-title" class="digest-headline">Loading brief...</h3>
-          <p id="digest-summary" class="digest-summary">Preparing plain-English summary...</p>
+          <p id="digest-summary" class="digest-summary">Loading summary...</p>
           <details id="tech-drawer" class="tech-drawer">
             <summary>For researchers: open full technical audit record &amp; verification diagram</summary>
             <div class="tech-content">
@@ -1041,8 +1041,8 @@
     <!-- Footer: Raw Dataset Download -->
     <footer class="data-note">
       <div>
-        <strong>Want every raw row, exact dollar figure, and cryptographic hash?</strong><br />
-        We publish the complete 1946–2026 ZSTD Parquet archive (32.6 Million public records) free on Hugging Face so any citizen, reporter, or auditor can verify every calculation independently.
+        <strong>Download the raw records</strong><br />
+        The complete 1946–2026 archive (32.6 million public rows in Parquet format) is free on Hugging Face so anyone can check the underlying filings independently.
       </div>
       <a class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Download Full Dataset on Hugging Face <span aria-hidden="true">&#8599;</span><span class="sr-only"> (opens in a new tab)</span></a>
     </footer>
@@ -1109,7 +1109,7 @@ function humanizeFlag(raw) {
   if (s.includes('EXCESSIVE_HOURS')) labels.push('Unusual Weekly Executive Hours');
   if (s.includes('REINCARNATION') || s.includes('STATE_ABSORPTION')) labels.push('Reappeared Under Another Agency');
   if (s.includes('VANISHING') || s.includes('OVERHEAD') || s.includes('CAPTURE')) labels.push('Overhead Grew as Aid Shrank');
-  if (s.includes('BIG4_DEEP_DIVE')) labels.push('Deep-Dive Audit');
+  if (s.includes('BIG4_DEEP_DIVE')) labels.push('Full Audit');
   if (labels.length > 0) return labels.slice(0, 2).join(' • ');
   return String(raw || 'Public-Record Mismatch').replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
 }
@@ -1276,9 +1276,9 @@ function renderFeaturedStories(stories) {
     const ul = document.createElement('ul');
     ul.className = 'story-points';
     const pts = [
-      ['What the records show: ', s.what_we_found],
-      ['Why it matters: ', s.why_it_matters],
-      ['What is still open: ', s.open_question],
+      ['The filings: ', s.what_we_found],
+      ['Context: ', s.why_it_matters],
+      ['Open questions: ', s.open_question],
     ];
     for (const [lead, body] of pts) {
       if (!body) continue;
@@ -1402,7 +1402,7 @@ async function loadCaptureCurve(ein) {
     const data = await fetchJson('/api/capture-curve?ein=' + encodeURIComponent(ein), 'chart');
     const s = data.series || [];
     const orgName = data.org_name || `EIN ${ein}`;
-    document.getElementById('chart-heading').textContent = `${orgName} — Overhead vs. Overseas Aid Over Time`;
+    document.getElementById('chart-heading').textContent = `${orgName}: Overhead vs. Overseas Aid Over Time`;
     const srEl = document.getElementById('chart-sr-summary');
     if (s.length === 0) {
       srEl.textContent = `No U.S. charity Form 990 filings on record for ${orgName}.`;

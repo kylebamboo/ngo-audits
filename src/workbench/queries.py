@@ -524,52 +524,52 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
         {
             "id": "story-ceiling-descopes",
             "kicker": "Canceled Contracts Check",
-            "headline": f"{descope_claimed} in Reported Contract 'Savings' Came From Trimming Unspent Limits — While Spending Actually Rose {descope_net_pos}",
+            "headline": f"{descope_claimed} in Reported Contract 'Savings' Came From Cutting Unspent Limits While Spending Rose {descope_net_pos}",
             "figure": descope_claimed,
             "figure_label": f"Across {descope_cnt} federal contracts",
             "deck": (
-                "When the government signs a multi-year contract, it often sets a high maximum spending cap that is never fully funded. "
-                "Lowering that paper ceiling does not return cash that was never budgeted — yet 19 canceled-contract notices counted those unspent caps as savings."
+                "Multi-year federal contracts often carry a high spending cap that is never fully funded. "
+                "Lowering that cap does not return cash that was never budgeted, yet 19 contract cancellation notices counted those unspent ceilings as savings."
             ),
             "what_we_found": (
-                "On the single largest State Department IT order, officials reported $328.3 Million in savings after trimming an unspent future ceiling — "
-                "even as actual obligated spending on that same contract increased by $7.0 Million across 14 later updates."
+                "On the largest State Department IT order, officials reported $328.3 Million in savings after trimming an unspent future ceiling, "
+                "even as actual obligated spending on the same contract increased by $7.0 Million across 14 later modifications."
             ),
             "why_it_matters": (
-                "Counting unspent contract ceilings as taxpayer savings makes budget cuts look dramatically larger than the real cash saved."
+                "Counting unspent contract ceilings as savings makes reported cuts appear much larger than the actual funds canceled."
             ),
             "open_question": (
-                "Only $1.4 Million in real obligated funds were formally canceled across all 19 contracts. Full award closeout records would confirm whether any further cash is recovered."
+                "Only $1.4 Million in obligated funds were formally de-obligated across all 19 contracts. Closeout records would show whether any further funds are recovered."
             ),
             "explore_ein": None,
             "explore_detector": "d02_termination_ledger_mismatch",
             "hf_url": HF_DATASET_URL,
-            "verdict_badge": "Confirmed by 3 Independent AI Auditors",
+            "verdict_badge": "Verified Across Public Filings",
         },
         {
             "id": "story-outlayed-savings",
             "kicker": "Grant Cancellation Audit",
-            "headline": f"{outlay_tier1_excess} in Claimed Grant 'Savings' Exceeded the Money Still Left to Spend",
+            "headline": f"{outlay_tier1_excess} in Claimed Grant 'Savings' Exceeded the Money Left to Spend",
             "figure": outlay_tier1_excess,
             "figure_label": f"Across {outlay_tier1_cnt} verified grants & contracts",
             "deck": (
-                "You can only save money that has not already been spent or promised on a different timetable. "
-                "Across 45 verified foreign-aid awards with complete payment histories, reported savings were higher than the unspent balance sitting on federal books."
+                "A cancellation can only save funds that have not already been spent. "
+                "Across 45 foreign-aid awards with complete payment histories, reported savings were higher than the unspent balance on federal books."
             ),
             "what_we_found": (
-                "In multiple large USAID cooperative agreements — including $34.4 Million and $40.7 Million claims — termination notices counted multi-year planning targets "
-                "or dollars already paid out, rather than the smaller pool of unspent obligated funds."
+                "In several large USAID cooperative agreements, including $34.4 Million and $40.7 Million claims, termination notices counted multi-year planning targets "
+                "or dollars already disbursed instead of the smaller unspent obligated balance."
             ),
             "why_it_matters": (
-                "Separating real unspent cash from money already out the door is basic bookkeeping for anyone judging how much a cut actually saves."
+                "Distinguishing unspent balances from money already disbursed is essential to measuring what a cancellation actually saves."
             ),
             "open_question": (
-                "Eleven additional grants had incomplete pre-2023 federal records and were intentionally left out of this total until full payment histories are obtained."
+                "Eleven additional grants had incomplete pre-2023 federal payment records and were excluded from this total pending full histories."
             ),
             "explore_ein": None,
             "explore_detector": "d02_termination_ledger_mismatch",
             "hf_url": HF_DATASET_URL,
-            "verdict_badge": "Confirmed by 3 Independent AI Auditors",
+            "verdict_badge": "Verified Across Public Filings",
         },
         {
             "id": "story-boston-hq",
@@ -579,14 +579,14 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "figure_label": "Payments from two charities to a co-located for-profit",
             "deck": (
                 "At 44 Farnsworth Street in Boston, two tax-exempt charities (JSI Research & Training Institute and World Education) share a headquarters with a private for-profit firm "
-                "(John Snow, Inc.) owned by top leadership — collecting $6.1 Billion combined in federal grants and contracts over two decades."
+                "(John Snow, Inc.) owned by top leadership. Together they collected $6.1 Billion in federal grants and contracts over two decades."
             ),
             "what_we_found": (
-                "Public tax returns show $39.9 Million in gaps between what the charities reported paying outside contractors versus what they listed as insider transactions, "
+                "Public tax returns show $39.9 Million in gaps between what the charities reported paying outside contractors and what they listed as related-party transactions, "
                 "conflicting executive weekly-hour reports (80 hours vs. 2 hours), and an active employee retirement plan moved from the for-profit onto the charity."
             ),
             "why_it_matters": (
-                "When a charity and a private company share the same building, executives, and benefit plans, taxpayers need clear proof that federal grant dollars aren't subsidizing private profit."
+                "When a charity and a private company share offices, executives, and benefit plans, clear accounting is required to show federal grant funds are not subsidizing private profit."
             ),
             "open_question": (
                 "Federal cost rules require inter-company charges to be billed at actual cost without hidden markup. Private indirect-cost rate schedules and invoices are needed to verify pricing."
@@ -594,32 +594,32 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "explore_ein": "042679824",
             "explore_detector": "d10_co_located_hybrids_and_vendor_self_dealing",
             "hf_url": HF_DATASET_URL,
-            "verdict_badge": "Confirmed by 3 Independent AI Auditors",
+            "verdict_badge": "Verified Across Public Filings",
         },
         {
             "id": "story-copied-returns",
             "kicker": "Copied Tax Filings",
-            "headline": "Two Years of Charity Tax Returns Filed Dollar-for-Dollar Identical — Plus a $200 Thousand Mystery Gap",
+            "headline": "Two Years of Charity Tax Returns Filed Dollar-for-Dollar Identical, With a $200 Thousand Balance Gap",
             "figure": "$1.1 Million",
             "figure_label": "Identical expenses reported two years straight",
             "deck": (
-                "Real organizations don't spend the exact same dollar amount on programs, staff, and management two years in a row. "
-                "Yet public IRS filings for one aid-linked nonprofit repeat five major financial lines down to the exact dollar across consecutive years."
+                "Operating charities rarely spend the exact same dollar amount on programs, staff, and management two years in a row. "
+                "Public IRS filings for one aid-linked nonprofit repeat five major financial lines down to the exact dollar across consecutive years."
             ),
             "what_we_found": (
-                "In both 2023 and 2024 filings, the organization reported exactly $932 Thousand in revenue and $1.1 Million in total expenses — "
-                "including identical payroll and program figures confirmed on two separate PDF returns. Meanwhile, the latest IRS database shows expenses $200 Thousand lower than the charity's own balance sheet."
+                "In both 2023 and 2024 filings, the organization reported exactly $932 Thousand in revenue and $1.1 Million in total expenses, "
+                "with identical payroll and program figures on two separate PDF returns. The latest IRS database also lists expenses $200 Thousand lower than the charity's own balance sheet."
             ),
             "why_it_matters": (
-                "Copy-pasted tax numbers make it impossible for donors or taxpayers to tell how money was actually spent in a given year."
+                "Repeated financial lines prevent donors and regulators from seeing how funds were actually spent in a given year."
             ),
             "open_question": (
-                "This pattern points to a serious reporting discrepancy, not proof of wrongdoing. Because no independent audit is on file, reviewing the full signed tax PDFs and audited financial statements is needed."
+                "No independent audit is on file for these returns. Reviewing the full signed tax PDFs and audited financial statements is needed to determine the cause."
             ),
             "explore_ein": "133543436",
             "explore_detector": "d05_table_clone_and_entropy",
             "hf_url": HF_DATASET_URL,
-            "verdict_badge": "Confirmed by 3 Independent AI Auditors",
+            "verdict_badge": "Verified Across Public Filings",
         },
         {
             "id": "story-esop-contractors",
@@ -628,23 +628,23 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "figure": "$450+ Million",
             "figure_label": "Appraised ESOP stock contraction (Chemonics, DAI, Abt)",
             "deck": (
-                "Unlike public companies traded on Wall Street, three of USAID's largest for-profit contractors are employee-owned — "
-                "meaning federal Labor Department retirement filings offer the clearest public window into how the 2025 funding freeze hit their workforce."
+                "Three of USAID's largest for-profit contractors are employee-owned rather than publicly traded, "
+                "making federal Labor Department retirement filings the main public window into how the 2025 funding freeze hit their workforce."
             ),
             "what_we_found": (
-                "Appraised employee stock fell 61% to 86% across Chemonics, DAI Global, and Abt Global. At DAI Global, active U.S. plan members dropped 90% in a single year (from 573 to 78), "
-                "while only $1.7 Million was paid out in 2025 — signaling a multi-year wave of deferred employee buyout obligations."
+                "Appraised employee stock fell 61% to 86% across Chemonics, DAI Global, and Abt Global. At DAI Global, active U.S. plan members dropped 90% in one year (from 573 to 78), "
+                "while only $1.7 Million was paid out in 2025, leaving deferred employee buyout obligations ahead."
             ),
             "why_it_matters": (
-                "When giant aid contractors suddenly contract, ordinary employees holding retirement shares absorb immediate paper losses while companies face years of cash repurchase pressure."
+                "When large employee-owned contractors shrink rapidly, workers holding retirement stock absorb immediate valuation losses while the companies face multi-year cash repurchase obligations."
             ),
             "open_question": (
-                "At Abt Global, stock declines began in 2022–2024 before the 2025 freeze, suggesting earlier corporate restructuring alongside federal award cuts."
+                "At Abt Global, stock declines began in 2022–2024 before the 2025 freeze, pointing to earlier corporate restructuring alongside federal award cuts."
             ),
             "explore_ein": None,
             "explore_detector": "d02_termination_ledger_mismatch",
             "hf_url": HF_DATASET_URL,
-            "verdict_badge": "Verified via Dept. of Labor Filings",
+            "verdict_badge": "Dept. of Labor Filings",
         },
         {
             "id": "story-bancroft-affiliates",
@@ -657,11 +657,11 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "while routing roughly a third of its annual budget to affiliated management and property companies."
             ),
             "what_we_found": (
-                "Tax filings show a $6.3 Million gap between two different sections of the charity's own returns — including $5.9 Million paid to a co-located property company in 2023 that did not appear on its top-contractor list — "
-                "and conflicting statements about whether its chairman still owned 48% of the affiliates after a reported 2021 sale."
+                "Tax filings show a $6.3 Million gap between two sections of the charity's own returns, including $5.9 Million paid to a co-located property company in 2023 that did not appear on its top-contractor list, "
+                "alongside conflicting statements on whether its chairman still owned 48% of the affiliates after a reported 2021 sale."
             ),
             "why_it_matters": (
-                "Federal rules cap related-party rent and staffing charges on government grants at actual cost of ownership whenever leadership exercises shared control — regardless of whether ownership is 48% or 51%."
+                "Federal rules cap related-party rent and staffing charges on government grants at actual cost of ownership whenever leadership exercises shared control, whether ownership sits at 48% or 51%."
             ),
             "open_question": (
                 "Confirming whether federal awards were billed at cost requires private ownership records, leases, and invoices not included in public tax filings."
@@ -669,7 +669,7 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "explore_ein": "541955545",
             "explore_detector": "d10_co_located_hybrids_and_vendor_self_dealing",
             "hf_url": HF_DATASET_URL,
-            "verdict_badge": "Verified Variance — Pending Private Records",
+            "verdict_badge": "Pending Private Records",
         },
         {
             "id": "story-decimal-shift",
@@ -678,23 +678,23 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             "figure": "$45.0 Million",
             "figure_label": "10x decimal-point overstatement",
             "deck": (
-                "Our blinded screening system — designed to ignore famous names and look strictly at ratios — surfaced a small broadband contractor "
+                "Blind screening on common-sized financial ratios flagged a small broadband contractor "
                 "whose canceled grant was listed at ten times its actual size."
             ),
             "what_we_found": (
-                "Federal records show a $5.0 Million USAID broadband grant to Vernonburg Group LLC that was already 42% spent. "
-                "Yet the cancellation notice reported $50.0 Million in savings — a textbook extra-zero entry error."
+                "Federal records show a $5.0 Million USAID broadband grant to Vernonburg Group LLC that was already 42% disbursed. "
+                "The cancellation notice reported $50.0 Million in savings, an apparent extra-zero entry error."
             ),
             "why_it_matters": (
-                "Small, low-profile awards rarely get manual press scrutiny, yet simple data-entry shifts can add tens of millions in phantom savings overnight."
+                "Small, low-profile awards rarely draw manual press review, yet a single misplaced zero can add tens of millions in overstated savings."
             ),
             "open_question": (
-                "Three independent blinded auditors unanimously confirmed the 10x mismatch using public Treasury and award ledgers."
+                "Treasury and award ledgers confirm the 10x mismatch against the $5.0 Million cooperative agreement ceiling."
             ),
             "explore_ein": None,
             "explore_detector": "d02_termination_ledger_mismatch",
             "hf_url": HF_DATASET_URL,
-            "verdict_badge": "Confirmed by 3 Independent AI Auditors",
+            "verdict_badge": "Verified Across Public Filings",
         },
     ]
 
@@ -728,7 +728,7 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             if not memo.exists():
                 continue
             raw_md = memo.read_text(encoding="utf-8")
-            brief = summarize_dossier_plain_english(raw_md, fallback_title=f"Deep-Dive Audit: EIN {sub.name}")
+            brief = summarize_dossier_plain_english(raw_md, fallback_title=f"Full Audit: EIN {sub.name}")
             digests.append(
                 {
                     "kind": "eng",

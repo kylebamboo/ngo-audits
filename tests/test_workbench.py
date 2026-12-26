@@ -72,9 +72,15 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert len(st["featured_stories"]) >= 5
             assert "huggingface.co/datasets/kylebamboo/usaid-full-history" in st["hf_dataset_url"]
             for story in st["featured_stories"]:
-                blob = f"{story['headline']} {story['deck']} {story['what_we_found']}"
+                blob = f"{story['headline']} {story['deck']} {story['what_we_found']} {story['why_it_matters']} {story['open_question']}"
                 assert "sha256:" not in blob.lower()
                 assert "xml_xpath" not in blob.lower()
+                for cliché in ("plain english", "plain-english", "plain reading", "textbook", "effortless", "dramatically", " — "):
+                    assert cliché not in blob.lower(), f"AI phrasing tell {cliché!r} found in story {story['id']}"
+            # Visible HTML copy free of AI meta-phrasing tells
+            html_lower = r_html.text.lower()
+            for cliché in ("in plain english", "plain-english", "for plain reading", "why it matters:", "deep-dive audit", "stays effortless", " — "):
+                assert cliché not in html_lower, f"AI phrasing tell {cliché!r} found in index.html"
             # Lean stories payload: raw_markdown is fetched lazily via /api/dossier-detail
             for dg in st.get("dossier_digests", []):
                 assert "raw_markdown" not in dg
