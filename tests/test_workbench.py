@@ -512,8 +512,19 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
             "closeout mod",
             "disbursed",
             "nominal",
+            "csv",
+            "comma-shift",
+            " ukr ",
+            "obligates",
+            "outlays",
+            "notwithstanding",
+            "fy20",
         ):
             assert raw_jargon.lower() not in blob.lower(), f"Untranslated jargon {raw_jargon!r} in story {s['id']}"
+    # Grandmother-friendly spreadsheet glitch translation regression
+    csv_out = translate_federal_text("while a CSV comma-shift blanks out UKR on $25B+.")
+    assert "csv" not in csv_out.lower() and "comma-shift" not in csv_out.lower() and "UKR" not in csv_out
+    assert "spreadsheet" in csv_out.lower() and "Ukraine" in csv_out
 
     # Drilldown keeps exact USAspending award_id & URL intact while translating headline/metrics
     wb = translate_payload(get_investigative_drilldown("wb_bucket", "UKRAINE_PEACE"))

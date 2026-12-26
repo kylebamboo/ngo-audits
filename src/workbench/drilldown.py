@@ -318,7 +318,28 @@ def _drill_org(
                 else:
                     erisa_note += "."
 
-        # Pull detector red flags touching this org
+        # Pull detector red flags touching this org (mapped to clear everyday audit labels)
+        _DET_LABELS = {
+            "d01_vanishing_field_dollar": "Overhead vs. Overseas Aid Check",
+            "d02_termination_ledger_mismatch": "Canceled Award vs. Cash Paid Check",
+            "d03_award_reincarnation": "Canceled Program Reappearance Check",
+            "d04_capacity_and_notch_bunching": "Independent Audit & Hours Check",
+            "d05_table_clone_and_entropy": "Copied Tax Return Check",
+            "d10_co_located_hybrids_and_vendor_self_dealing": "Shared-Address Charity & For-Profit Check",
+        }
+        _FLAG_LABELS = {
+            "D10B_SAME_ROOF_FSRS_SUBAWARD_LOOP": "sub-grant stayed under the same roof",
+            "UNDISCLOSED_C3_FORPROFIT_TWIN_SHELL": "charity and for-profit share one office without listing each other",
+            "DISCLOSED_C3_FORPROFIT_HYBRID": "disclosed charity and for-profit sharing one office",
+            "FPDS_OPTION_CEILING_DESCOPE": "unused spending cap counted as savings",
+            "OUTLAYED_FUNDS_OVERCLAIM": "claimed savings exceeded unspent money",
+            "OVERCLAIM_UNFUNDED_OR_OUTLAYED": "claimed savings exceeded unspent money",
+            "DECIMAL_SHIFT_OVERCLAIM": "10x decimal-point overstatement",
+            "POST_TERMINATION_POSITIVE_MOD": "new funding added after cancellation",
+            "EXPIRED_PRE_2025": "award already ended before 2025",
+            "MISSING_SINGLE_AUDIT": "no independent federal CPA audit found",
+            "CROSS_YEAR_TABLE_CLONE": "exact same tax numbers filed two years straight",
+        }
         flag_notes: list[str] = []
         leads_dir = parquet_root / "detector_leads"
         if leads_dir.exists() and (ein or ueis):
@@ -335,9 +356,13 @@ def _drill_org(
                         [ein or "", *(ueis if ueis else [])],
                     ).fetchall()
                     for det_id, st_flag, cnt, amt in hits:
+                        det_lbl = _DET_LABELS.get(str(det_id), "Automated Public-Record Check")
+                        raw_f = str(st_flag or "").upper()
+                        matched_flags = [lbl for key_f, lbl in _FLAG_LABELS.items() if key_f in raw_f]
+                        flag_lbl = "; ".join(matched_flags[:2]) if matched_flags else "public-record mismatch"
                         flag_notes.append(
-                            f"{det_id.replace('_', ' ').title()}: {int(cnt)} flagged record{'s' if int(cnt) != 1 else ''} "
-                            f"({str(st_flag or '').replace('_', ' ').lower()}, {format_human_usd(amt)} 2026 USD)."
+                            f"{det_lbl}: {int(cnt)} flagged record{'s' if int(cnt) != 1 else ''} "
+                            f"({flag_lbl}, {format_human_usd(amt)} in today's dollars)."
                         )
                 except Exception:
                     continue
@@ -1011,9 +1036,26 @@ def _drill_kpi(kpi_id: str, *, parquet_root: Path) -> dict[str, Any]:
             tot_awds = sum(int(r[1] or 0) for r in all_rows)
             rows = all_rows[:8]
             max_u = max((float(r[2] or 0.0) for r in rows), default=1.0) or 1.0
+            _UNMASK_LABELS = {
+                "SAME_AWARD_UNMASKED_MOD": "Earlier Unmasked Filing for the Same Award",
+                "FOREIGN_ASSISTANCE_EXACT_CODE": "ForeignAssistance.gov Official Match",
+                "IATI_PARTICIPATING_ORG_EXACT": "International Aid Registry (IATI)",
+                "IATI_REVERSE_PROVIDER_ACT_ID": "International Aid Co-Reporter",
+                "PARENT_IDV_UNAMBIGUOUS": "Parent Umbrella Contract Match",
+                "FA_IATI_PARENT_IDV_UNAMBIGUOUS": "Parent Umbrella Contract (Cross-Registry)",
+                "SIBLING_ORDER_PARENT_IDV_UNAMBIGUOUS": "Sister Order Under Same Umbrella Contract",
+                "FSRS_SUBAWARD_PRIME": "Federal Sub-Grant Ledger Match",
+                "FAC_PASSTHROUGH_EXACT_CODE": "Independent Federal Grant Audit Match",
+                "STATE_IO_ASSESSED_CONTRIBUTION": "State Dept. UN Membership Dues Record",
+                "ALL_MOD_DESCRIPTION_EXPLICIT": "Named Inside Official Award Text",
+                "AWARD_DESCRIPTION_EXPLICIT": "Named Inside Official Award Text",
+                "USASPENDING_API_EXPLICIT": "Official Federal Award Record",
+                "OCHA_FTS_TXN_1TO1": "UN Humanitarian Aid Tracker Match",
+                "FA_EXACT_DOLLAR_1TO1": "ForeignAssistance.gov Exact Dollar Match",
+            }
             bars = [
                 {
-                    "label": str(r[0]).replace("_", " ").title(),
+                    "label": _UNMASK_LABELS.get(str(r[0]), "Official Public Cross-Check"),
                     "value_usd": float(r[2] or 0.0),
                     "value_label": format_human_usd(r[2]),
                     "pct": max(4, min(100, round(100.0 * float(r[2] or 0.0) / max_u))),

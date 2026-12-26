@@ -453,6 +453,87 @@ CAST_REGISTRY: OrderedDict[str, tuple[CastVariant, ...]] = OrderedDict(
 )
 
 JARGON_RULES: tuple[JargonRule, ...] = (
+    # --- Spreadsheet / database glitches & ISO country codes (grandmother-friendly) ---
+    JargonRule(
+        re.compile(r"\ba\s+raw\s+USAspending\s+CSV\s+comma-shift\s+blanked\s+out\s+UKR\b", re.IGNORECASE),
+        "a formatting glitch in the government's own spreadsheet shifted the columns over, leaving the country box blank for Ukraine",
+        "USAspending raw CSV comma-shift blanking UKR country code",
+    ),
+    JargonRule(
+        re.compile(r"\ba\s+raw\s+CSV\s+comma-shift\s+erased\s+UKR\s+from\s+the\s+country\s+column\b", re.IGNORECASE),
+        "a formatting glitch in the government's own spreadsheet shifted the columns over, wiping Ukraine out of the country column",
+        "USAspending raw CSV comma-shift erasing UKR from pop_country_code",
+    ),
+    JargonRule(
+        re.compile(r"\ba\s+CSV\s+comma-shift\s+blanks\s+out\s+UKR\b", re.IGNORECASE),
+        "a formatting glitch in the government's own spreadsheet leaves the country box blank for Ukraine",
+        "USAspending raw CSV comma-shift blanking UKR country code",
+    ),
+    JargonRule(
+        re.compile(r"\b(?:raw\s+)?CSV\s+comma-shift\b", re.IGNORECASE),
+        "government spreadsheet column glitch",
+        "Raw CSV comma-shift parsing misalignment",
+    ),
+    JargonRule(
+        re.compile(r"\bCSV\s+glitch\b", re.IGNORECASE),
+        "government spreadsheet glitch",
+        "Raw CSV parsing glitch",
+    ),
+    JargonRule(
+        re.compile(r"\bCSV\b"),
+        "spreadsheet",
+        "Comma-Separated Values (CSV) data file",
+    ),
+    JargonRule(
+        re.compile(r"\bUKR\b"),
+        "Ukraine",
+        "ISO-3 country code UKR (Ukraine)",
+    ),
+    JargonRule(
+        re.compile(r"\bUnmasked\s+AFG\b"),
+        "Unmasked Afghanistan",
+        "Unmasked ISO-3 country code AFG (Afghanistan)",
+    ),
+    JargonRule(
+        re.compile(r"\bAFG\b"),
+        "Afghanistan",
+        "ISO-3 country code AFG (Afghanistan)",
+    ),
+    JargonRule(
+        re.compile(r"\b(?:FY|PY|TY)(19\d{2}|20\d{2})\b"),
+        r"\1",
+        "Federal fiscal / plan / tax year prefix",
+    ),
+    JargonRule(
+        re.compile(r"\bParent\s+IDV\s+master\s+contracts\s*\(MATOCs\)", re.IGNORECASE),
+        "Master umbrella contracts",
+        "Parent Indefinite Delivery Vehicle (IDV) / Multiple-Award Task Order Contracts (MATOCs)",
+    ),
+    JargonRule(
+        re.compile(r"\bexercised\s+child\s+task\s+orders\b", re.IGNORECASE),
+        "individual purchase orders actually placed",
+        "Exercised FPDS child task/delivery orders",
+    ),
+    JargonRule(
+        re.compile(r"\bshared-ceiling\s+totals\b", re.IGNORECASE),
+        "shared spending-limit totals",
+        "MATOC shared-ceiling totals",
+    ),
+    JargonRule(
+        re.compile(r"\bState\s+IO\s+assessments\b", re.IGNORECASE),
+        "State Dept. UN membership dues",
+        "Department of State International Organization (IO) assessed contributions",
+    ),
+    JargonRule(
+        re.compile(r"\bUN\s+OCHA\s+FTS\b"),
+        "the UN's humanitarian aid tracker",
+        "UN Office for the Coordination of Humanitarian Affairs Financial Tracking Service (OCHA FTS)",
+    ),
+    JargonRule(
+        re.compile(r"\bIATI\b"),
+        "international aid registries",
+        "International Aid Transparency Initiative (IATI) XML registry",
+    ),
     # --- Federal agency code combinations ---
     JargonRule(
         re.compile(r"\(\s*USAID\s*\(?072\)?\s*\+\s*State(?:\s+Dept\.?)?\s*\(?019\)?\s*\)", re.IGNORECASE),
@@ -746,9 +827,24 @@ JARGON_RULES: tuple[JargonRule, ...] = (
         "Federal action obligations (31 U.S.C. § 1501)",
     ),
     JargonRule(
+        re.compile(r"\bobligates\b", re.IGNORECASE),
+        "promises",
+        "Legally obligates funds onto the award ledger",
+    ),
+    JargonRule(
         re.compile(r"\bobligated\b", re.IGNORECASE),
         "promised",
         "Legally obligated onto the award ledger",
+    ),
+    JargonRule(
+        re.compile(r"\bActual\s+USAID\s+outlays\b", re.IGNORECASE),
+        "Actual cash USAID paid out",
+        "Actual USAID Treasury File C outlays",
+    ),
+    JargonRule(
+        re.compile(r"\boutlays\b", re.IGNORECASE),
+        "cash paid out",
+        "Treasury outlays (actual cash disbursed)",
     ),
     JargonRule(
         re.compile(r"\bnominal\b", re.IGNORECASE),
@@ -925,7 +1021,7 @@ JARGON_RULES: tuple[JargonRule, ...] = (
         "Expenditure verification gaps",
     ),
     JargonRule(
-        re.compile(r"\bnotwithstanding\s+authorities\b", re.IGNORECASE),
+        re.compile(r"['\"]?notwithstanding['\"]?\s+authorities\b", re.IGNORECASE),
         "emergency-aid exceptions",
         "Statutory 'notwithstanding' humanitarian waiver authorities",
     ),
@@ -1175,9 +1271,10 @@ def translate_plain_english(
             before = working[: m.start()]
             out_parts.append(working[cursor : m.start()])
             raw_hit = m.group(0)
+            target_plain = m.expand(jrule.plain) if "\\" in jrule.plain else jrule.plain
             rendered_jargon = _apply_case(
                 raw_hit,
-                jrule.plain,
+                target_plain,
                 before,
                 proper_trigger=jrule.proper_trigger,
             )
