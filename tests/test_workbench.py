@@ -440,6 +440,15 @@ def test_federal_translation_layer_eliminates_raw_codes_while_preserving_ids() -
         == "USAspending summarizes U.S. foreign assistance (USAID and the U.S. State Department) via cash actually paid out."
     )
     assert "not a single new dollar added after" in translate_federal_text("($0 obligated after)")
+    gao_sample = translate_federal_text(
+        "GAO flags USAID verification gaps on PEACE reimbursements; SIGAR warns ~$57.6M in residual Afghan funds may have been reachable by the Taliban."
+    )
+    assert "🔍 Congress's Watchdog (GAO)" in gao_sample
+    assert "🛡️ Afghanistan Aid Watchdog (SIGAR)" in gao_sample
+    assert "🇺🇦 Ukraine Payroll Fund (PEACE)" in gao_sample
+    assert "leftover Afghan funds" in gao_sample
+    # Idempotency check: translating twice must NEVER double-wrap icons
+    assert translate_federal_text(gao_sample) == gao_sample
     assert "U.S. anti-coup aid law" in translate_federal_text("Section 7008 bars direct assistance.")
     assert "IRS insider-deal disclosures" in translate_federal_text("Schedule L related-party disclosures")
 

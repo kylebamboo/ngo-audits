@@ -149,6 +149,31 @@ _TRANSLATION_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\(Line\s+11g\)", re.I), "(outside consultants)"),
     (re.compile(r"\bFFATA\s+filings\b", re.I), "federal contractor pay filings"),
     (re.compile(r"\bUSAspending\s+prime\s+awards\b", re.I), "federal award records"),
+    # Watchdogs, funds & acronyms -> memorable emoji + plain-English nickname (idempotent, never double-wraps!)
+    (re.compile(r"(?<!\()\bGAO\b(?!\))"), "🔍 Congress's Watchdog (GAO)"),
+    (re.compile(r"(?<!\()\bSIGAR\b(?!\))"), "🛡️ Afghanistan Aid Watchdog (SIGAR)"),
+    (re.compile(r"(?<!\()\bUSAID\s+OIG\b(?!\))"), "🚨 USAID Fraud Watchdog (OIG)"),
+    (re.compile(r"\bDOGE\s+(?:receipt|termination)\s+wall\b", re.I), "✂️ 2025 Federal Cuts Tracker (DOGE)"),
+    (re.compile(r"(?<!\()\bDOGE\b(?!\))"), "✂️ 2025 Cuts Tracker (DOGE)"),
+    (re.compile(r"\bUkraine's\s+PEACE\s+(?:payroll\s+)?fund\b", re.I), "🇺🇦 Ukraine Payroll Fund (PEACE)"),
+    (re.compile(r"\bUkraine\s+PEACE\s+budget\s+support\b", re.I), "🇺🇦 Ukraine Payroll Fund (PEACE)"),
+    (re.compile(r"\bPEACE\s+reimbursements\b", re.I), "🇺🇦 Ukraine Payroll Fund (PEACE) payments"),
+    (re.compile(r"\bPEACE\s+budget-support\s+data\b", re.I), "🇺🇦 Ukraine Payroll Fund (PEACE) payment data"),
+    (re.compile(r"\bAfghanistan's\s+ARTF\b", re.I), "🏛️ Afghan Reconstruction Fund (ARTF)"),
+    (re.compile(r"\bWorld\s+Bank\s*\(ARTF\)", re.I), "🏛️ World Bank Afghan Fund (ARTF)"),
+    (re.compile(r"\bFOIA\s+requests\b", re.I), "📂 Public-Records Requests (FOIA)"),
+    (re.compile(r"\bFOIA\s+targets\b", re.I), "📂 Public-Records Targets (FOIA)"),
+    (re.compile(r"\bFOIA\s+request\b", re.I), "📂 Public-Records Request (FOIA)"),
+    (re.compile(r"\bIRS\s+Form\s+990\b", re.I), "🧾 Charity Tax Return (IRS 990)"),
+    (re.compile(r"(?<!IRS\s)\bForm\s+990\b", re.I), "🧾 Charity Tax Return (IRS 990)"),
+    (re.compile(r"\bIndependent\s+CPA\s+auditors\b", re.I), "✅ Independent Outside Auditors"),
+    (re.compile(r"\bSingle\s+Audit\b", re.I), "✅ Federal Outside Audit"),
+    (re.compile(r"\bverification\s+gaps\b", re.I), "double-checking gaps"),
+    (re.compile(r"(?<!\()\bCGIAR\b(?!\))"), "🌱 Global Crop Research Fund (CGIAR)"),
+    (re.compile(r"(?<!\()\bGPE\b(?!\))"), "📚 Global Education Fund (GPE)"),
+    (re.compile(r"(?<!\()\bWFP\b(?!\))"), "🌾 UN World Food Programme (WFP)"),
+    (re.compile(r"(?<!\()\bHHS\b(?!\))"), "🏥 U.S. Health Dept. (HHS)"),
+    (re.compile(r"\bSenate\s+LDA\b", re.I), "🏛️ Senate Lobbying Filings"),
 ]
 
 # Concise reader glossary exposed via GET /api/glossary and rendered in the UI Plain-Terms Key
@@ -184,9 +209,34 @@ PLAIN_TERMS_GLOSSARY: list[dict[str, str]] = [
         "meaning": "Bars direct U.S. aid 'to the government of' a country after a military coup, while allowing emergency food/humanitarian relief and democracy aid through outside NGOs and UN agencies.",
     },
     {
-        "plain": "IRS Insider-Deal & Related-Company Filings",
-        "technical": "Form 990 Schedule L, Schedule R & Part VII-B",
-        "meaning": "Public tax-return pages where charities must disclose payments to top outside contractors, related companies, and businesses owned by their own executives or board members.",
+        "plain": "🔍 Congress's Watchdog (GAO)",
+        "technical": "U.S. Government Accountability Office",
+        "meaning": "Think of them as Congress's independent referee: they check whether federal agencies actually verified where taxpayer money went.",
+    },
+    {
+        "plain": "🛡️ Afghanistan Aid Watchdog (SIGAR)",
+        "technical": "Special Inspector General for Afghanistan Reconstruction",
+        "meaning": "The special federal detective team created by Congress solely to track U.S. reconstruction money in Afghanistan.",
+    },
+    {
+        "plain": "🇺🇦 Ukraine Payroll Fund (PEACE)",
+        "technical": "World Bank PEACE Trust Fund",
+        "meaning": "A World Bank pass-through account used by the U.S. to reimburse Ukrainian government salaries (teachers, firefighters, nurses, and pensions).",
+    },
+    {
+        "plain": "✂️ 2025 Cuts Tracker (DOGE)",
+        "technical": "DOGE Receipt / Termination Wall",
+        "meaning": "The public list of canceled federal contracts and grants published starting in early 2025, which we cross-check against actual Treasury cash ledgers.",
+    },
+    {
+        "plain": "📂 Public-Records Request (FOIA)",
+        "technical": "Freedom of Information Act",
+        "meaning": "The federal law that lets any citizen or reporter demand the hidden paperwork behind 'Undisclosed' or redacted government awards.",
+    },
+    {
+        "plain": "🧾 Charity Tax Return (IRS 990) & ✅ Federal Outside Audit",
+        "technical": "IRS Form 990 + Federal Single Audit (FAC)",
+        "meaning": "Annual public tax forms and independent CPA checks that show how much a charity spent on actual aid vs. headquarters overhead and insider deals.",
     },
 ]
 
