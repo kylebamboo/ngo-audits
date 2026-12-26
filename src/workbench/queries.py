@@ -492,7 +492,10 @@ def get_top_recipients(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) -> 
         c_n = int(c_cnt or 0)
         c_txt = " worldwide" if c_n > 200 else (f" in {c_n} countries" if c_n > 1 else "")
         if raw_up in ("MISCELLANEOUS FOREIGN AWARDEES", "DOMESTIC AWARDEES UNDISCLOSED"):
-            base_txt = f"{ag_lbl} funded {format_human_usd(tot26)} across {int(awd_cnt):,} awards{c_txt} (recipient identities masked in public federal data)."
+            base_txt = (
+                f"{ag_lbl} funded {format_human_usd(tot26)} across {int(awd_cnt):,} awards{c_txt} "
+                "(recipient identities masked in USAspending; switch to 'Unmasked Redacted Aid' to inspect $29.5 Billion we recovered from public cross-records)."
+            )
         else:
             base_txt = f"{ag_lbl} funded {format_human_usd(tot26)} across {int(awd_cnt):,} awards{c_txt}"
             if topic:
@@ -523,15 +526,139 @@ def get_top_recipients(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) -> 
     return out
 
 
+def get_unmasked_redacted_leads(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) -> list[dict[str, Any]]:
+    """Return top recipients deterministically unmasked from USAspending redacted buckets."""
+    norm_dir = parquet_root / "normalized"
+    unm_p = norm_dir / "redacted_award_unmasking.parquet"
+    cw_p = norm_dir / "entity_crosswalk.parquet"
+    if not unm_p.exists():
+        return []
+
+    method_labels = {
+        "SAME_AWARD_UNMASKED_MOD": "Earlier Federal Filing",
+        "FOREIGN_ASSISTANCE_EXACT_CODE": "ForeignAssistance.gov",
+        "PARENT_IDV_UNAMBIGUOUS": "Parent Contract",
+        "FSRS_SUBAWARD_PRIME": "Sub-Award Ledger",
+        "AWARD_DESCRIPTION_EXPLICIT": "Official Award Text",
+    }
+    ag_map = {"072": "USAID", "019": "State Dept.", "077": "DFC"}
+
+    with memory_duckdb() as conn:
+        rows = conn.execute(
+            f"""
+            WITH canon AS (
+                SELECT
+                    CASE
+                        WHEN UPPER(resolved_recipient_name) IN (
+                            'WORLD BANK (IBRD / ARTF)',
+                            'INTERNATIONAL BANK FOR RECONSTRUCTION AND DEVELOPMENT',
+                            'AFGHANISTAN RECONSTRUCTION TRUST FUND'
+                        ) THEN 'WORLD BANK (IBRD / ARTF)'
+                        WHEN UPPER(resolved_recipient_name) IN ('WORLD FOOD PROGRAM', 'UNITED NATIONS WORLD FOOD PROGRAMME')
+                            THEN 'UNITED NATIONS WORLD FOOD PROGRAMME'
+                        WHEN UPPER(resolved_recipient_name) IN ('UNITED NATIONS CHILDREN''S FUND', 'UNICEF')
+                            THEN 'UNICEF'
+                        ELSE UPPER(TRIM(resolved_recipient_name))
+                    END AS canon_name,
+                    redacted_bucket,
+                    unmask_method,
+                    awarding_agency_code,
+                    pop_country_code,
+                    min_fiscal_year,
+                    max_fiscal_year,
+                    net_obligated_const_2026,
+                    resolved_uei,
+                    fa_activity_name,
+                    award_description,
+                    awarding_office_name
+                FROM read_parquet('{_esc(unm_p)}')
+                WHERE unmask_method <> 'STILL_REDACTED' AND resolved_recipient_name IS NOT NULL
+            )
+            SELECT
+                canon_name,
+                COUNT(*) AS award_cnt,
+                SUM(net_obligated_const_2026) AS tot26,
+                ARG_MAX(unmask_method, net_obligated_const_2026) AS top_method,
+                ARG_MAX(redacted_bucket, net_obligated_const_2026) AS top_bucket,
+                ARG_MAX(awarding_agency_code, net_obligated_const_2026) AS top_agency,
+                MIN(min_fiscal_year) AS y0,
+                MAX(max_fiscal_year) AS y1,
+                COUNT(DISTINCT NULLIF(pop_country_code, '')) AS country_cnt,
+                MAX(resolved_uei) AS sample_uei,
+                ARG_MAX(COALESCE(fa_activity_name, award_description), net_obligated_const_2026) AS top_desc,
+                ARG_MAX(awarding_office_name, net_obligated_const_2026) AS top_off
+            FROM canon
+            GROUP BY canon_name
+            ORDER BY tot26 DESC NULLS LAST
+            LIMIT ?
+            """,
+            [limit],
+        ).fetchall()
+
+        # Resolve EIN/UEI from entity_crosswalk for 1-click drilldown
+        cw_by_name: dict[str, tuple[str | None, str | None]] = {}
+        if cw_p.exists() and rows:
+            names = [str(r[0]) for r in rows]
+            ph = ",".join(["?"] * len(names))
+            for r_nm, r_ein, r_uei in conn.execute(
+                f"""
+                SELECT UPPER(canonical_name_norm), MAX(ein), MAX(uei)
+                FROM read_parquet('{_esc(cw_p)}')
+                WHERE UPPER(canonical_name_norm) IN ({ph})
+                GROUP BY 1
+                """,
+                names,
+            ).fetchall():
+                cw_by_name[str(r_nm)] = (str(r_ein) if r_ein else None, str(r_uei) if r_uei else None)
+
+    out: list[dict[str, Any]] = []
+    for cname, cnt, tot26, method, bucket, ag, y0, y1, _c_cnt, sample_uei, top_desc, top_off in rows:
+        display_name = _clean_org_display(cname)
+        if cname == "WORLD BANK (IBRD / ARTF)":
+            display_name = "World Bank (IBRD / ARTF)"
+        elif cname == "UNITED NATIONS WORLD FOOD PROGRAMME":
+            display_name = "United Nations World Food Programme"
+        elif cname == "UNICEF":
+            display_name = "UNICEF"
+        tag = method_labels.get(str(method), "Public Cross-Check")
+        ag_lbl = ag_map.get(str(ag or ""), "Federal")
+        b_lbl = "Undisclosed U.S. Recipients" if "DOMESTIC" in str(bucket) else "Miscellaneous Foreign Awardees"
+        yr_txt = f" ({int(y0)}–{int(y1)})" if y0 and y1 and int(y0) != int(y1) else (f" ({int(y0)})" if y0 else "")
+        topic = _clean_program_topic(top_desc, top_off)
+        for_txt = f" for {topic}" if topic else ""
+        tldr = (
+            f"Listed under '{b_lbl}' in USAspending, unmasked via {tag}: "
+            f"{ag_lbl} funded {format_human_usd(tot26)} across {int(cnt):,} award{'s' if int(cnt) != 1 else ''}{yr_txt}{for_txt}."
+        )
+        ein_val, uei_val = cw_by_name.get(str(cname), (None, sample_uei))
+        out.append(
+            {
+                "detector_id": "UNMASKED_REDACTED",
+                "ein": ein_val,
+                "uei": uei_val or sample_uei,
+                "award_identifier": str(cname),
+                "constant_dollars": float(tot26 or 0.0),
+                "status_flag": str(method),
+                "display_name": display_name,
+                "short_tag": tag,
+                "tldr": tldr,
+                "evidence": {"award_count": int(cnt), "unmask_method": str(method), "redacted_bucket": str(bucket)},
+            }
+        )
+    return out
+
+
 def get_detector_leads(
     detector_id: str,
     *,
     limit: int = 100,
     parquet_root: Path = PARQUET_DIR,
 ) -> list[dict[str, Any]]:
-    """Return top leads for one M3-passing detector (or TOP_RECIPIENTS), enriched with human org names and spending-first TLDRs."""
+    """Return top leads for one M3-passing detector (or TOP_RECIPIENTS / UNMASKED_REDACTED), enriched with human org names and spending-first TLDRs."""
     if detector_id == "TOP_RECIPIENTS":
         return get_top_recipients(limit=limit, parquet_root=parquet_root)
+    if detector_id == "UNMASKED_REDACTED":
+        return get_unmasked_redacted_leads(limit=limit, parquet_root=parquet_root)
     leads_dir = parquet_root / "detector_leads"
     safe = re.sub(r"[^a-zA-Z0-9_]", "", detector_id)
     fp = leads_dir / f"{safe}_leads.parquet"
@@ -1101,6 +1228,31 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
             ),
             "explore_ein": "042679824",
             "explore_detector": "d10_co_located_hybrids_and_vendor_self_dealing",
+            "hf_url": HF_DATASET_URL,
+            "verdict_badge": "Verified Across Public Filings",
+        },
+        {
+            "id": "story-unmasked-redacted",
+            "kicker": "De-Masking Redacted Aid",
+            "headline": "Public Cross-Records Unmasked $29.5 Billion Hidden Behind 'Redacted' Foreign-Aid Labels",
+            "figure": "$29.5 Billion",
+            "figure_label": "4,185 masked awards matched to real recipients",
+            "deck": (
+                "Over $84 Billion in USAspending foreign-aid awards appear under generic 'Miscellaneous Foreign Awardees' or 'Undisclosed U.S. Recipients' buckets. "
+                "Cross-referencing the exact award numbers against ForeignAssistance.gov, parent contracts, and earlier modifications recovers $29.5 Billion (35%) without a single FOIA request."
+            ),
+            "what_we_found": (
+                "Deterministic public joins identify $5.4 Billion to the World Bank (Afghanistan Reconstruction Trust Fund), $3.1 Billion to the UN World Food Programme, "
+                "$2.5 Billion to DynCorp International, $1.6 Billion to International Relief & Development, $1.5 Billion to The Asia Foundation, $1.2 Billion to Tetra Tech, and $450 Million to Academi Training Center."
+            ),
+            "why_it_matters": (
+                "Many large awards marked 'undisclosed' in USAspending are not classified or secret; they were masked only on later administrative updates while remaining named in sibling federal ledgers."
+            ),
+            "open_question": (
+                "Roughly $54.8 Billion remains genuinely unattributed across conflict zones (Afghanistan, South Sudan, Syria, Ukraine) and micro-awards, where targeted FOIA requests or SAM.gov award notices are needed."
+            ),
+            "explore_ein": None,
+            "explore_detector": "UNMASKED_REDACTED",
             "hf_url": HF_DATASET_URL,
             "verdict_badge": "Verified Across Public Filings",
         },

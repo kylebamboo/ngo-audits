@@ -53,6 +53,17 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert len(top_rows) >= 3
             assert all(row.get("display_name") and "funded" in row.get("tldr", "").lower() for row in top_rows)
 
+            r_unm = client.get(f"{base}/api/leads", params={"detector": "UNMASKED_REDACTED", "limit": 10})
+            assert r_unm.status_code == 200
+            unm_rows = r_unm.json()["leads"]
+            assert len(unm_rows) >= 5
+            for row in unm_rows:
+                nm = row.get("display_name", "")
+                assert nm and not re.fullmatch(r"[0-9-]+", nm)
+                assert "MISCELLANEOUS" not in nm.upper()
+                assert "UNDISCLOSED" not in nm.upper()
+                assert "unmasked via" in row.get("tldr", "").lower()
+
             r_leads = client.get(
                 f"{base}/api/leads",
                 params={"detector": "d02_termination_ledger_mismatch", "limit": 5},

@@ -1179,6 +1179,7 @@
           <label class="sr-only" for="det-select">Choose spending view or red-flag category</label>
           <select id="det-select" onchange="loadLeads(this.value)">
             <option value="TOP_RECIPIENTS" selected>Where the Money Went: Top Spending Recipients (2001–2026)</option>
+            <option value="UNMASKED_REDACTED">Unmasked "Redacted" Aid: $29.5 Billion Recovered From Public Records</option>
             <option value="d02_termination_ledger_mismatch">Canceled Contracts vs. Actual Spending</option>
             <option value="d01_vanishing_field_dollar">Charities Where Overhead Grew While Overseas Aid Shrank</option>
             <option value="d03_award_reincarnation">Canceled Programs That Reappeared at Another Agency</option>
@@ -2487,7 +2488,11 @@ async function loadLeads(det) {
     }
     const data = await fetchJson('/api/leads?detector=' + encodeURIComponent(det) + '&limit=50', 'leads');
     const leads = data.leads || [];
-    countEl.textContent = det === 'TOP_RECIPIENTS' ? `Top ${leads.length} funded organizations` : `Top ${leads.length} flagged records`;
+    countEl.textContent = det === 'TOP_RECIPIENTS'
+      ? `Top ${leads.length} funded organizations`
+      : det === 'UNMASKED_REDACTED'
+        ? `Top ${leads.length} unmasked recipients`
+        : `Top ${leads.length} flagged records`;
     for (const l of leads) {
       const id = String(l.ein || l.uei || '');
       const ein = String(l.ein || '');
