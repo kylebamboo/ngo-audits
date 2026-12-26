@@ -283,3 +283,41 @@ def test_plain_english_human_rounding_and_hash_stripping() -> None:
     assert "$932 Thousand" in brief["summary"]
     assert "$1.1 Million" in brief["summary"]
 
+
+def test_fec_donor_name_parsing_and_highlight_formatting() -> None:
+    from ingest.fec_people_contributions import _classify_committee, parse_fec_donor_name
+    from workbench.queries import _format_fec_highlight
+
+    fl, mi, last = parse_fec_donor_name("O'CONNOR, DR. ROBERT M. JR.")
+    assert fl == "ROBERT OCONNOR"
+    assert mi == "M"
+    assert last == "OCONNOR"
+
+    assert _classify_committee("C00401224", "W", "U", "ACTBLUE") == "CONDUIT"
+    assert _classify_committee("C00694323", "W", "U", "WINRED") == "CONDUIT"
+    assert _classify_committee("C00712345", "O", "U", "FUTURE FORWARD USA PAC") == "SUPER_PAC"
+    assert _classify_committee("C00712346", "Q", "D", "LEADERSHIP FUND") == "LEADERSHIP_PAC"
+    assert _classify_committee("C00712347", "H", "P", "FRIENDS OF JANE") == "CANDIDATE"
+
+    hl = _format_fec_highlight(
+        total_usd=48_500.0,
+        dem_usd=44_000.0,
+        rep_usd=4_500.0,
+        party_lean="DEM",
+        super_pac_usd=15_000.0,
+        super_pac_count=2,
+        pac_usd=8_000.0,
+        pac_count=3,
+        min_cycle=2008,
+        max_cycle=2024,
+        super_pac_names="FUTURE FORWARD USA PAC ($10000) | PRIORITIES USA ($5000)",
+        top_recipients="FUTURE FORWARD USA PAC [Super PAC]; BIDEN FOR PRESIDENT",
+    )
+    assert hl is not None
+    assert "$49 Thousand" in hl["headline"] or "$48 Thousand" in hl["headline"]
+    assert "91% Dem" in hl["headline"]
+    assert "2008–2024" in hl["headline"]
+    assert "Super PACs:" in hl["pac_line"]
+    assert "PACs:" in hl["pac_line"]
+
+

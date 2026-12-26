@@ -50,6 +50,9 @@ def _clean_name_sql(col: str) -> str:
     # Strip up to two leading titles/honorifics
     titles = r"^(MR|MS|MRS|MISS|DR|HON|AMB|AMBASSADOR|GEN|GENERAL|COL|REV|PROF|SEN|REP|GOV|SIR|LADY|THE HONORABLE)\s+"
     s = f"TRIM(REGEXP_REPLACE(REGEXP_REPLACE({s}, '{titles}', ''), '{titles}', ''))"
+    # Strip trailing date/tenure annotations that 990 preparers sometimes append to PersonNm
+    # (e.g., 'MARGARET CROTTY THRU 06/2023', 'JOHN DOE RESIGNED 12/21', 'JANE SMITH AS OF 1/20')
+    s = f"REGEXP_REPLACE({s}, '\\s+(THRU|THROUGH|UNTIL|RESIGNED|RETIRED|TERM|TERMINATED|DECEASED|FORMER|AS OF|EFF|EFFECTIVE|FROM|STARTED|LEFT|SEE NOTE|SEE SCH).*$', '', 'g')"
     # Strip up to two trailing credentials/suffixes
     suffixes = r"\s+(PHD|PH D|MD|M D|JD|J D|CPA|ESQ|MBA|RN|MPH|MPA|DDS|DO|DVM|CFA|CFP|JR|SR|II|III|IV|V|RET|USN|USA|USAF|PE|FACHE|FACS|FAAN|MSW|LCSW|EDD|PSY D|PSYD)$"
     s = f"TRIM(REGEXP_REPLACE(REGEXP_REPLACE({s}, '{suffixes}', ''), '{suffixes}', ''))"
@@ -103,6 +106,9 @@ def build_people_cross_section(
     plum_p = parquet_root / "stage1c" / "opm_plum_book.parquet"
     poi_p = parquet_root / "stage1c" / "poi_nodes.parquet"
     cong_p = parquet_root / "stage1c" / "congress_committees.parquet"
+    lda_p = parquet_root / "stage1c" / "senate_lda_foreign_aid_lobbyists_1999_2026.parquet"
+    wiki_hist_p = parquet_root / "stage1c" / "wikidata_historical_leadership_1946_2026.parquet"
+    fec_hl_p = parquet_root / "stage1c" / "fec_person_highlights.parquet"
 
     if not p7_files:
         raise FileNotFoundError("No irs990_schedules_part7.parquet files found.")
@@ -385,6 +391,64 @@ def build_people_cross_section(
         else "SELECT NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::INTEGER, NULL::INTEGER, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE WHERE FALSE"
     )
 
+    # Source 8: Senate LDA Foreign-Aid & NGO Lobbyists (1999–2026, including former federal covered positions)
+    lda_sql = (
+        f"""
+        SELECT
+            'SENATE_LDA_LOBBYIST' AS source_ledger,
+            'LOBBYING' AS sector,
+            {_clean_name_sql('lobbyist_name')} AS clean_name,
+            'LDA:' || UPPER(LEFT(client_name, 48)) AS org_id,
+            client_name AS org_name,
+            'DC' AS org_state,
+            CASE
+                WHEN MAX(NULLIF(covered_position, '')) IS NOT NULL
+                THEN 'Registered Lobbyist (Ex-Gov: ' || LEFT(MAX(NULLIF(covered_position, '')), 55) || ')'
+                ELSE 'Registered Lobbyist (' || LEFT(MAX(registrant_name), 45) || ')'
+            END AS role_title,
+            'LOBBYIST' AS role_tier,
+            MIN(CAST(filing_year AS INTEGER)) AS min_year,
+            MAX(CAST(filing_year AS INTEGER)) AS max_year,
+            0.0::DOUBLE AS max_comp_org,
+            0.0::DOUBLE AS max_comp_related,
+            0.0::DOUBLE AS max_hours,
+            0.0::DOUBLE AS org_usaid_usd_2026,
+            SUM(CAST(COALESCE(income_usd, 0.0) + COALESCE(expenses_usd, 0.0) AS DOUBLE)) AS related_deal_usd
+        FROM read_parquet('{_esc(lda_p)}')
+        WHERE lobbyist_name IS NOT NULL AND client_name IS NOT NULL
+        GROUP BY 1, 2, 3, 4, 5
+        """
+        if lda_p.exists()
+        else "SELECT NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::INTEGER, NULL::INTEGER, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE WHERE FALSE"
+    )
+
+    # Source 9: Wikidata Historical Leadership (1946–2026, real humans only)
+    wiki_hist_sql = (
+        f"""
+        SELECT
+            'WIKIDATA_HIST_1946' AS source_ledger,
+            CASE WHEN role_type = 'GOV_OFFICE' THEN 'GOVERNMENT' ELSE 'NGO_HISTORICAL' END AS sector,
+            {_clean_name_sql('person_name')} AS clean_name,
+            'WD:' || person_qid || ':' || LEFT(UPPER(org_or_office), 28) AS org_id,
+            org_or_office AS org_name,
+            NULL::VARCHAR AS org_state,
+            CASE WHEN role_type = 'GOV_OFFICE' THEN org_or_office ELSE role_type END AS role_title,
+            CASE WHEN role_type = 'GOV_OFFICE' THEN 'POLITICAL_OFFICIAL' ELSE 'C_SUITE' END AS role_tier,
+            MIN(CAST(start_year AS INTEGER)) AS min_year,
+            MAX(CAST(COALESCE(end_year, start_year) AS INTEGER)) AS max_year,
+            0.0::DOUBLE AS max_comp_org,
+            0.0::DOUBLE AS max_comp_related,
+            0.0::DOUBLE AS max_hours,
+            0.0::DOUBLE AS org_usaid_usd_2026,
+            0.0::DOUBLE AS related_deal_usd
+        FROM read_parquet('{_esc(wiki_hist_p)}')
+        WHERE person_name IS NOT NULL AND org_or_office IS NOT NULL
+        GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+        """
+        if wiki_hist_p.exists()
+        else "SELECT NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::INTEGER, NULL::INTEGER, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE WHERE FALSE"
+    )
+
     roles_sql = f"""
     WITH bmf AS ({bmf_sql}),
     ein_aid AS ({ein_aid_sql}),
@@ -402,6 +466,10 @@ def build_people_cross_section(
         {plum_sql}
         UNION ALL
         {poi_sql}
+        UNION ALL
+        {lda_sql}
+        UNION ALL
+        {wiki_hist_sql}
     ),
     tokenized AS (
         SELECT *,
@@ -515,32 +583,112 @@ def build_people_cross_section(
                 COUNT(DISTINCT CASE WHEN source_ledger IN ('USASPENDING_FFATA', 'STATE_CORP_OFFICER', 'SEC_FORM4_INSIDER') THEN org_id END) AS company_count,
                 COUNT(DISTINCT CASE WHEN source_ledger = 'IRS_990_SCHED_L' THEN org_id END) AS sched_l_org_count,
                 SUM(related_deal_usd) AS sched_l_total_usd,
-                COUNT(DISTINCT CASE WHEN source_ledger IN ('OPM_PLUM_BOOK', 'CONGRESS_COMMITTEE', 'WIKI_POI') THEN source_ledger || ':' || org_id END) AS gov_tie_count,
+                COUNT(DISTINCT CASE WHEN source_ledger IN ('OPM_PLUM_BOOK', 'CONGRESS_COMMITTEE', 'WIKI_POI', 'WIKIDATA_HIST_1946') THEN source_ledger || ':' || org_id END) AS gov_tie_count,
+                COUNT(DISTINCT CASE WHEN source_ledger = 'SENATE_LDA_LOBBYIST' THEN org_id END) AS lobby_client_count,
                 COUNT(DISTINCT source_ledger) AS distinct_ledger_count,
                 LEFT(STRING_AGG(DISTINCT CASE WHEN source_ledger = 'IRS_990_PART7' AND org_usaid_usd_2026 >= 1000000 THEN org_name || ' (' || role_title || ')' END, ' | '), 320) AS usaid_ngos_summary,
                 LEFT(STRING_AGG(DISTINCT CASE WHEN source_ledger = 'IRS_990_PART7' THEN org_name END, ' | '), 320) AS all_ngos_summary,
                 LEFT(STRING_AGG(DISTINCT CASE WHEN source_ledger IN ('USASPENDING_FFATA', 'STATE_CORP_OFFICER', 'SEC_FORM4_INSIDER') THEN org_name || ' [' || source_ledger || ']' END, ' | '), 260) AS companies_summary,
-                LEFT(STRING_AGG(DISTINCT CASE WHEN source_ledger IN ('OPM_PLUM_BOOK', 'CONGRESS_COMMITTEE', 'WIKI_POI') THEN org_name || ' (' || role_title || ')' END, ' | '), 260) AS gov_summary
+                LEFT(STRING_AGG(DISTINCT CASE WHEN source_ledger IN ('OPM_PLUM_BOOK', 'CONGRESS_COMMITTEE', 'WIKI_POI', 'WIKIDATA_HIST_1946') THEN org_name || ' (' || role_title || ')' END, ' | '), 260) AS gov_summary,
+                LEFT(STRING_AGG(DISTINCT CASE WHEN source_ledger = 'SENATE_LDA_LOBBYIST' THEN org_name || ' (' || role_title || ')' END, ' | '), 260) AS lobby_summary
             FROM keyed
             GROUP BY person_key
+        ),
+        fec_hl AS (
+            """ + (
+            f"""
+            SELECT
+                fl_key,
+                middle_initial AS fec_mi,
+                match_confidence AS fec_match_confidence,
+                min_cycle AS fec_min_cycle,
+                max_cycle AS fec_max_cycle,
+                total_given_usd AS fec_total_usd,
+                dem_usd AS fec_dem_usd,
+                rep_usd AS fec_rep_usd,
+                party_lean AS fec_party_lean,
+                super_pac_usd AS fec_super_pac_usd,
+                super_pac_count AS fec_super_pac_count,
+                pac_usd AS fec_pac_usd,
+                pac_count AS fec_pac_count,
+                super_pac_names AS fec_super_pac_names,
+                top_pacs_summary AS fec_top_pacs,
+                top_recipients_summary AS fec_top_recipients
+            FROM read_parquet('{_esc(fec_hl_p)}')
+            """
+            if fec_hl_p.exists()
+            else """
+            SELECT NULL::VARCHAR AS fl_key, NULL::VARCHAR AS fec_mi, NULL::VARCHAR AS fec_match_confidence,
+                   NULL::INTEGER AS fec_min_cycle, NULL::INTEGER AS fec_max_cycle, 0.0::DOUBLE AS fec_total_usd,
+                   0.0::DOUBLE AS fec_dem_usd, 0.0::DOUBLE AS fec_rep_usd, NULL::VARCHAR AS fec_party_lean,
+                   0.0::DOUBLE AS fec_super_pac_usd, 0::BIGINT AS fec_super_pac_count,
+                   0.0::DOUBLE AS fec_pac_usd, 0::BIGINT AS fec_pac_count,
+                   NULL::VARCHAR AS fec_super_pac_names, NULL::VARCHAR AS fec_top_pacs,
+                   NULL::VARCHAR AS fec_top_recipients
+            WHERE FALSE
+            """
+        ) + """
+        ),
+        fec_best AS (
+            -- Match each disambiguated connector to the compatible FEC highlight row (rejecting conflicting middle initials)
+            SELECT
+                r.person_key,
+                ARG_MAX(f.fec_match_confidence, COALESCE(f.fec_total_usd, 0.0)) AS fec_match_confidence,
+                MIN(f.fec_min_cycle) AS fec_min_cycle,
+                MAX(f.fec_max_cycle) AS fec_max_cycle,
+                MAX(f.fec_total_usd) AS fec_total_usd,
+                MAX(f.fec_dem_usd) AS fec_dem_usd,
+                MAX(f.fec_rep_usd) AS fec_rep_usd,
+                ARG_MAX(f.fec_party_lean, COALESCE(f.fec_total_usd, 0.0)) AS fec_party_lean,
+                MAX(f.fec_super_pac_usd) AS fec_super_pac_usd,
+                MAX(f.fec_super_pac_count) AS fec_super_pac_count,
+                MAX(f.fec_pac_usd) AS fec_pac_usd,
+                MAX(f.fec_pac_count) AS fec_pac_count,
+                ARG_MAX(f.fec_super_pac_names, COALESCE(f.fec_super_pac_usd, 0.0)) AS fec_super_pac_names,
+                ARG_MAX(f.fec_top_pacs, COALESCE(f.fec_pac_usd, 0.0)) AS fec_top_pacs,
+                ARG_MAX(f.fec_top_recipients, COALESCE(f.fec_total_usd, 0.0)) AS fec_top_recipients
+            FROM rolled r
+            JOIN fec_hl f
+              ON r.fl_key = f.fl_key
+             AND NOT (r.middle_initial IS NOT NULL AND f.fec_mi IS NOT NULL AND r.middle_initial <> f.fec_mi)
+            GROUP BY r.person_key
         )
-        SELECT *,
+        SELECT
+               r.*,
+               fb.fec_match_confidence,
+               fb.fec_min_cycle,
+               fb.fec_max_cycle,
+               COALESCE(fb.fec_total_usd, 0.0) AS fec_total_usd,
+               COALESCE(fb.fec_dem_usd, 0.0) AS fec_dem_usd,
+               COALESCE(fb.fec_rep_usd, 0.0) AS fec_rep_usd,
+               fb.fec_party_lean,
+               COALESCE(fb.fec_super_pac_usd, 0.0) AS fec_super_pac_usd,
+               COALESCE(fb.fec_super_pac_count, 0) AS fec_super_pac_count,
+               COALESCE(fb.fec_pac_usd, 0.0) AS fec_pac_usd,
+               COALESCE(fb.fec_pac_count, 0) AS fec_pac_count,
+               fb.fec_super_pac_names,
+               fb.fec_top_pacs,
+               fb.fec_top_recipients,
                (
-                   (usaid_ngo_count * 12.0)
-                   + (LEAST(ngo_count, 10) * 1.5)
-                   + (CASE WHEN usaid_ngo_count >= 1 AND company_count >= 1 THEN 20.0 ELSE 0.0 END)
-                   + (CASE WHEN usaid_ngo_count >= 1 AND gov_tie_count >= 1 THEN 18.0 ELSE 0.0 END)
-                   + (CASE WHEN usaid_ngo_count >= 1 AND sched_l_org_count >= 1 THEN 16.0 ELSE 0.0 END)
-                   + (CASE WHEN ngo_c_suite_count >= 2 THEN 10.0 ELSE 0.0 END)
-                   + (CASE WHEN max_annual_comp_usd >= 200000 THEN 5.0 ELSE 0.0 END)
+                   (r.usaid_ngo_count * 12.0)
+                   + (LEAST(r.ngo_count, 10) * 1.5)
+                   + (CASE WHEN r.usaid_ngo_count >= 1 AND r.company_count >= 1 THEN 20.0 ELSE 0.0 END)
+                   + (CASE WHEN r.usaid_ngo_count >= 1 AND r.gov_tie_count >= 1 THEN 18.0 ELSE 0.0 END)
+                   + (CASE WHEN r.usaid_ngo_count >= 1 AND r.lobby_client_count >= 1 THEN 18.0 ELSE 0.0 END)
+                   + (CASE WHEN r.usaid_ngo_count >= 1 AND r.sched_l_org_count >= 1 THEN 16.0 ELSE 0.0 END)
+                   + (CASE WHEN r.ngo_c_suite_count >= 2 THEN 10.0 ELSE 0.0 END)
+                   + (CASE WHEN r.max_annual_comp_usd >= 200000 THEN 5.0 ELSE 0.0 END)
+                   + (CASE WHEN COALESCE(fb.fec_super_pac_usd, 0.0) >= 5000 THEN 8.0 WHEN COALESCE(fb.fec_total_usd, 0.0) >= 10000 THEN 4.0 ELSE 0.0 END)
                ) AS cross_sector_score
-        FROM rolled
-        WHERE NOT is_common_name_risk
+        FROM rolled r
+        LEFT JOIN fec_best fb USING (person_key)
+        WHERE NOT r.is_common_name_risk
           AND (
-              usaid_ngo_count >= 2
-              OR (usaid_ngo_count >= 1 AND (company_count >= 1 OR gov_tie_count >= 1 OR sched_l_org_count >= 1))
-              OR (ngo_count >= 3 AND company_count >= 1)
-              OR (ngo_count >= 2 AND gov_tie_count >= 1)
+              r.usaid_ngo_count >= 2
+              OR (r.usaid_ngo_count >= 1 AND (r.company_count >= 1 OR r.gov_tie_count >= 1 OR r.sched_l_org_count >= 1 OR r.lobby_client_count >= 1))
+              OR (r.ngo_count >= 3 AND r.company_count >= 1)
+              OR (r.ngo_count >= 2 AND (r.gov_tie_count >= 1 OR r.lobby_client_count >= 1))
+              OR (r.lobby_client_count >= 1 AND (r.gov_tie_count >= 1 OR r.company_count >= 1))
           )
         """
         write_sorted_zstd_parquet(

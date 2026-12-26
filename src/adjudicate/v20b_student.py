@@ -943,8 +943,6 @@ def run_v20b_inkling2_pipeline(
             "4",
             "--grad-checkpoint",
             "--low-mem",
-            "--seed",
-            "42",
             model_path,
         ]
         _run_locked("ngo-v20b-inkling2-dpo", dpo_cmd, use_gpu_lock=use_gpu_lock)

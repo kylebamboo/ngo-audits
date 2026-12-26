@@ -671,21 +671,118 @@ def get_unmasked_redacted_leads(*, limit: int = 50, parquet_root: Path = PARQUET
     return out
 
 
+def _format_fec_highlight(
+    *,
+    total_usd: float,
+    dem_usd: float,
+    rep_usd: float,
+    party_lean: str | None,
+    super_pac_usd: float,
+    super_pac_count: int,
+    pac_usd: float,
+    pac_count: int,
+    min_cycle: int | None,
+    max_cycle: int | None,
+    super_pac_names: str | None,
+    top_recipients: str | None,
+) -> dict[str, Any] | None:
+    """Format human-readable FEC political giving, PAC & Super PAC highlights for a person."""
+    if not total_usd or total_usd < 200.0:
+        return None
+    partisan = max(0.0, float(dem_usd or 0.0)) + max(0.0, float(rep_usd or 0.0))
+    dem_pct = round(100.0 * float(dem_usd or 0.0) / partisan) if partisan > 0 else 0
+    rep_pct = round(100.0 * float(rep_usd or 0.0) / partisan) if partisan > 0 else 0
+    lean_raw = str(party_lean or "NONPARTISAN").upper()
+    if lean_raw == "DEM":
+        party_txt = f"{dem_pct}% Dem" if partisan > 0 else "Dem"
+    elif lean_raw == "REP":
+        party_txt = f"{rep_pct}% Rep" if partisan > 0 else "Rep"
+    elif lean_raw == "BIPARTISAN":
+        party_txt = f"Bipartisan ({dem_pct}% Dem / {rep_pct}% Rep)"
+    else:
+        party_txt = "Nonpartisan / Uncoded"
+
+    cyc_txt = ""
+    if min_cycle and max_cycle:
+        cyc_txt = f"{int(min_cycle)}" if int(min_cycle) == int(max_cycle) else f"{int(min_cycle)}–{int(max_cycle)}"
+
+    headline = f"{format_human_usd(total_usd)} ({party_txt})"
+    if cyc_txt:
+        headline += f" across {cyc_txt}"
+
+    pac_bits: list[str] = []
+    if int(super_pac_count or 0) > 0 and float(super_pac_usd or 0.0) > 0:
+        sp_names_clean = ", ".join(
+            _clean_org_display(p.split("($")[0].strip())
+            for p in str(super_pac_names or "").split("|")[:2]
+            if p.strip()
+        )
+        sp_str = f"Super PACs: {format_human_usd(super_pac_usd)}"
+        if sp_names_clean:
+            sp_str += f" ({sp_names_clean})"
+        pac_bits.append(sp_str)
+    if int(pac_count or 0) > 0 and float(pac_usd or 0.0) > 0:
+        pac_bits.append(f"PACs: {format_human_usd(pac_usd)} ({int(pac_count)})")
+
+    rec_clean = "; ".join(
+        _clean_org_display(r.strip())
+        for r in str(top_recipients or "").split(";")[:3]
+        if r.strip()
+    )
+    return {
+        "total_usd": round(float(total_usd), 2),
+        "party_lean": lean_raw,
+        "party_label": party_txt,
+        "dem_pct": dem_pct,
+        "rep_pct": rep_pct,
+        "cycles": cyc_txt,
+        "super_pac_usd": round(float(super_pac_usd or 0.0), 2),
+        "super_pac_count": int(super_pac_count or 0),
+        "pac_usd": round(float(pac_usd or 0.0), 2),
+        "pac_count": int(pac_count or 0),
+        "headline": headline,
+        "pac_line": " • ".join(pac_bits),
+        "top_recipients": rec_clean,
+    }
+
+
 def get_people_connectors(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) -> list[dict[str, Any]]:
-    """Return top archive-wide Board & C-Suite connectors bridging multiple NGOs, companies, and government."""
+    """Return top archive-wide Board & C-Suite connectors bridging NGOs, companies, gov, lobbying & FEC PACs."""
     conn_p = parquet_root / "stage1c" / "people_power_connectors.parquet"
     roles_p = parquet_root / "stage1c" / "people_org_roles.parquet"
     if not conn_p.exists():
         return []
 
     with memory_duckdb() as conn:
+        cols = {
+            str(r[0])
+            for r in conn.execute(f"DESCRIBE SELECT * FROM read_parquet('{_esc(conn_p)}')").fetchall()
+        }
+        has_fec = "fec_total_usd" in cols
+        has_lobby = "lobby_client_count" in cols
+        lobby_sel = "lobby_client_count, lobby_summary," if has_lobby else "0 AS lobby_client_count, NULL AS lobby_summary,"
+        fec_sel = (
+            """
+            fec_total_usd, fec_dem_usd, fec_rep_usd, fec_party_lean,
+            fec_super_pac_usd, fec_super_pac_count, fec_pac_usd, fec_pac_count,
+            fec_min_cycle, fec_max_cycle, fec_super_pac_names, fec_top_recipients
+            """
+            if has_fec
+            else """
+            0.0 AS fec_total_usd, 0.0 AS fec_dem_usd, 0.0 AS fec_rep_usd, NULL AS fec_party_lean,
+            0.0 AS fec_super_pac_usd, 0 AS fec_super_pac_count, 0.0 AS fec_pac_usd, 0 AS fec_pac_count,
+            NULL AS fec_min_cycle, NULL AS fec_max_cycle, NULL AS fec_super_pac_names, NULL AS fec_top_recipients
+            """
+        )
         rows = conn.execute(
             f"""
             SELECT canonical_name, fl_key, middle_initial, ngo_count, usaid_ngo_count,
                    ngo_c_suite_count, ngo_board_count, company_count, gov_tie_count,
                    sched_l_org_count, max_annual_comp_usd, combined_usaid_exposure_2026,
                    min_year, max_year, usaid_ngos_summary, all_ngos_summary,
-                   companies_summary, gov_summary, cross_sector_score
+                   companies_summary, gov_summary, cross_sector_score,
+                   {lobby_sel}
+                   {fec_sel}
             FROM read_parquet('{_esc(conn_p)}')
             ORDER BY cross_sector_score DESC, combined_usaid_exposure_2026 DESC NULLS LAST
             LIMIT ?
@@ -731,6 +828,20 @@ def get_people_connectors(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) 
         co_sum,
         gov_sum,
         score,
+        lobby_cnt,
+        lobby_sum,
+        fec_tot,
+        fec_dem,
+        fec_rep,
+        fec_lean,
+        fec_sp_usd,
+        fec_sp_cnt,
+        fec_pac_usd,
+        fec_pac_cnt,
+        fec_y0,
+        fec_y1,
+        fec_sp_names,
+        fec_recs,
     ) in rows:
         name_disp = _clean_org_display(cname)
         bits = [f"{int(usaid_cnt)} aid-funded NGO{'s' if int(usaid_cnt) != 1 else ''} ({int(ngo_cnt)} total NGOs)"]
@@ -738,6 +849,8 @@ def get_people_connectors(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) 
             bits.append(f"{int(comp_cnt)} private/public compan{'ies' if int(comp_cnt) != 1 else 'y'}")
         if int(gov_cnt) > 0:
             bits.append(f"{int(gov_cnt)} gov/political tie{'s' if int(gov_cnt) != 1 else ''}")
+        if int(lobby_cnt or 0) > 0:
+            bits.append(f"{int(lobby_cnt)} Senate lobbying client{'s' if int(lobby_cnt) != 1 else ''}")
         if int(sl_cnt) > 0:
             bits.append(f"{int(sl_cnt)} Schedule L insider deal{'s' if int(sl_cnt) != 1 else ''}")
         yr_txt = f" ({int(y0)}–{int(y1)})" if y0 and y1 else ""
@@ -754,9 +867,36 @@ def get_people_connectors(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) 
             gov_clean = _clean_org_display(str(gov_sum).split("(")[0].strip())
             if gov_clean:
                 tldr += f" Gov/POI link: {gov_clean}."
+        if lobby_sum:
+            lob_clean = _clean_org_display(str(lobby_sum).split("(")[0].strip())
+            if lob_clean:
+                tldr += f" Lobbying: {lob_clean}."
 
-        if int(comp_cnt) > 0 and int(usaid_cnt) > 0:
+        fec_hl = _format_fec_highlight(
+            total_usd=float(fec_tot or 0.0),
+            dem_usd=float(fec_dem or 0.0),
+            rep_usd=float(fec_rep or 0.0),
+            party_lean=fec_lean,
+            super_pac_usd=float(fec_sp_usd or 0.0),
+            super_pac_count=int(fec_sp_cnt or 0),
+            pac_usd=float(fec_pac_usd or 0.0),
+            pac_count=int(fec_pac_cnt or 0),
+            min_cycle=fec_y0,
+            max_cycle=fec_y1,
+            super_pac_names=fec_sp_names,
+            top_recipients=fec_recs,
+        )
+        if fec_hl:
+            tldr += f" Political giving: {fec_hl['headline']}."
+            if fec_hl["pac_line"]:
+                tldr += f" {fec_hl['pac_line']}."
+
+        if int(fec_sp_cnt or 0) > 0 and float(fec_sp_usd or 0.0) >= 2500:
+            tag = "NGO + Super PAC"
+        elif int(comp_cnt) > 0 and int(usaid_cnt) > 0:
             tag = "NGO + Company"
+        elif int(lobby_cnt or 0) > 0:
+            tag = "NGO + Lobbying"
         elif int(gov_cnt) > 0 and int(usaid_cnt) > 0:
             tag = "NGO + Gov/POI"
         elif int(sl_cnt) > 0:
@@ -782,8 +922,10 @@ def get_people_connectors(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) 
                     "board_count": int(board_cnt),
                     "company_count": int(comp_cnt),
                     "gov_tie_count": int(gov_cnt),
+                    "lobby_client_count": int(lobby_cnt or 0),
                     "max_annual_comp_usd": float(max_comp or 0.0),
                     "cross_sector_score": float(score or 0.0),
+                    "political_giving": fec_hl,
                 },
             }
         )
@@ -796,12 +938,13 @@ def get_org_people_cross_section(
     limit: int = 40,
     parquet_root: Path = PARQUET_DIR,
 ) -> dict[str, Any]:
-    """Return deduplicated Board & C-Suite roster for one EIN cross-sectioned against all 7 local ledgers."""
+    """Return deduplicated Board & C-Suite roster for one EIN cross-sectioned across all local ledgers & FEC."""
     clean = re.sub(r"[^0-9]", "", str(ein or ""))
     if len(clean) != 9:
         return {"ein": clean, "org_name": None, "people": []}
 
     roles_p = parquet_root / "stage1c" / "people_org_roles.parquet"
+    fec_p = parquet_root / "stage1c" / "fec_person_highlights.parquet"
     if not roles_p.exists():
         return {"ein": clean, "org_name": clean, "people": []}
 
@@ -835,6 +978,21 @@ def get_org_people_cross_section(
             [*fl_keys, clean],
         ).fetchall()
 
+        fec_by_fl: dict[str, list[tuple[Any, ...]]] = {}
+        if fec_p.exists():
+            for frow in conn.execute(
+                f"""
+                SELECT fl_key, middle_initial, match_confidence, min_cycle, max_cycle,
+                       total_given_usd, dem_usd, rep_usd, party_lean,
+                       super_pac_usd, super_pac_count, pac_usd, pac_count,
+                       super_pac_names, top_recipients_summary
+                FROM read_parquet('{_esc(fec_p)}')
+                WHERE fl_key IN ({ph})
+                """,
+                fl_keys,
+            ).fetchall():
+                fec_by_fl.setdefault(str(frow[0]), []).append(frow)
+
     by_fl: dict[str, list[tuple[Any, ...]]] = {}
     for row in other_rows:
         by_fl.setdefault(str(row[0]), []).append(row)
@@ -856,6 +1014,8 @@ def get_org_people_cross_section(
         company_ties: list[str] = []
         sched_l_ties: list[str] = []
         gov_ties: list[str] = []
+        lobby_ties: list[str] = []
+        pol_giving: dict[str, Any] | None = None
 
         if not is_common_homonym:
             ngo_cands = sorted(
@@ -879,8 +1039,40 @@ def get_org_people_cross_section(
                 elif src == "IRS_990_SCHED_L":
                     amt = format_human_usd(c[11] or 0)
                     sched_l_ties.append(f"{_clean_org_display(c[4])} ({amt})")
-                elif src in ("OPM_PLUM_BOOK", "CONGRESS_COMMITTEE", "WIKI_POI"):
+                elif src == "SENATE_LDA_LOBBYIST":
+                    lobby_ties.append(f"{_clean_org_display(c[4])} ({c[5]})")
+                elif src in ("OPM_PLUM_BOOK", "CONGRESS_COMMITTEE", "WIKI_POI", "WIKIDATA_HIST_1946"):
                     gov_ties.append(f"{_clean_org_display(c[4])} ({c[5]})")
+
+            # Match compatible FEC political contribution & PAC/Super PAC highlight
+            fec_cands = [
+                f
+                for f in fec_by_fl.get(str(fl_k), [])
+                if not (mi and f[1] and str(mi) != str(f[1]))
+            ]
+            if fec_cands:
+                # Prefer EMPLOYER_VERIFIED, then highest total giving
+                fec_cands.sort(
+                    key=lambda f: (str(f[2]) == "EMPLOYER_VERIFIED", float(f[5] or 0.0)),
+                    reverse=True,
+                )
+                best = fec_cands[0]
+                pol_giving = _format_fec_highlight(
+                    total_usd=float(best[5] or 0.0),
+                    dem_usd=float(best[6] or 0.0),
+                    rep_usd=float(best[7] or 0.0),
+                    party_lean=best[8],
+                    super_pac_usd=float(best[9] or 0.0),
+                    super_pac_count=int(best[10] or 0),
+                    pac_usd=float(best[11] or 0.0),
+                    pac_count=int(best[12] or 0),
+                    min_cycle=best[3],
+                    max_cycle=best[4],
+                    super_pac_names=best[13],
+                    top_recipients=best[14],
+                )
+                if pol_giving:
+                    pol_giving["match_confidence"] = str(best[2] or "")
 
         people.append(
             {
@@ -896,17 +1088,21 @@ def get_org_people_cross_section(
                 "company_ties": company_ties[:5],
                 "sched_l_ties": sched_l_ties[:4],
                 "gov_ties": gov_ties[:4],
+                "lobby_ties": lobby_ties[:4],
+                "political_giving": pol_giving,
                 "common_name_suppressed": is_common_homonym,
             }
         )
 
-    # Sort highest-connected & C-suite leaders first
+    # Sort highest-connected, FEC PAC/Super PAC donors & C-suite leaders first
     people.sort(
         key=lambda p: (
-            len(p["company_ties"]) + len(p["gov_ties"]) + len(p["sched_l_ties"]) > 0,
+            len(p["company_ties"]) + len(p["gov_ties"]) + len(p["sched_l_ties"]) + len(p["lobby_ties"]) > 0,
+            bool(p["political_giving"] and (p["political_giving"]["super_pac_count"] > 0 or p["political_giving"]["total_usd"] >= 5000)),
             p["other_ngo_count"] > 0,
             p["role_tier"] == "C_SUITE",
             p["other_ngo_count"],
+            float((p["political_giving"] or {}).get("total_usd") or 0.0),
             p["max_comp_org"],
         ),
         reverse=True,
