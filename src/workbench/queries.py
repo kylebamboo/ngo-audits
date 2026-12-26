@@ -1528,7 +1528,14 @@ def get_live_blind_feed(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[str, An
                 "items": [],
             }
     try:
-        return json.loads(feed_p.read_text(encoding="utf-8"))
+        data = json.loads(feed_p.read_text(encoding="utf-8"))
+        state_p = artifacts_root / "reports" / "always_on_daemon_state.json"
+        if state_p.exists():
+            try:
+                data["daemon"] = json.loads(state_p.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return data
     except Exception:
         return {
             "updated_at": None,
