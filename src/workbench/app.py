@@ -12,6 +12,7 @@ from typing import Any
 
 from harvester.worker import get_harvester_status
 from workbench.drilldown import get_investigative_drilldown
+from workbench.feedback import add_comment, get_feedback_summary, get_target_feedback, toggle_like
 from workbench.queries import (
     get_detector_leads,
     get_dossier_detail,
@@ -183,6 +184,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 payload = get_live_blind_feed()
                 self._send_json(payload if official else translate_payload(payload))
                 return
+            if path == "/api/feedback/summary":
+                cid = (qs.get("client_id") or [""])[0]
+                self._send_json(get_feedback_summary(client_id=cid))
+                return
+            if path == "/api/feedback/comments":
+                tid = (qs.get("target_id") or [""])[0]
+                cid = (qs.get("client_id") or [""])[0]
+                lim = self._parse_int_param(qs, "limit", 100, 1, 200)
+                self._send_json(get_target_feedback(tid, client_id=cid, limit=lim))
+                return
             if path == "/api/dossier-detail":
                 kind = (qs.get("kind") or [""])[0]
                 item_id = (qs.get("id") or [""])[0]
@@ -232,6 +243,50 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         )
                     )
                     return
+            self._send_json({"error": "not_found", "path": path}, status=HTTPStatus.NOT_FOUND)
+        except ValueError as exc:
+            self._send_json({"error": "bad_request", "detail": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+        except Exception as exc:
+            self._send_json({"error": "internal_error", "detail": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _read_json_body(self, *, max_bytes: int = 16384) -> dict[str, Any]:
+        raw_len = self.headers.get("Content-Length") or "0"
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError("Invalid Content-Length header.") from exc
+        if length <= 0 or length > max_bytes:
+            raise ValueError(f"Request body must be between 1 and {max_bytes} bytes.")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise ValueError("Request body must be valid JSON.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("JSON body must be an object.")
+        return data
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        try:
+            if path == "/api/feedback/like":
+                body = self._read_json_body()
+                res = toggle_like(
+                    str(body.get("target_id") or ""),
+                    client_id=str(body.get("client_id") or ""),
+                )
+                self._send_json(res)
+                return
+            if path == "/api/feedback/comment":
+                body = self._read_json_body()
+                res = add_comment(
+                    str(body.get("target_id") or ""),
+                    body=str(body.get("body") or ""),
+                    author=str(body.get("author") or ""),
+                )
+                self._send_json(res, status=HTTPStatus.CREATED)
+                return
             self._send_json({"error": "not_found", "path": path}, status=HTTPStatus.NOT_FOUND)
         except ValueError as exc:
             self._send_json({"error": "bad_request", "detail": str(exc)}, status=HTTPStatus.BAD_REQUEST)

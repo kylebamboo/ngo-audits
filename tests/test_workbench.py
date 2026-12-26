@@ -675,6 +675,86 @@ def test_website_etl_live_blind_feed_and_local_fenced_exclusion() -> None:
         srv.server_close()
 
 
+def test_feedback_likes_and_comments_persistence_and_http_api(tmp_path) -> None:
+    """Verify per-point SQLite likes toggle, comments persistence, validation, and HTTP endpoints."""
+    from workbench import feedback as fb
+
+    db_p = tmp_path / "test_feedback.db"
+    # Direct unit test: toggle like on -> off -> on, add comments, batch summary
+    r1 = fb.toggle_like("story:story-boston-hq", client_id="u_testclient_01", db_path=db_p)
+    assert r1["likes"] == 1 and r1["liked"] is True
+    r2 = fb.toggle_like("story:story-boston-hq", client_id="u_testclient_02", db_path=db_p)
+    assert r2["likes"] == 2 and r2["liked"] is True
+    r3 = fb.toggle_like("story:story-boston-hq", client_id="u_testclient_01", db_path=db_p)
+    assert r3["likes"] == 1 and r3["liked"] is False
+
+    c1 = fb.add_comment(
+        "story:story-boston-hq",
+        author="Grandma Jane",
+        body="How did the IRS miss a $39.9M mismatch across two pages?",
+        db_path=db_p,
+    )
+    assert c1["comments"] == 1
+    assert c1["comment"]["author"] == "Grandma Jane"
+
+    summary = fb.get_feedback_summary(client_id="u_testclient_02", db_path=db_p)
+    assert summary["counts"]["story:story-boston-hq"] == {"likes": 1, "comments": 1, "liked": True}
+
+    detail = fb.get_target_feedback("story:story-boston-hq", client_id="u_testclient_02", db_path=db_p)
+    assert detail["likes"] == 1 and detail["liked"] is True and detail["comment_count"] == 1
+
+    # End-to-end HTTP API test (with isolated monkeypatched DB path)
+    orig_db = fb.DEFAULT_FEEDBACK_DB
+    fb.DEFAULT_FEEDBACK_DB = tmp_path / "http_feedback.db"
+    srv = create_server("127.0.0.1", 0)
+    host, port = srv.server_address
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            rl = client.post(
+                f"http://{host}:{port}/api/feedback/like",
+                json={"target_id": "drill:wb_bucket:UKRAINE_PEACE", "client_id": "u_browser_abc123"},
+            )
+            assert rl.status_code == 200
+            assert rl.json()["likes"] == 1 and rl.json()["liked"] is True
+
+            rc = client.post(
+                f"http://{host}:{port}/api/feedback/comment",
+                json={
+                    "target_id": "drill:wb_bucket:UKRAINE_PEACE",
+                    "author": "Farmer Bob",
+                    "body": "Thanks for explaining what the World Bank PEACE fund actually pays.",
+                },
+            )
+            assert rc.status_code == 201
+            assert rc.json()["comments"] == 1
+
+            rg = client.get(
+                f"http://{host}:{port}/api/feedback/comments",
+                params={"target_id": "drill:wb_bucket:UKRAINE_PEACE", "client_id": "u_browser_abc123"},
+            )
+            assert rg.status_code == 200
+            assert rg.json()["likes"] == 1 and rg.json()["comment_count"] == 1
+
+            # Validation guards: reject empty comment & bad target_id
+            r_bad_c = client.post(
+                f"http://{host}:{port}/api/feedback/comment",
+                json={"target_id": "drill:wb_bucket:UKRAINE_PEACE", "body": "a"},
+            )
+            assert r_bad_c.status_code == 400
+            r_bad_t = client.post(
+                f"http://{host}:{port}/api/feedback/like",
+                json={"target_id": "../bad target!", "client_id": "u_browser_abc123"},
+            )
+            assert r_bad_t.status_code == 400
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        fb.DEFAULT_FEEDBACK_DB = orig_db
+
+
+
 
 
 

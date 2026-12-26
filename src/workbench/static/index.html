@@ -1270,6 +1270,123 @@
       font-size: 14.5px;
     }
 
+    /* Per-Point Reader Likes & Comments (WCAG 2.2 AA) */
+    .fb-wrap {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .fb-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .fb-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 40px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1.5px solid var(--control-border);
+      background: var(--paper-alt);
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .fb-btn:hover {
+      border-color: var(--navy);
+      background: var(--navy-soft);
+      color: var(--navy);
+    }
+    .fb-btn.liked {
+      background: var(--primary-bg);
+      border-color: var(--primary-bg);
+      color: var(--primary-ink);
+    }
+    .fb-btn.compact {
+      min-height: 36px;
+      padding: 4px 11px;
+      font-size: 13px;
+    }
+    .fb-inline-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 6px;
+      flex-wrap: wrap;
+    }
+    .fb-drawer {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .fb-comment-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 280px;
+      overflow-y: auto;
+    }
+    .fb-comment {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .fb-comment-meta {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .fb-comment-body {
+      font-size: 15px;
+      color: var(--ink);
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .fb-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .fb-form-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .fb-form input,
+    .fb-form textarea {
+      font-family: inherit;
+      font-size: 15px;
+      border-radius: 8px;
+      border: 1.5px solid var(--control-border);
+      background: var(--paper);
+      color: var(--ink);
+      padding: 9px 12px;
+    }
+    .fb-form textarea {
+      width: 100%;
+      min-height: 76px;
+      resize: vertical;
+    }
+    .fb-status {
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -1540,6 +1657,7 @@
           <div id="digest-meta" class="toolbar" style="justify-content:space-between;"></div>
           <h3 id="digest-title" class="digest-headline">Loading brief...</h3>
           <p id="digest-summary" class="digest-summary">Loading summary...</p>
+          <div id="digest-feedback"></div>
           <details id="tech-drawer" class="tech-drawer">
             <summary>For researchers: open full technical audit record &amp; verification diagram</summary>
             <div class="tech-content">
@@ -1603,6 +1721,266 @@ let lastMermaidSource = '';
 let mermaidRenderSeq = 0;
 const activeControllers = {};
 const detailCache = new Map();
+const feedbackCounts = new Map();
+
+function getFeedbackClientId() {
+  try {
+    let cid = localStorage.getItem('usaid_workbench_client_id');
+    if (cid && /^[A-Za-z0-9_-]{8,64}$/.test(cid)) return cid;
+    cid = 'u_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    localStorage.setItem('usaid_workbench_client_id', cid);
+    return cid;
+  } catch (_ignored) {
+    return 'u_session_' + Date.now().toString(36);
+  }
+}
+
+function sanitizeFeedbackId(raw) {
+  return String(raw || 'item').replace(/[^A-Za-z0-9:._/@-]/g, '_').slice(0, 130);
+}
+
+function getFeedbackState(targetId) {
+  return feedbackCounts.get(targetId) || { likes: 0, comments: 0, liked: false };
+}
+
+function formatCommentTime(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  } catch (_ignored) {
+    return '';
+  }
+}
+
+async function loadFeedbackSummary() {
+  try {
+    const data = await fetchJson('/api/feedback/summary?client_id=' + encodeURIComponent(getFeedbackClientId()));
+    feedbackCounts.clear();
+    const counts = (data && data.counts) || {};
+    for (const [k, v] of Object.entries(counts)) {
+      feedbackCounts.set(k, {
+        likes: Number(v.likes || 0),
+        comments: Number(v.comments || 0),
+        liked: Boolean(v.liked),
+      });
+    }
+    document.querySelectorAll('[data-fb-like]').forEach((btn) => syncFeedbackButtons(btn.dataset.fbLike));
+  } catch (_ignored) {}
+}
+
+function syncFeedbackButtons(targetId) {
+  const st = getFeedbackState(targetId);
+  document.querySelectorAll('[data-fb-like]').forEach((btn) => {
+    if (btn.dataset.fbLike !== targetId) return;
+    btn.classList.toggle('liked', Boolean(st.liked));
+    btn.setAttribute('aria-pressed', String(Boolean(st.liked)));
+    const compact = btn.classList.contains('compact');
+    btn.textContent = compact
+      ? `👍 ${st.likes}`
+      : (st.liked ? `👍 Liked (${st.likes})` : `👍 Like (${st.likes})`);
+  });
+  document.querySelectorAll('[data-fb-comment]').forEach((btn) => {
+    if (btn.dataset.fbComment !== targetId) return;
+    const compact = btn.classList.contains('compact');
+    btn.textContent = compact
+      ? `💬 ${st.comments}`
+      : `💬 Comments (${st.comments})`;
+  });
+}
+
+async function handleLikeClick(targetId) {
+  try {
+    const resp = await fetch('/api/feedback/like', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_id: targetId, client_id: getFeedbackClientId() }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    feedbackCounts.set(targetId, {
+      likes: Number(data.likes || 0),
+      comments: Number(data.comments || 0),
+      liked: Boolean(data.liked),
+    });
+    syncFeedbackButtons(targetId);
+  } catch (err) {
+    showStatus(`Could not save like: ${err.message}`, { isError: true });
+  }
+}
+
+async function populateCommentDrawer(targetId, drawerEl) {
+  drawerEl.replaceChildren();
+  const loading = document.createElement('div');
+  loading.className = 'fb-status';
+  loading.textContent = 'Loading comments...';
+  drawerEl.appendChild(loading);
+  try {
+    const data = await fetchJson(
+      `/api/feedback/comments?target_id=${encodeURIComponent(targetId)}&client_id=${encodeURIComponent(getFeedbackClientId())}`
+    );
+    feedbackCounts.set(targetId, {
+      likes: Number(data.likes || 0),
+      comments: Number(data.comment_count || (data.comments || []).length),
+      liked: Boolean(data.liked),
+    });
+    syncFeedbackButtons(targetId);
+
+    drawerEl.replaceChildren();
+    const list = document.createElement('div');
+    list.className = 'fb-comment-list';
+    const comments = data.comments || [];
+    if (comments.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'fb-status';
+      empty.textContent = 'No comments on this item yet. Add the first note or question below.';
+      list.appendChild(empty);
+    } else {
+      for (const c of comments) {
+        const card = document.createElement('div');
+        card.className = 'fb-comment';
+        const meta = document.createElement('div');
+        meta.className = 'fb-comment-meta';
+        const ts = formatCommentTime(c.created_at);
+        meta.textContent = ts ? `${c.author} • ${ts}` : c.author;
+        const body = document.createElement('div');
+        body.className = 'fb-comment-body';
+        body.textContent = c.body;
+        card.append(meta, body);
+        list.appendChild(card);
+      }
+    }
+
+    const form = document.createElement('form');
+    form.className = 'fb-form';
+    const nameId = 'fb-name-' + Math.random().toString(36).slice(2, 8);
+    const bodyId = 'fb-body-' + Math.random().toString(36).slice(2, 8);
+
+    const lblName = document.createElement('label');
+    lblName.className = 'sr-only';
+    lblName.htmlFor = nameId;
+    lblName.textContent = 'Your name (optional)';
+    const inpName = document.createElement('input');
+    inpName.id = nameId;
+    inpName.type = 'text';
+    inpName.maxLength = 60;
+    inpName.placeholder = 'Your name (optional, defaults to Reader)';
+    try {
+      const savedName = localStorage.getItem('usaid_workbench_comment_author');
+      if (savedName) inpName.value = savedName;
+    } catch (_ignored) {}
+
+    const lblBody = document.createElement('label');
+    lblBody.className = 'sr-only';
+    lblBody.htmlFor = bodyId;
+    lblBody.textContent = 'Add a comment or question';
+    const txtBody = document.createElement('textarea');
+    txtBody.id = bodyId;
+    txtBody.maxLength = 1500;
+    txtBody.required = true;
+    txtBody.placeholder = 'Share a question, lead, or local observation on this data point...';
+
+    const row = document.createElement('div');
+    row.className = 'fb-form-row';
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'submit';
+    submitBtn.className = 'primary';
+    submitBtn.style.minHeight = '42px';
+    submitBtn.style.fontSize = '14.5px';
+    submitBtn.textContent = 'Post Comment';
+    const formStatus = document.createElement('span');
+    formStatus.className = 'fb-status';
+    formStatus.setAttribute('aria-live', 'polite');
+    row.append(submitBtn, formStatus);
+
+    form.append(lblName, inpName, lblBody, txtBody, row);
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const bodyVal = txtBody.value.trim();
+      const authorVal = inpName.value.trim();
+      if (bodyVal.length < 2) {
+        formStatus.textContent = 'Please enter at least 2 characters.';
+        return;
+      }
+      submitBtn.disabled = true;
+      formStatus.textContent = 'Saving...';
+      try {
+        if (authorVal) {
+          try { localStorage.setItem('usaid_workbench_comment_author', authorVal); } catch (_ignored) {}
+        }
+        const resp = await fetch('/api/feedback/comment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target_id: targetId, author: authorVal, body: bodyVal }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${resp.status}`);
+        }
+        txtBody.value = '';
+        await populateCommentDrawer(targetId, drawerEl);
+      } catch (err) {
+        formStatus.textContent = `Could not post comment: ${err.message}`;
+        submitBtn.disabled = false;
+      }
+    });
+
+    drawerEl.append(list, form);
+  } catch (err) {
+    drawerEl.replaceChildren();
+    const msg = document.createElement('div');
+    msg.className = 'fb-status';
+    msg.textContent = `Could not load comments: ${err.message}`;
+    drawerEl.appendChild(msg);
+  }
+}
+
+function createFeedbackWidget(rawTargetId, { openByDefault = false } = {}) {
+  const targetId = sanitizeFeedbackId(rawTargetId);
+  const st = getFeedbackState(targetId);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'fb-wrap';
+
+  const bar = document.createElement('div');
+  bar.className = 'fb-bar';
+
+  const likeBtn = document.createElement('button');
+  likeBtn.type = 'button';
+  likeBtn.className = 'fb-btn' + (st.liked ? ' liked' : '');
+  likeBtn.dataset.fbLike = targetId;
+  likeBtn.setAttribute('aria-pressed', String(Boolean(st.liked)));
+  likeBtn.textContent = st.liked ? `👍 Liked (${st.likes})` : `👍 Like (${st.likes})`;
+  likeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    handleLikeClick(targetId);
+  });
+
+  const cmtBtn = document.createElement('button');
+  cmtBtn.type = 'button';
+  cmtBtn.className = 'fb-btn';
+  cmtBtn.dataset.fbComment = targetId;
+  cmtBtn.setAttribute('aria-expanded', String(Boolean(openByDefault)));
+  cmtBtn.textContent = `💬 Comments (${st.comments})`;
+
+  const drawer = document.createElement('div');
+  drawer.className = 'fb-drawer';
+  drawer.style.display = openByDefault ? 'flex' : 'none';
+
+  cmtBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const opening = drawer.style.display === 'none';
+    drawer.style.display = opening ? 'flex' : 'none';
+    cmtBtn.setAttribute('aria-expanded', String(opening));
+    if (opening) populateCommentDrawer(targetId, drawer);
+  });
+
+  bar.append(likeBtn, cmtBtn);
+  wrap.append(bar, drawer);
+  if (openByDefault) populateCommentDrawer(targetId, drawer);
+  return wrap;
+}
 
 async function fetchJson(url, slotKey) {
   let signal;
@@ -1765,6 +2143,7 @@ async function init() {
     const [ov, st] = await Promise.all([
       fetchJson('/api/overview'),
       fetchJson(apiUrl('/api/stories')),
+      loadFeedbackSummary(),
     ]);
     overviewData = ov;
     storiesBundle = st;
@@ -2057,9 +2436,10 @@ function renderFeaturedStories(stories) {
     art.append(top, deck);
     if (ccEl) art.appendChild(ccEl);
     if (tlEl) art.appendChild(tlEl);
-    art.appendChild(ul);
+    art.append(ul);
     if (qBox) art.appendChild(qBox);
     art.appendChild(foot);
+    art.appendChild(createFeedbackWidget(`story:${s.id || 'item'}`));
     host.appendChild(art);
   }
 }
@@ -3354,7 +3734,52 @@ async function loadLeads(det) {
       tldrEl.className = 'lead-tldr';
       tldrEl.textContent = tldrText;
       cell.appendChild(tldrEl);
+
+      // Compact inline Like + Comment controls for every watchlist row
+      const rowFbId = sanitizeFeedbackId(`lead:${det}:${l.award_identifier || l.ein || l.uei || friendlyTarget}`);
+      const rowFbSt = getFeedbackState(rowFbId);
+      const rowFbBar = document.createElement('div');
+      rowFbBar.className = 'fb-inline-actions';
+      const rowLikeBtn = document.createElement('button');
+      rowLikeBtn.type = 'button';
+      rowLikeBtn.className = 'fb-btn compact' + (rowFbSt.liked ? ' liked' : '');
+      rowLikeBtn.dataset.fbLike = rowFbId;
+      rowLikeBtn.setAttribute('aria-pressed', String(Boolean(rowFbSt.liked)));
+      rowLikeBtn.setAttribute('aria-label', `Like ${friendlyTarget}`);
+      rowLikeBtn.textContent = `👍 ${rowFbSt.likes}`;
+      rowLikeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleLikeClick(rowFbId);
+      });
+      const rowCmtBtn = document.createElement('button');
+      rowCmtBtn.type = 'button';
+      rowCmtBtn.className = 'fb-btn compact';
+      rowCmtBtn.dataset.fbComment = rowFbId;
+      rowCmtBtn.setAttribute('aria-expanded', 'false');
+      rowCmtBtn.setAttribute('aria-label', `Comments for ${friendlyTarget}`);
+      rowCmtBtn.textContent = `💬 ${rowFbSt.comments}`;
+      rowFbBar.append(rowLikeBtn, rowCmtBtn);
+      cell.appendChild(rowFbBar);
+
       tdMain.appendChild(cell);
+
+      const fbTr = document.createElement('tr');
+      fbTr.style.display = 'none';
+      fbTr.style.background = 'var(--bg)';
+      const fbTd = document.createElement('td');
+      fbTd.colSpan = 3;
+      fbTd.style.padding = '10px 18px';
+      const fbDrawerBox = document.createElement('div');
+      fbDrawerBox.className = 'fb-drawer';
+      fbTd.appendChild(fbDrawerBox);
+      fbTr.appendChild(fbTd);
+      rowCmtBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const opening = fbTr.style.display === 'none';
+        fbTr.style.display = opening ? '' : 'none';
+        rowCmtBtn.setAttribute('aria-expanded', String(opening));
+        if (opening) populateCommentDrawer(rowFbId, fbDrawerBox);
+      });
 
       const tdTag = document.createElement('td');
       const sp = document.createElement('span');
@@ -3400,6 +3825,7 @@ async function loadLeads(det) {
 
       tr.append(tdMain, tdTag, tdAmt);
       tbody.appendChild(tr);
+      tbody.appendChild(fbTr);
 
       if (isInlineDetail) {
         detailTr = document.createElement('tr');
@@ -3516,6 +3942,10 @@ function renderSelectedDoc() {
   }
   dTitle.textContent = d.title;
   dSum.textContent = d.plain_summary;
+  const dFb = document.getElementById('digest-feedback');
+  if (dFb) {
+    dFb.replaceChildren(createFeedbackWidget(`brief:${d.kind || 'doc'}:${d.item_id || idx}`));
+  }
   mb.replaceChildren();
   const drawer = document.getElementById('tech-drawer');
   if (drawer.open) {
@@ -3860,6 +4290,7 @@ async function openDrilldown(kind, id, opts = {}) {
       }
       body.appendChild(bar);
     }
+    body.appendChild(createFeedbackWidget(`drill:${kind}:${id}`));
     body.scrollTop = 0;
   } catch (err) {
     if (err.name === 'AbortError') return;
