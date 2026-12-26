@@ -106,7 +106,12 @@ rsync -az --delete \
   "${REPO_ROOT}/src/" "${SSH_HOST}:${REMOTE_API}/src/"
 
 rsync -az \
-  "${REPO_ROOT}/src/workbench/static/index.html" "${SSH_HOST}:${REMOTE_WEB}/index.html"
+  "${REPO_ROOT}/src/workbench/static/index.html" \
+  "${REPO_ROOT}/src/workbench/static/favicon.svg" \
+  "${REPO_ROOT}/src/workbench/static/favicon.ico" \
+  "${REPO_ROOT}/src/workbench/static/favicon-32x32.png" \
+  "${REPO_ROOT}/src/workbench/static/apple-touch-icon.png" \
+  "${SSH_HOST}:${REMOTE_WEB}/"
 
 ssh -o BatchMode=yes "${SSH_HOST}" bash -s -- "${REMOTE_WEB}" <<'REMOTE_WEB_FILES'
 set -euo pipefail
@@ -117,7 +122,13 @@ Allow: /
 Disallow: /api/poi/
 Disallow: /api/org-people
 ROBOTS
-chmod 644 "${REMOTE_WEB}/index.html" "${REMOTE_WEB}/robots.txt"
+chmod 644 \
+  "${REMOTE_WEB}/index.html" \
+  "${REMOTE_WEB}/favicon.svg" \
+  "${REMOTE_WEB}/favicon.ico" \
+  "${REMOTE_WEB}/favicon-32x32.png" \
+  "${REMOTE_WEB}/apple-touch-icon.png" \
+  "${REMOTE_WEB}/robots.txt"
 REMOTE_WEB_FILES
 
 # 4. Sync strictly public-safe data (whitelist only; never sync stage1c/local_fenced or overwrite feedback DB)

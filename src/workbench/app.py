@@ -39,6 +39,13 @@ from workbench.translator import PLAIN_TERMS_GLOSSARY, translate_payload
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
+_STATIC_ICONS: dict[str, tuple[str, str]] = {
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/favicon-32x32.png": ("favicon-32x32.png", "image/png"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+}
+
 _HTML_CSP = (
     "default-src 'self'; "
     "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.plot.ly https://cdn.jsdelivr.net; "
@@ -153,10 +160,26 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if not head_only:
             self.wfile.write(raw)
 
+    def _send_static_icon(self, filename: str, content_type: str, *, head_only: bool = False) -> None:
+        raw = (STATIC_DIR / filename).read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(raw)
+
     def do_HEAD(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
             self._send_html((STATIC_DIR / "index.html").read_text(encoding="utf-8"), head_only=True)
+            return
+        if parsed.path in _STATIC_ICONS:
+            fname, ctype = _STATIC_ICONS[parsed.path]
+            self._send_static_icon(fname, ctype, head_only=True)
             return
         if parsed.path == "/api/health":
             self._send_json({"status": "ok", "service": "usaid-audit-workbench"}, head_only=True)
@@ -232,6 +255,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self._send_html((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+                return
+            if path in _STATIC_ICONS:
+                fname, ctype = _STATIC_ICONS[path]
+                self._send_static_icon(fname, ctype)
                 return
             if path == "/api/health":
                 self._send_json({"status": "ok", "service": "usaid-audit-workbench"})

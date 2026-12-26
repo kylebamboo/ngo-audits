@@ -933,11 +933,37 @@ def test_red_team_input_sanitization_and_common_tricks(tmp_path) -> None:
         fb.DEFAULT_FEEDBACK_DB = orig_db
 
 
+def test_favicon_assets_served_with_headers() -> None:
+    """Verify SVG, ICO, 32x32 PNG, and Apple touch icons are wired in HTML and served cleanly."""
+    from workbench.app import create_server
 
+    srv = create_server(host="127.0.0.1", port=0, public_mode=True)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with httpx.Client(timeout=10.0) as client:
+            html_resp = client.get(f"{base}/")
+            assert html_resp.status_code == 200
+            for href in ('href="/favicon.svg"', 'href="/favicon.ico"', 'href="/favicon-32x32.png"', 'href="/apple-touch-icon.png"'):
+                assert href in html_resp.text, f"Missing {href} in index.html"
 
-
-
-
-
-
+            expected = [
+                ("/favicon.svg", "image/svg+xml", b"<svg"),
+                ("/favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"),
+                ("/favicon-32x32.png", "image/png", b"\x89PNG"),
+                ("/apple-touch-icon.png", "image/png", b"\x89PNG"),
+            ]
+            for path, ctype, magic in expected:
+                r = client.get(f"{base}{path}")
+                assert r.status_code == 200, f"{path} returned {r.status_code}"
+                assert r.headers.get("content-type") == ctype
+                assert r.headers.get("x-content-type-options") == "nosniff"
+                assert r.content.startswith(magic)
+                h = client.head(f"{base}{path}")
+                assert h.status_code == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
 

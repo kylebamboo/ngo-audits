@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Vetto">
+  <defs>
+    <linearGradient id="vetto-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e3a8a"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="vetto-accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded editorial navy stamp -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#vetto-bg)" stroke="#334155" stroke-width="2"/>
+  <!-- Subtle ledger hairline -->
+  <rect x="12" y="49" width="40" height="3.5" rx="1.75" fill="url(#vetto-accent)"/>
+  <!-- Bold geometric V with rising verification check stroke -->
+  <path d="M14 19 L27.5 43.5 L34.5 43.5 L51 15.5 L43.2 15.5 L31 36.2 L22.2 19 Z" fill="#f6f5f0"/>
+</svg>
