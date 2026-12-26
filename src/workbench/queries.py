@@ -492,9 +492,16 @@ def get_top_recipients(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) -> 
         c_n = int(c_cnt or 0)
         c_txt = " worldwide" if c_n > 200 else (f" in {c_n} countries" if c_n > 1 else "")
         if raw_up in ("MISCELLANEOUS FOREIGN AWARDEES", "DOMESTIC AWARDEES UNDISCLOSED"):
+            unm_sum_p = norm_dir / "redacted_award_unmasking_summary.json"
+            unm_lbl = "$51.1 Billion"
+            if unm_sum_p.exists():
+                try:
+                    unm_lbl = format_human_usd(json.loads(unm_sum_p.read_text(encoding="utf-8")).get("total_unmasked_const_2026_usd", 51.08e9))
+                except Exception:
+                    pass
             base_txt = (
                 f"{ag_lbl} funded {format_human_usd(tot26)} across {int(awd_cnt):,} awards{c_txt} "
-                "(recipient identities masked in USAspending; switch to 'Unmasked Redacted Aid' to inspect $29.5 Billion we recovered from public cross-records)."
+                f"(recipient identities masked in USAspending; switch to 'Unmasked Redacted Aid' to inspect {unm_lbl} we recovered from public cross-records)."
             )
         else:
             base_txt = f"{ag_lbl} funded {format_human_usd(tot26)} across {int(awd_cnt):,} awards{c_txt}"
@@ -537,9 +544,19 @@ def get_unmasked_redacted_leads(*, limit: int = 50, parquet_root: Path = PARQUET
     method_labels = {
         "SAME_AWARD_UNMASKED_MOD": "Earlier Federal Filing",
         "FOREIGN_ASSISTANCE_EXACT_CODE": "ForeignAssistance.gov",
+        "IATI_PARTICIPATING_ORG_EXACT": "IATI Registry",
+        "IATI_REVERSE_PROVIDER_ACT_ID": "IATI Co-Reporter",
         "PARENT_IDV_UNAMBIGUOUS": "Parent Contract",
+        "FA_IATI_PARENT_IDV_UNAMBIGUOUS": "Parent Contract (FA/IATI)",
+        "SIBLING_ORDER_PARENT_IDV_UNAMBIGUOUS": "Sibling Contract",
         "FSRS_SUBAWARD_PRIME": "Sub-Award Ledger",
+        "FAC_PASSTHROUGH_EXACT_CODE": "FAC Single Audit",
+        "STATE_IO_ASSESSED_CONTRIBUTION": "State IO Assessment",
+        "ALL_MOD_DESCRIPTION_EXPLICIT": "Official Award Text",
         "AWARD_DESCRIPTION_EXPLICIT": "Official Award Text",
+        "USASPENDING_API_EXPLICIT": "USAspending Live API",
+        "OCHA_FTS_TXN_1TO1": "UN OCHA FTS",
+        "FA_EXACT_DOLLAR_1TO1": "ForeignAssistance Exact Match",
     }
     ag_map = {"072": "USAID", "019": "State Dept.", "077": "DFC"}
 
@@ -554,10 +571,16 @@ def get_unmasked_redacted_leads(*, limit: int = 50, parquet_root: Path = PARQUET
                             'INTERNATIONAL BANK FOR RECONSTRUCTION AND DEVELOPMENT',
                             'AFGHANISTAN RECONSTRUCTION TRUST FUND'
                         ) THEN 'WORLD BANK (IBRD / ARTF)'
-                        WHEN UPPER(resolved_recipient_name) IN ('WORLD FOOD PROGRAM', 'UNITED NATIONS WORLD FOOD PROGRAMME')
+                        WHEN UPPER(resolved_recipient_name) IN ('WORLD FOOD PROGRAM', 'WORLD FOOD PROGRAMME', 'UNITED NATIONS WORLD FOOD PROGRAMME')
                             THEN 'UNITED NATIONS WORLD FOOD PROGRAMME'
                         WHEN UPPER(resolved_recipient_name) IN ('UNITED NATIONS CHILDREN''S FUND', 'UNICEF')
                             THEN 'UNICEF'
+                        WHEN UPPER(resolved_recipient_name) LIKE 'CHEMONICS INTERNATIONAL%'
+                            THEN 'CHEMONICS INTERNATIONAL INC'
+                        WHEN UPPER(resolved_recipient_name) LIKE 'TETRA TECH%'
+                            THEN 'TETRA TECH INC'
+                        WHEN UPPER(resolved_recipient_name) LIKE 'DEVELOPMENT ALTERNATIVES%' OR UPPER(resolved_recipient_name) LIKE 'DAI GLOBAL%' OR UPPER(TRIM(resolved_recipient_name)) = 'DAI'
+                            THEN 'DAI GLOBAL LLC'
                         ELSE UPPER(TRIM(resolved_recipient_name))
                     END AS canon_name,
                     redacted_bucket,
@@ -1205,6 +1228,19 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
     frc_funded = format_human_usd(sum(float(r.get("peak_running_obligated_usd") or 0.0) for r in frc_rows) or 27_927_300.0)
     frc_deob = format_human_usd(abs(sum(float(r.get("cum_post25_neg_ob_usd") or 0.0) for r in frc_rows)) or 300_000.0)
 
+    unm_sum_p = PARQUET_DIR / "normalized" / "redacted_award_unmasking_summary.json"
+    unm_sum: dict[str, Any] = {}
+    if unm_sum_p.exists():
+        try:
+            unm_sum = json.loads(unm_sum_p.read_text(encoding="utf-8"))
+        except Exception:
+            unm_sum = {}
+    unm_total_lbl = format_human_usd(unm_sum.get("total_unmasked_const_2026_usd", 51_080_000_000.0))
+    unm_pct = float(unm_sum.get("unmasked_dollar_share_pct", 60.6))
+    unm_cnt = int(unm_sum.get("total_unmasked_awards", 3535))
+    foia_cnt = int(unm_sum.get("still_redacted_major_10m_plus_awards", 261))
+    foia_usd_lbl = format_human_usd(unm_sum.get("still_redacted_major_10m_plus_usd", 14_340_000_000.0))
+
     stories: list[dict[str, Any]] = [
         {
             "id": "story-boston-hq",
@@ -1234,22 +1270,23 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
         {
             "id": "story-unmasked-redacted",
             "kicker": "De-Masking Redacted Aid",
-            "headline": "Public Cross-Records Unmasked $29.5 Billion Hidden Behind 'Redacted' Foreign-Aid Labels",
-            "figure": "$29.5 Billion",
-            "figure_label": "4,185 masked awards matched to real recipients",
+            "headline": f"Public Cross-Records Unmasked {unm_total_lbl} Hidden Behind 'Redacted' Foreign-Aid Labels",
+            "figure": unm_total_lbl,
+            "figure_label": f"{unm_cnt:,} masked awards ({unm_pct:.1f}% of redacted dollars)",
             "deck": (
-                "Over $84 Billion in USAspending foreign-aid awards appear under generic 'Miscellaneous Foreign Awardees' or 'Undisclosed U.S. Recipients' buckets. "
-                "Cross-referencing the exact award numbers against ForeignAssistance.gov, parent contracts, and earlier modifications recovers $29.5 Billion (35%) without a single FOIA request."
+                f"Over $84 Billion in USAspending foreign-aid awards appear under generic 'Miscellaneous Foreign Awardees' or 'Undisclosed U.S. Recipients' buckets. "
+                f"Cross-referencing exact award codes against ForeignAssistance.gov, federal Single Audits, IATI, UN OCHA FTS, parent contracts, and State IO assessments recovers {unm_total_lbl} ({unm_pct:.1f}%) without a single FOIA request."
             ),
             "what_we_found": (
-                "Deterministic public joins identify $5.4 Billion to the World Bank (Afghanistan Reconstruction Trust Fund), $3.1 Billion to the UN World Food Programme, "
-                "$2.5 Billion to DynCorp International, $1.6 Billion to International Relief & Development, $1.5 Billion to The Asia Foundation, $1.2 Billion to Tetra Tech, and $450 Million to Academi Training Center."
+                "Deterministic public joins identify $15.8 Billion in State Dept. UN Peacekeeping & IO assessments (UNMISS, MINUSCA, MINUSMA, MONUSCO, UNIFIL), $5.4 Billion to the World Bank (ARTF), "
+                "$4.1 Billion to the UN World Food Programme, $2.5 Billion to DynCorp International, $1.6 Billion to International Relief & Development, $1.5 Billion to The Asia Foundation, "
+                "$1.3 Billion to Chemonics, $1.2 Billion to Tetra Tech, $1.2 Billion to DAI (including $285.7 Million disclosed by subrecipient Single Audits), and $690 Million to Deloitte."
             ),
             "why_it_matters": (
-                "Many large awards marked 'undisclosed' in USAspending are not classified or secret; they were masked only on later administrative updates while remaining named in sibling federal ledgers."
+                "Most large awards marked 'undisclosed' in USAspending are not classified secrets; many were masked only on administrative closeout updates while remaining named in sibling federal and UN ledgers."
             ),
             "open_question": (
-                "Roughly $54.8 Billion remains genuinely unattributed across conflict zones (Afghanistan, South Sudan, Syria, Ukraine) and micro-awards, where targeted FOIA requests or SAM.gov award notices are needed."
+                f"Only {foia_cnt} major awards ($10M+, totaling {foia_usd_lbl}) remain genuinely unattributed across conflict zones (Afghanistan, Ukraine, Syria, Somalia) and are ready for targeted FOIA requests."
             ),
             "explore_ein": None,
             "explore_detector": "UNMASKED_REDACTED",
