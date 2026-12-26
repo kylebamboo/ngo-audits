@@ -418,8 +418,11 @@ def ingest_fec_cycle(
         if len(parts) < 16:
             continue
 
-        # 1. Skip JFC memo duplicates & conduit pass-throughs immediately
+        # 1. Skip JFC memo duplicates, conduit pass-throughs, and 24T conduit earmarks (duplicates recipient 15E)
         if len(parts) > 18 and parts[18] == "X":
+            continue
+        txn_tp = parts[5].strip().upper()
+        if txn_tp == "24T":
             continue
         cmte_id = parts[0].strip().upper()
         if cmte_id in conduit_ids:
@@ -494,7 +497,8 @@ def ingest_fec_cycle(
             amt = float(parts[14].strip())
         except ValueError:
             continue
-        if amt <= 0.0:
+        # Preserve negative refund offsets (e.g. 22Y refunds / adjustments); skip exact $0 rows
+        if amt == 0.0:
             continue
 
         matched.append(
@@ -684,10 +688,12 @@ def build_fec_person_highlights(parquet_root: Path = PARQUET_DIR) -> dict[str, A
             ROUND(b.rep_usd, 2) AS rep_usd,
             ROUND(b.other_party_usd, 2) AS other_party_usd,
             CASE
-                WHEN (b.dem_usd + b.rep_usd) <= 0 THEN 'NONPARTISAN'
-                WHEN b.dem_usd / NULLIF(b.dem_usd + b.rep_usd, 0) >= 0.75 THEN 'DEM'
-                WHEN b.rep_usd / NULLIF(b.dem_usd + b.rep_usd, 0) >= 0.75 THEN 'REP'
-                ELSE 'BIPARTISAN'
+                WHEN b.total_given_usd <= 0 THEN 'NONPARTY_PAC'
+                WHEN b.other_party_usd / NULLIF(b.total_given_usd, 0) >= 0.60 THEN 'NONPARTY_PAC'
+                WHEN b.dem_usd / NULLIF(b.total_given_usd, 0) >= 0.65 THEN 'DEM'
+                WHEN b.rep_usd / NULLIF(b.total_given_usd, 0) >= 0.65 THEN 'REP'
+                WHEN (b.dem_usd + b.rep_usd) > 0 THEN 'BIPARTISAN'
+                ELSE 'NONPARTY_PAC'
             END AS party_lean,
             ROUND(b.super_pac_usd, 2) AS super_pac_usd,
             b.super_pac_count,

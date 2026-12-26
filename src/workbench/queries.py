@@ -694,21 +694,27 @@ def _format_fec_highlight(
     super_pac_names: str | None,
     top_recipients: str | None,
 ) -> dict[str, Any] | None:
-    """Format human-readable FEC political giving, PAC & Super PAC highlights for a person."""
+    """Format human-readable FEC individual giving, PAC & Super PAC highlights with party share over total net USD."""
     if not total_usd or total_usd < 200.0:
         return None
-    partisan = max(0.0, float(dem_usd or 0.0)) + max(0.0, float(rep_usd or 0.0))
-    dem_pct = round(100.0 * float(dem_usd or 0.0) / partisan) if partisan > 0 else 0
-    rep_pct = round(100.0 * float(rep_usd or 0.0) / partisan) if partisan > 0 else 0
-    lean_raw = str(party_lean or "NONPARTISAN").upper()
-    if lean_raw == "DEM":
-        party_txt = f"{dem_pct}% Dem" if partisan > 0 else "Dem"
-    elif lean_raw == "REP":
-        party_txt = f"{rep_pct}% Rep" if partisan > 0 else "Rep"
-    elif lean_raw == "BIPARTISAN":
-        party_txt = f"Bipartisan ({dem_pct}% Dem / {rep_pct}% Rep)"
-    else:
-        party_txt = "Nonpartisan / Uncoded"
+    tot = max(1.0, float(total_usd))
+    dem_v = max(0.0, float(dem_usd or 0.0))
+    rep_v = max(0.0, float(rep_usd or 0.0))
+    dem_pct = min(100, round(100.0 * dem_v / tot))
+    rep_pct = min(100 - dem_pct, round(100.0 * rep_v / tot))
+    nonparty_pct = max(0, 100 - dem_pct - rep_pct)
+
+    parts_pct: list[str] = []
+    if dem_pct >= 5:
+        parts_pct.append(f"{dem_pct}% Dem")
+    if rep_pct >= 5:
+        parts_pct.append(f"{rep_pct}% Rep")
+    if nonparty_pct >= 5:
+        parts_pct.append(f"{nonparty_pct}% Non-Party PAC")
+    if not parts_pct:
+        parts_pct.append("Non-Party PAC")
+    party_txt = " / ".join(parts_pct)
+    lean_raw = str(party_lean or "NONPARTY_PAC").upper()
 
     cyc_txt = ""
     if min_cycle and max_cycle:
@@ -743,6 +749,7 @@ def _format_fec_highlight(
         "party_label": party_txt,
         "dem_pct": dem_pct,
         "rep_pct": rep_pct,
+        "nonparty_pac_pct": nonparty_pct,
         "cycles": cyc_txt,
         "super_pac_usd": round(float(super_pac_usd or 0.0), 2),
         "super_pac_count": int(super_pac_count or 0),
@@ -931,6 +938,8 @@ def get_people_connectors(*, limit: int = 50, parquet_root: Path = PARQUET_DIR) 
                     "company_count": int(comp_cnt),
                     "gov_tie_count": int(gov_cnt),
                     "lobby_client_count": int(lobby_cnt or 0),
+                    "min_year": int(y0) if y0 else None,
+                    "max_year": int(y1) if y1 else None,
                     "max_annual_comp_usd": float(max_comp or 0.0),
                     "cross_sector_score": float(score or 0.0),
                     "political_giving": fec_hl,

@@ -2646,7 +2646,9 @@ async function loadLeads(det) {
     if (amtHdr) {
       amtHdr.textContent = (det === 'WORLD_BANK_BUCKETS' || det === 'REGIME_ZONES')
         ? 'Nominal / Actual Outlays'
-        : 'Amount (2026 USD)';
+        : det === 'PEOPLE_CONNECTORS'
+          ? "Linked Orgs' Cumulative Aid"
+          : 'Amount (2026 USD)';
     }
     countEl.textContent = det === 'TOP_RECIPIENTS'
       ? `Top ${leads.length} funded organizations`
@@ -2726,6 +2728,15 @@ async function loadLeads(det) {
           c26El.textContent = `2026 USD: ${formatHumanUsd(l.const_2026_usd)}`;
           tdAmt.appendChild(c26El);
         }
+      } else if (det === 'PEOPLE_CONNECTORS') {
+        const totEl = document.createElement('div');
+        totEl.textContent = usd;
+        const subEl = document.createElement('div');
+        subEl.className = 'lead-sub-id';
+        const ev = l.evidence || {};
+        const yrSpan = (ev.min_year && ev.max_year) ? ` (${ev.min_year}–${ev.max_year} filings)` : '';
+        subEl.textContent = `Linked orgs total${yrSpan}`;
+        tdAmt.append(totEl, subEl);
       } else {
         tdAmt.textContent = usd;
       }

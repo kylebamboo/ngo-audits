@@ -320,6 +320,25 @@ def test_fec_donor_name_parsing_and_highlight_formatting() -> None:
     assert "Super PACs:" in hl["pac_line"]
     assert "PACs:" in hl["pac_line"]
 
+    # Non-party PAC dilution guard: $10,000 non-party PAC + $500 Dem must NOT render as 100% Dem!
+    hl_np = _format_fec_highlight(
+        total_usd=10_500.0,
+        dem_usd=500.0,
+        rep_usd=0.0,
+        party_lean="NONPARTY_PAC",
+        super_pac_usd=0.0,
+        super_pac_count=0,
+        pac_usd=10_000.0,
+        pac_count=2,
+        min_cycle=2020,
+        max_cycle=2024,
+        super_pac_names="",
+        top_recipients="INDUSTRY TRADE PAC [PAC]",
+    )
+    assert hl_np is not None
+    assert "95% Non-Party PAC" in hl_np["headline"]
+    assert "100% Dem" not in hl_np["headline"]
+
 
 def test_world_bank_buckets_and_regime_zones_live() -> None:
     from workbench.queries import (
