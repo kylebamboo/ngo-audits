@@ -460,9 +460,11 @@ def export_rustymetal_bundle(
         sft_counts[split] = len(out_rows)
 
     dpo_counts: dict[str, int] = {}
+    wsp_pairs_count = 0
     for split in ("train", "valid"):
         src = student_dir / f"{split}_dpo.jsonl"
         out_rows = []
+        wsp_rows = []
         if src.exists():
             for ln in src.read_text(encoding="utf-8").splitlines():
                 if not ln.strip():
@@ -472,19 +474,32 @@ def export_rustymetal_bundle(
                 c_msgs = obj.get("chosen") or []
                 r_msgs = obj.get("rejected") or []
                 if p_msgs and c_msgs and r_msgs:
-                    out_rows.append(
-                        {
-                            "prompt": _flatten_prompt(p_msgs),
-                            "chosen": str(c_msgs[-1].get("content") or ""),
-                            "rejected": str(r_msgs[-1].get("content") or ""),
-                        }
-                    )
+                    p_txt = _flatten_prompt(p_msgs)
+                    c_txt = str(c_msgs[-1].get("content") or "").strip()
+                    r_txt = str(r_msgs[-1].get("content") or "").strip()
+                    out_rows.append({"prompt": p_txt, "chosen": c_txt, "rejected": r_txt})
+                    if split == "train" and c_txt and r_txt and c_txt != r_txt:
+                        wsp_rows.append(
+                            {
+                                "shared_prefix": p_txt + "\n\n[ASSISTANT]\n",
+                                "positive": c_txt,
+                                "negative": r_txt,
+                            }
+                        )
         (target / f"dpo_{split}.jsonl").write_text(
             "\n".join(json.dumps(r, ensure_ascii=False) for r in out_rows) + ("\n" if out_rows else ""),
             encoding="utf-8",
         )
         dpo_counts[split] = len(out_rows)
+        if split == "train":
+            (target / "wsp_contrastive_pairs.jsonl").write_text(
+                "\n".join(json.dumps(r, ensure_ascii=False) for r in wsp_rows) + ("\n" if wsp_rows else ""),
+                encoding="utf-8",
+            )
+            wsp_pairs_count = len(wsp_rows)
 
+    wsp_dir = target / "wsp_edits"
+    wsp_adapter = target / "adapter_wsp"
     sft_adapter = target / "adapter_sft"
     dpo_adapter = target / "adapter_dpo"
     ref_cache = target / "dpo_ref_logprobs.safetensors"
@@ -494,23 +509,39 @@ def export_rustymetal_bundle(
         "default_model": default_model,
         "sft_counts": sft_counts,
         "dpo_counts": dpo_counts,
+        "wsp_contrastive_pairs_count": wsp_pairs_count,
+        "step0_wsp_edit_cmd": (
+            f"{rustymetal_bin} wsp edit --model {default_model} "
+            f"--contrastive-pairs {target / 'wsp_contrastive_pairs.jsonl'} "
+            f"--target attention --top-cols 24 --max-kl 0.012 --budget 50 --low-mem --out {wsp_dir}"
+        ),
+        "step0_wsp_export_peft_cmd": (
+            f"{rustymetal_bin} wsp export --edits {wsp_dir / 'edits.json'} "
+            f"--model {default_model} --format peft --out {wsp_adapter}"
+        ),
         "step1_sft_cmd": (
             f"{rustymetal_bin} lora-train --data {target / 'sft_train.jsonl'} "
             f"--out {sft_adapter} --rank 16 --alpha 32 --dropout 0.05 "
             f"--lr 1.5e-4 --lr-schedule cosine --warmup-steps 10 --loraplus-lr-ratio 16.0 "
-            f"--steps 170 --accum 4 --grad-checkpoint --seed 42 {default_model}"
+            f"--steps 170 --accum 4 --grad-checkpoint --low-mem --seed 42 {default_model}"
         ),
         "step2_dpo_cmd": (
             f"{rustymetal_bin} dpo-train --loss dpo --beta 0.1 --label-smoothing 0.05 "
             f"--data {target / 'dpo_train.jsonl'} --init-adapter {sft_adapter} "
             f"--ref-from-init-adapter --cache-ref-logprobs {ref_cache} "
             f"--out {dpo_adapter} --lr 3e-5 --lr-schedule cosine --warmup-steps 5 "
-            f"--steps 85 --accum 4 --grad-checkpoint --seed 42 {default_model}"
+            f"--steps 85 --accum 4 --grad-checkpoint --low-mem --seed 42 {default_model}"
         ),
     }
     recipe_path = target / "rustymetal_recipe.json"
     recipe_path.write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
-    return {"bundle_dir": str(target), "recipe_path": str(recipe_path), "sft_counts": sft_counts, "dpo_counts": dpo_counts}
+    return {
+        "bundle_dir": str(target),
+        "recipe_path": str(recipe_path),
+        "sft_counts": sft_counts,
+        "dpo_counts": dpo_counts,
+        "wsp_contrastive_pairs_count": wsp_pairs_count,
+    }
 
 
 def _find_free_port() -> int:
@@ -655,11 +686,63 @@ def run_v20b_inkling2_pipeline(
         default_model=model_path,
     )
     bundle_dir = Path(rmx_info["bundle_dir"])
+    wsp_dir = bundle_dir / "wsp_edits"
+    wsp_adapter = bundle_dir / "adapter_wsp"
     sft_adapter = bundle_dir / "adapter_sft"
     dpo_adapter = bundle_dir / "adapter_dpo"
     ref_cache = bundle_dir / "dpo_ref_logprobs.safetensors"
 
-    print(f"=== [v2.0b] Step 1/3: rustymetal lora-train (SFT, {sft_steps} steps) on {model_path} ===", flush=True)
+    # Stage 0: KL-bounded WSP contrastive geometry edit + zero-GPU PEFT export (~5 MB, zero 19 GB shard copy)
+    wsp_ready = (wsp_adapter / "adapter_model.safetensors").exists()
+    print(f"=== [v2.0b] Step 0/4: rustymetal wsp edit (max_kl=0.012, top_cols=24, low-mem) on {model_path} ===", flush=True)
+    if not wsp_ready:
+        wsp_proc = subprocess.run(
+            [
+                rustymetal_bin,
+                "wsp",
+                "edit",
+                "--model",
+                model_path,
+                "--contrastive-pairs",
+                str(bundle_dir / "wsp_contrastive_pairs.jsonl"),
+                "--target",
+                "attention",
+                "--top-cols",
+                "24",
+                "--max-kl",
+                "0.012",
+                "--budget",
+                "50",
+                "--low-mem",
+                "--out",
+                str(wsp_dir),
+            ],
+            check=False,
+        )
+        edits_json = wsp_dir / "edits.json"
+        if wsp_proc.returncode == 0 and edits_json.exists():
+            exp_proc = subprocess.run(
+                [
+                    rustymetal_bin,
+                    "wsp",
+                    "export",
+                    "--edits",
+                    str(edits_json),
+                    "--model",
+                    model_path,
+                    "--format",
+                    "peft",
+                    "--out",
+                    str(wsp_adapter),
+                ],
+                check=False,
+            )
+            wsp_ready = exp_proc.returncode == 0 and (wsp_adapter / "adapter_model.safetensors").exists()
+        print(f"  WSP Stage 0 status: ready={wsp_ready} (rc={wsp_proc.returncode})", flush=True)
+    else:
+        print(f"  Reusing existing WSP PEFT adapter at {wsp_adapter}", flush=True)
+
+    print(f"=== [v2.0b] Step 1/4: rustymetal lora-train (SFT, {sft_steps} steps, low-mem) on {model_path} ===", flush=True)
     if not (sft_adapter / "adapter_model.safetensors").exists():
         subprocess.run(
             [
@@ -688,6 +771,7 @@ def run_v20b_inkling2_pipeline(
                 "--accum",
                 "4",
                 "--grad-checkpoint",
+                "--low-mem",
                 "--seed",
                 "42",
                 model_path,
@@ -697,7 +781,7 @@ def run_v20b_inkling2_pipeline(
     else:
         print(f"  Reusing existing SFT adapter at {sft_adapter}", flush=True)
 
-    print(f"=== [v2.0b] Step 2/3: rustymetal dpo-train (DPO, {dpo_steps} steps) from {sft_adapter} ===", flush=True)
+    print(f"=== [v2.0b] Step 2/4: rustymetal dpo-train (DPO, {dpo_steps} steps, low-mem) from {sft_adapter} ===", flush=True)
     if not (dpo_adapter / "adapter_model.safetensors").exists():
         subprocess.run(
             [
@@ -729,6 +813,7 @@ def run_v20b_inkling2_pipeline(
                 "--accum",
                 "4",
                 "--grad-checkpoint",
+                "--low-mem",
                 "--seed",
                 "42",
                 model_path,
@@ -738,9 +823,10 @@ def run_v20b_inkling2_pipeline(
     else:
         print(f"  Reusing existing DPO adapter at {dpo_adapter}", flush=True)
 
-    print("=== [v2.0b] Step 3/3: Single-Load rustymetal serve Eval (Base vs SFT vs SFT+DPO) ===", flush=True)
+    print("=== [v2.0b] Step 3/4: Single-Load rustymetal serve Eval (Base vs WSP vs SFT vs DPO vs WSP+DPO) ===", flush=True)
     port = _find_free_port()
     base_url = f"http://127.0.0.1:{port}"
+    lora_arg = f"{wsp_adapter},{sft_adapter},{dpo_adapter}" if wsp_ready else f"{sft_adapter},{dpo_adapter}"
     srv = subprocess.Popen(
         [
             rustymetal_bin,
@@ -753,19 +839,25 @@ def run_v20b_inkling2_pipeline(
             "8192",
             "--slots",
             "1",
+            "--low-mem",
             "--reasoning-format",
             "none",
             "--temp",
             "0.0",
             "--lora",
-            f"{sft_adapter},{dpo_adapter}",
+            lora_arg,
             "--lora-init-without-apply",
             model_path,
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
-    scoreboard: dict[str, Any] = {"model": model_path, "generated_at": datetime.now(UTC).isoformat(), "stages": {}}
+    scoreboard: dict[str, Any] = {
+        "model": model_path,
+        "wsp_enabled": wsp_ready,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "stages": {},
+    }
     try:
         # Wait for server ready
         ready = False
@@ -784,11 +876,22 @@ def run_v20b_inkling2_pipeline(
         if not ready:
             raise RuntimeError("rustymetal serve did not become ready within 180s")
 
-        for stage_name, scales in (
-            ("base_zeroshot", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}]),
-            ("lora_sft", [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}]),
-            ("lora_sft_dpo", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 1.0}]),
-        ):
+        eval_plan = (
+            [
+                ("base_zeroshot", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}, {"id": 2, "scale": 0.0}]),
+                ("wsp_only", [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}, {"id": 2, "scale": 0.0}]),
+                ("lora_sft", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 1.0}, {"id": 2, "scale": 0.0}]),
+                ("lora_sft_dpo", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}, {"id": 2, "scale": 1.0}]),
+                ("wsp_plus_sft_dpo", [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}, {"id": 2, "scale": 1.0}]),
+            ]
+            if wsp_ready
+            else [
+                ("base_zeroshot", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}]),
+                ("lora_sft", [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}]),
+                ("lora_sft_dpo", [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 1.0}]),
+            ]
+        )
+        for stage_name, scales in eval_plan:
             print(f"  Switching /lora-adapters -> {stage_name}: {scales}", flush=True)
             httpx.post(f"{base_url}/lora-adapters", json=scales, timeout=15.0).raise_for_status()
             m = _evaluate_loaded_server(base_url, student_dir=student_dir, stage_name=stage_name)
