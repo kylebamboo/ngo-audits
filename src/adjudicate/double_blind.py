@@ -61,6 +61,7 @@ _PROSE_MAGNITUDE_WORD_RE = re.compile(
     re.IGNORECASE,
 )
 _PROSE_MAGNITUDE_SUFFIX_RE = re.compile(r"\$\s*([0-9]+(?:\.[0-9]+)?)\s*([MBK])\b")
+_SOS_CHARTER_ID_RE = re.compile(r"\b(?:001t000000[A-Za-z0-9]{8}|000\d{7})\b")
 
 
 class BlindingLeakageError(RuntimeError):
@@ -188,6 +189,7 @@ class _TokenRegistry:
         out = redactor.scrub(text)
         out = _PIID_FAIN_RE.sub(lambda m: self.register(m.group(0), "AWARD"), out)
         out = _EXACT_EIN_RE.sub(lambda m: self.register(m.group(0), "EIN"), out)
+        out = _SOS_CHARTER_ID_RE.sub(lambda m: self.register(m.group(0), "SOS_ID"), out)
         out = _URL_RE.sub("[REDACTED_URL]", out)
         out = _DOMAIN_RE.sub("[REDACTED_DOMAIN]", out)
         out = _ACRONYM_PROJECT_RE.sub(lambda m: self.register(m.group(0), "PROGRAM"), out)
@@ -246,6 +248,8 @@ def _transform_obj(
                 out[k_out] = reg.register(str(v), "UEI") if v else None
             elif kl in ("cage", "duns", "canonical_entity_id", "object_id", "ack_id"):
                 out[k_out] = reg.register(str(v), "ID") if v else None
+            elif kl in ("entity_id", "sos_entity_id", "charter_id", "dos_id", "dos_filing_id", "filing_id", "fei_ein"):
+                out[k_out] = reg.register(str(v), "SOS_ID") if v else None
             elif kl in (
                 "org_name",
                 "legal_name",
@@ -255,6 +259,9 @@ def _transform_obj(
                 "filer_name",
                 "related_org_name",
                 "contractor_name",
+                "vendor_name",
+                "entity_name",
+                "entity_name_norm",
                 "sponsor_name",
                 "sponsor_name_norm",
                 "recipient",
@@ -265,16 +272,37 @@ def _transform_obj(
                 out[k_out] = reg.register(str(v), "ORG") if v else None
             elif kl in ("plan_name",):
                 out[k_out] = reg.register(str(v), "PLAN_5500") if v else None
-            elif kl == "interested_person":
+            elif kl in ("interested_person", "registered_agent_name", "registered_agent_name_norm"):
                 if not v:
                     out[k_out] = None
                 else:
                     s_v = str(v)
                     pref = "ORG" if _CORP_ENTITY_HINT_RE.search(s_v) else "OFFICER"
                     out[k_out] = reg.register(s_v, pref)
-            elif kl in ("person_name", "ngo_officer_name", "state_officer_name"):
+            elif kl in (
+                "person_name",
+                "person_name_norm",
+                "ngo_officer_name",
+                "state_officer_name",
+                "person_or_agent_name",
+                "person_or_agent_name_norm",
+            ):
                 out[k_out] = reg.register(str(v), "OFFICER") if v else None
-            elif kl in ("phy_addr_norm", "phy_line1", "phy_city", "phy_zip5", "zip5", "cluster_slug"):
+            elif kl in (
+                "phy_addr_norm",
+                "phy_line1",
+                "phy_address_1",
+                "phy_city",
+                "phy_zip5",
+                "zip5",
+                "off_zip5",
+                "cluster_slug",
+                "addr_norm",
+                "address_line1",
+                "city",
+                "mail_address",
+                "registered_agent_addr_norm",
+            ):
                 out[k_out] = reg.register(str(v), "LOC") if v else None
             elif kl in (
                 "award_identifier",
@@ -332,6 +360,8 @@ def assert_zero_leakage(blind_dir: Path, forbidden_literals: list[str]) -> None:
             leaks.append(f"{fp.name}:UNSCALED_RAW_USD_LITERAL")
         if _PROSE_MAGNITUDE_WORD_RE.search(text) or _PROSE_MAGNITUDE_SUFFIX_RE.search(text):
             leaks.append(f"{fp.name}:UNSCALED_PROSE_MAGNITUDE")
+        if _SOS_CHARTER_ID_RE.search(text):
+            leaks.append(f"{fp.name}:UNSCRUBBED_SOS_CHARTER_ID")
     if leaks:
         raise BlindingLeakageError(f"Blinding leakage guard failed ({len(leaks)} hits): {leaks[:8]}")
 
