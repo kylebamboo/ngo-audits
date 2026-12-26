@@ -1234,6 +1234,42 @@
       margin-bottom: 4px;
     }
 
+    /* Live Always-On 3-Lab Blind Sweep Status Bar */
+    .live-blind-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      background: var(--paper);
+      border: 1.5px solid var(--border);
+      border-left: 5px solid var(--forest);
+      border-radius: var(--radius);
+      padding: 14px 20px;
+      box-shadow: var(--shadow);
+      font-size: 15px;
+      color: var(--ink);
+    }
+    .live-blind-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .live-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--forest);
+      display: inline-block;
+      flex: 0 0 auto;
+    }
+    .live-dot.idle { background: var(--muted); }
+    .live-blind-sub {
+      color: var(--ink-soft);
+      font-size: 14.5px;
+    }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -1316,6 +1352,18 @@
     <!-- Big-Number Summary Strip -->
     <section id="kpis" class="kpi-grid" aria-label="Big picture numbers">
       <div class="kpi-card"><span class="num">...</span><span class="label">Loading federal totals</span></div>
+    </section>
+
+    <!-- Live Always-On 3-Lab Blind Audit Status Bar -->
+    <section id="live-blind-bar" class="live-blind-bar" aria-label="Always-on blind audit sweep status" aria-live="polite">
+      <div class="live-blind-left">
+        <span id="live-blind-dot" class="live-dot idle" aria-hidden="true"></span>
+        <strong id="live-blind-title">3-Lab Blind Audit Feed: Loading...</strong>
+        <span id="live-blind-sub" class="live-blind-sub">Checking latest blind dossiers synced into this report...</span>
+      </div>
+      <div class="toolbar">
+        <button type="button" class="sec" style="min-height:42px;font-size:14.5px;" onclick="openBlindFeedView()">View Live Blind Feed &rarr;</button>
+      </div>
     </section>
 
     <!-- Section 1: Featured Findings -->
@@ -1430,6 +1478,7 @@
           <label class="sr-only" for="det-select">Choose spending view or red-flag category</label>
           <select id="det-select" onchange="loadLeads(this.value)">
             <option value="TOP_RECIPIENTS" selected>Where the Money Went: Top Spending Recipients (2001–2026)</option>
+            <option value="BLIND_VERIFIED">Live 3-Lab Blind Audit Feed (Always-On Verified Dossiers)</option>
             <option value="WORLD_BANK_BUCKETS">World Bank Trust Fund Split: USAID &amp; State Dept. Signed vs. Paid Out</option>
             <option value="REGIME_ZONES">USAID in Post-Coup, Sanctioned &amp; Autocratic Zones (Signed vs. Paid Out)</option>
             <option value="UNMASKED_REDACTED">Unmasked "Redacted" Aid: $51.1 Billion Recovered From Public Cross-Records</option>
@@ -1723,10 +1772,59 @@ async function init() {
     renderFeaturedStories(st.featured_stories || []);
     populateBriefSelect(st.dossier_digests || []);
     renderMacroChart();
-    await Promise.allSettled([loadGraph(currentEin), loadLeads('TOP_RECIPIENTS')]);
+    await Promise.allSettled([loadGraph(currentEin), loadLeads('TOP_RECIPIENTS'), refreshLiveBlindStatus()]);
+    setInterval(refreshLiveBlindStatus, 30000);
   } catch (err) {
     showStatus(`Could not load initial audit summary: ${err.message}`, { isError: true });
   }
+}
+
+function openBlindFeedView() {
+  const sel = document.getElementById('det-select');
+  if (sel) sel.value = 'BLIND_VERIFIED';
+  loadLeads('BLIND_VERIFIED');
+  scrollToSection('sec-queue');
+}
+
+let lastBlindFeedUpdatedAt = '';
+async function refreshLiveBlindStatus() {
+  const dot = document.getElementById('live-blind-dot');
+  const titleEl = document.getElementById('live-blind-title');
+  const subEl = document.getElementById('live-blind-sub');
+  if (!titleEl || !subEl) return;
+  try {
+    const feed = await fetchJson(apiUrl('/api/live-blind-feed'));
+    const d = feed.daemon || {};
+    const running = Boolean(d.running);
+    if (dot) dot.classList.toggle('idle', !running);
+    const totalPub = Number(feed.total_public_blind_dossiers || 0);
+    const promoted = Number(feed.promoted_3of3_count || 0);
+    const cur = d.current_packet;
+    const rem = Number(d.queue_remaining || 0);
+    titleEl.textContent = running
+      ? `Live 3-Lab Blind Audit Active: ${promoted} Verified 3/3 (${totalPub} Public Reviews)`
+      : `3-Lab Blind Audit Archive: ${promoted} Verified 3/3 (${totalPub} Public Reviews)`;
+    if (running && cur && cur.award_id) {
+      const stage = String(d.status || 'RUNNING').replaceAll('_', ' ').toLowerCase();
+      subEl.textContent = `Currently auditing ${cur.pocket || 'lead'} (${stage}); ${rem.toLocaleString()} unadjudicated leads queued. Auto-syncs on completion.`;
+    } else if (d.last_completed && d.last_completed.tag) {
+      subEl.textContent = `Last finished: ${d.last_completed.tag} (${d.last_completed.confirmed_count}/3); ${rem.toLocaleString()} leads in queue.`;
+    } else {
+      subEl.textContent = 'Every completed 3-lab blind review automatically syncs into this dashboard.';
+    }
+    // If new dossier landed since last poll and user is viewing BLIND_VERIFIED, refresh rows quietly
+    const upd = String(feed.updated_at || '');
+    if (lastBlindFeedUpdatedAt && upd && upd !== lastBlindFeedUpdatedAt) {
+      const sel = document.getElementById('det-select');
+      if (sel && sel.value === 'BLIND_VERIFIED') {
+        loadLeads('BLIND_VERIFIED');
+      }
+      const st = await fetchJson(apiUrl('/api/stories'));
+      storiesBundle = st;
+      populateBriefSelect(st.dossier_digests || []);
+    }
+    lastBlindFeedUpdatedAt = upd;
+  } catch (_ignored) {}
 }
 
 function renderKpis(t) {
@@ -3178,6 +3276,8 @@ async function loadLeads(det) {
     }
     countEl.textContent = det === 'TOP_RECIPIENTS'
       ? `Top ${leads.length} funded organizations`
+      : det === 'BLIND_VERIFIED'
+        ? `${leads.length} live 3-lab blind audit reviews`
       : det === 'WORLD_BANK_BUCKETS'
         ? `${leads.length} World Bank trust fund buckets`
         : det === 'REGIME_ZONES'

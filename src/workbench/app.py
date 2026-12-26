@@ -18,6 +18,7 @@ from workbench.queries import (
     get_dossiers_and_engagements,
     get_entity_graph,
     get_investigative_stories,
+    get_live_blind_feed,
     get_macro_overview,
     get_ngo_capture_curve,
     get_org_people_cross_section,
@@ -175,6 +176,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if path == "/api/stories":
                 official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
                 payload = get_investigative_stories()
+                self._send_json(payload if official else translate_payload(payload))
+                return
+            if path == "/api/live-blind-feed":
+                official = (qs.get("official") or ["0"])[0].lower() in ("1", "true", "yes")
+                payload = get_live_blind_feed()
                 self._send_json(payload if official else translate_payload(payload))
                 return
             if path == "/api/dossier-detail":

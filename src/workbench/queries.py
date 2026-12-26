@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from common.config import ARTIFACTS_DIR, PARQUET_DIR
+from common.config import ARTIFACTS_DIR, PARQUET_DIR, REPO_ROOT
 from common.parquet_io import memory_duckdb
 from detectors.d06_kinship_appropriations_cycle import _name_tokens
 from ingest.poi_enrichment import classify_political_ties, fetch_sec_edgar_corporate_ties
@@ -1511,6 +1511,34 @@ def get_crisis_zone_aid(*, parquet_root: Path = PARQUET_DIR) -> list[dict[str, A
     return out
 
 
+def get_live_blind_feed(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[str, Any]:
+    """Return the live ETL'd feed of public 3-lab blind dossiers + always-on daemon status."""
+    feed_p = artifacts_root / "reports" / "website_verified_feed.json"
+    if not feed_p.exists():
+        try:
+            from workbench.website_etl import run_website_etl
+
+            return run_website_etl(reports_dir=artifacts_root / "reports")
+        except Exception:
+            return {
+                "updated_at": None,
+                "total_public_blind_dossiers": 0,
+                "promoted_3of3_count": 0,
+                "daemon": {"running": False, "status": "IDLE"},
+                "items": [],
+            }
+    try:
+        return json.loads(feed_p.read_text(encoding="utf-8"))
+    except Exception:
+        return {
+            "updated_at": None,
+            "total_public_blind_dossiers": 0,
+            "promoted_3of3_count": 0,
+            "daemon": {"running": False, "status": "IDLE"},
+            "items": [],
+        }
+
+
 def get_detector_leads(
     detector_id: str,
     *,
@@ -1520,6 +1548,9 @@ def get_detector_leads(
     """Return top leads for one M3-passing detector (or curated investigative views)."""
     if detector_id == "TOP_RECIPIENTS":
         return get_top_recipients(limit=limit, parquet_root=parquet_root)
+    if detector_id == "BLIND_VERIFIED":
+        feed = get_live_blind_feed()
+        return list((feed.get("items") or [])[:limit])
     if detector_id == "WORLD_BANK_BUCKETS":
         return get_world_bank_buckets(parquet_root=parquet_root)
     if detector_id == "REGIME_ZONES":
@@ -2649,7 +2680,40 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
                 "_sort_usd": usd_val,
             }
         )
-    combined = eng_digests + sorted(dos_digests, key=lambda x: x["_sort_usd"], reverse=True)[:25]
+    # Merge live 3/3 blind-verified dossiers from always-on ETL straight into More Audit Briefs
+    live_blind_digests: list[dict[str, Any]] = []
+    seen_pids = {str(d.get("packet_id") or "") for d in eng_digests + dos_digests}
+    try:
+        feed = get_live_blind_feed(artifacts_root=artifacts_root)
+        for item in (feed.get("items") or []):
+            if item.get("final_status") != "PROMOTED_DOSSIER":
+                continue
+            pid = str(item.get("packet_id") or "")
+            if pid and pid in seen_pids:
+                continue
+            if pid:
+                seen_pids.add(pid)
+            live_blind_digests.append(
+                {
+                    "kind": "blind_dossier",
+                    "item_id": item["item_id"],
+                    "packet_id": pid or item["item_id"],
+                    "category": "BLIND_3OF3",
+                    "title": item["title"],
+                    "select_label": item["select_label"],
+                    "amount_label": item.get("amount_label") or "",
+                    "short_tag": item.get("short_tag") or "Blind Audit",
+                    "outcome_badge": item.get("outcome_badge") or "Verified 3/3 Blind",
+                    "plain_summary": item.get("plain_summary") or "",
+                    "explore_ein": item.get("explore_ein"),
+                    "_priority": 0,
+                    "_sort_usd": float(item.get("constant_dollars") or 0.0),
+                }
+            )
+    except Exception:
+        pass
+
+    combined = live_blind_digests + eng_digests + sorted(dos_digests, key=lambda x: x["_sort_usd"], reverse=True)[:25]
     combined.sort(key=lambda x: (x["_priority"], -x["_sort_usd"]))
 
     digests = [{k: v for k, v in d.items() if not k.startswith("_")} for d in combined]
@@ -2663,10 +2727,26 @@ def get_investigative_stories(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[s
 
 def get_dossier_detail(kind: str, item_id: str, *, artifacts_root: Path = ARTIFACTS_DIR) -> dict[str, Any] | None:
     """Lazily return full technical markdown & Mermaid lineage for one dossier or engagement (path-traversal safe)."""
-    if kind not in ("dossier", "eng"):
+    if kind not in ("dossier", "eng", "blind_dossier"):
         raise ValueError(f"Invalid dossier kind: {kind!r}")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", item_id):
         raise ValueError(f"Invalid dossier identifier: {item_id!r}")
+
+    if kind == "blind_dossier":
+        b_dir = (REPO_ROOT / "data" / "dossiers").resolve()
+        md_path = (b_dir / f"{item_id}.md").resolve()
+        if md_path.parent != b_dir or not md_path.exists():
+            return None
+        raw = md_path.read_text(encoding="utf-8")
+        if "LOCAL_ONLY" in raw[:1200] or "state_registries" in raw[:1200]:
+            return None
+        return {
+            "kind": "blind_dossier",
+            "item_id": item_id,
+            "category": "BLIND_3OF3",
+            "markdown": raw,
+            "mermaid": _build_dossier_mermaid(item_id, "VERIFIED"),
+        }
 
     if kind == "dossier":
         d_dir = (artifacts_root / "dossiers").resolve()

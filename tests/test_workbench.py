@@ -604,6 +604,50 @@ def test_html_tooltips_xss_safe_and_reversible() -> None:
     assert 'data-official="de-obligated"' in html_out
 
 
+def test_website_etl_live_blind_feed_and_local_fenced_exclusion() -> None:
+    """Verify website ETL syncs public blind dossiers, excludes local_fenced SoS files, and powers /api/live-blind-feed."""
+    from workbench.queries import get_detector_leads, get_dossier_detail
+    from workbench.website_etl import run_website_etl
+
+    feed = run_website_etl()
+    assert feed["total_public_blind_dossiers"] >= 5
+    assert feed["promoted_3of3_count"] >= 4
+    items = feed["items"]
+    for it in items:
+        assert "local_fenced" not in str(it.get("item_id", "")).lower()
+        assert "m1_undisc" not in str(it.get("item_id", "")).lower()
+        assert "m1_ctrl" not in str(it.get("item_id", "")).lower()
+        assert it.get("display_name") and it.get("plain_summary")
+        assert not re.match(r"^\d{4}\s+", it["display_name"])
+
+    # BLIND_VERIFIED watchlist view returns live feed items
+    leads = get_detector_leads("BLIND_VERIFIED", limit=10)
+    assert len(leads) >= 5
+
+    # Path-traversal & local_fenced protection on blind_dossier detail endpoint
+    first_slug = items[0]["item_id"]
+    det = get_dossier_detail("blind_dossier", first_slug)
+    assert det is not None and det["kind"] == "blind_dossier" and len(det["markdown"]) > 100
+    assert get_dossier_detail("blind_dossier", "v20a_m1_undisc_01_v20a_m1_208295721_pa_0002786529_d1f50339") is None
+
+    # Also verify HTTP endpoint /api/live-blind-feed works end-to-end
+    srv = create_server("127.0.0.1", 0)
+    host, port = srv.server_address
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            r = client.get(f"http://{host}:{port}/api/live-blind-feed")
+            assert r.status_code == 200
+            body = r.json()
+            assert body["total_public_blind_dossiers"] >= 5
+            assert isinstance(body.get("items"), list) and len(body["items"]) >= 5
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+
 
 
 
