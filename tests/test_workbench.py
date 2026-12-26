@@ -90,6 +90,11 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             # Lean stories payload: raw_markdown is fetched lazily via /api/dossier-detail
             for dg in st.get("dossier_digests", []):
                 assert "raw_markdown" not in dg
+                assert dg.get("select_label")
+                assert dg["title"] != "Verified Forensic Dossier"
+                assert "Detector:**" not in dg["plain_summary"]
+                assert "**" not in dg["plain_summary"]
+                assert "OID-" not in dg["plain_summary"]
 
             # Lazy /api/dossier-detail endpoint + path-traversal defense
             if st.get("dossier_digests"):

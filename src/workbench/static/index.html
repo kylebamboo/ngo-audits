@@ -1216,6 +1216,7 @@
           <select id="doc-select" onchange="renderSelectedDoc()" style="flex:1 1 320px;max-width:560px;"></select>
         </div>
         <div class="digest-body">
+          <div id="digest-meta" class="toolbar" style="justify-content:space-between;"></div>
           <h3 id="digest-title" class="digest-headline">Loading brief...</h3>
           <p id="digest-summary" class="digest-summary">Loading summary...</p>
           <details id="tech-drawer" class="tech-drawer">
@@ -2557,7 +2558,7 @@ function populateBriefSelect(digests) {
   digests.forEach((d, i) => {
     const opt = document.createElement('option');
     opt.value = String(i);
-    opt.textContent = `${d.title} (${humanizeFlag(d.category)})`;
+    opt.textContent = d.select_label || d.title;
     sel.appendChild(opt);
   });
   renderSelectedDoc();
@@ -2567,14 +2568,49 @@ function renderSelectedDoc() {
   const idx = Number(document.getElementById('doc-select').value);
   const digests = (storiesBundle && storiesBundle.dossier_digests) || [];
   const d = digests[idx];
+  const dMeta = document.getElementById('digest-meta');
   const dTitle = document.getElementById('digest-title');
   const dSum = document.getElementById('digest-summary');
   const mb = document.getElementById('mermaid-box');
   const body = document.getElementById('doc-body');
+  if (dMeta) dMeta.replaceChildren();
   if (!d) {
     dTitle.textContent = 'No audit briefs available';
     dSum.textContent = '';
     return;
+  }
+  if (dMeta) {
+    const pills = document.createElement('div');
+    pills.className = 'toolbar';
+    if (d.amount_label) {
+      const pAmt = document.createElement('span');
+      pAmt.className = 'pill info';
+      pAmt.textContent = d.amount_label;
+      pills.appendChild(pAmt);
+    }
+    if (d.short_tag) {
+      const pTag = document.createElement('span');
+      pTag.className = d.short_tag === 'Full Audit' ? 'pill' : 'pill amber';
+      pTag.textContent = d.short_tag;
+      pills.appendChild(pTag);
+    }
+    if (d.outcome_badge) {
+      const pOut = document.createElement('span');
+      pOut.className = d.outcome_badge === 'Follow-Up Records Requested' ? 'pill warn' : 'pill';
+      pOut.textContent = d.outcome_badge;
+      pills.appendChild(pOut);
+    }
+    dMeta.appendChild(pills);
+    if (d.explore_ein) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sec';
+      btn.style.minHeight = '42px';
+      btn.style.fontSize = '14.5px';
+      btn.textContent = 'See Charity Chart & Connections';
+      btn.addEventListener('click', () => quickInspect(String(d.explore_ein)));
+      dMeta.appendChild(btn);
+    }
   }
   dTitle.textContent = d.title;
   dSum.textContent = d.plain_summary;
