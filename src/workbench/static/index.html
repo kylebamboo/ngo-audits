@@ -463,27 +463,36 @@
       color: var(--ink);
     }
 
-    /* Big-Number Overview Strip */
+    /* Big-Question Overview Strip (balanced 2x2 on desktop, 1-col on mobile) */
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
       gap: 16px;
     }
 
     .kpi-card {
       background: var(--paper);
-      border: 1px solid var(--border);
+      border: 1.5px solid var(--border);
       border-radius: var(--radius);
       padding: 20px 22px;
       box-shadow: var(--shadow);
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 8px;
+      text-align: left;
+    }
+
+    .kpi-card-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
     .kpi-card .num {
       font-family: Georgia, serif;
-      font-size: clamp(28px, 3vw, 36px);
+      font-size: clamp(26px, 2.6vw, 34px);
       font-weight: 700;
       line-height: 1.1;
       color: var(--navy);
@@ -493,15 +502,17 @@
     .kpi-card.ok .num { color: var(--forest); }
 
     .kpi-card .label {
-      font-size: 15px;
+      font-family: Georgia, "Iowan Old Style", serif;
+      font-size: 19px;
       font-weight: 700;
+      line-height: 1.3;
       color: var(--ink);
     }
 
     .kpi-card .desc {
-      font-size: 14px;
-      color: var(--muted);
-      line-height: 1.45;
+      font-size: 15px;
+      color: var(--ink-soft);
+      line-height: 1.5;
     }
 
     /* Section Headings */
@@ -1687,6 +1698,7 @@
     @media (max-width: 720px) {
       html { font-size: 16px; }
       .masthead-inner { padding: 10px 14px; }
+      .kpi-grid { grid-template-columns: 1fr; }
       .story-stat-box { width: 100%; }
       #cy { height: 400px; }
       #chart { height: 370px; }
@@ -3035,37 +3047,45 @@ async function refreshLiveBlindStatus() {
 function renderKpis(t) {
   const kpisEl = document.getElementById('kpis');
   kpisEl.replaceChildren();
+  const totalBn = Number(t.fa_oblig_bn || 0);
+  const gapBn = Number(t.fa_vs_usasp_gap_bn || 0);
+  const facBn = Number(t.fac_98_bn || 0);
+  const dogeBn = Number(t.doge_savings_bn || 0);
+  const perHousehold = totalBn > 0 ? Math.round((totalBn * 1e9) / 133_000_000 / 50) * 50 : 0;
+  const auditedCents = totalBn > 0 ? Math.round((facBn / totalBn) * 100) : 0;
+  const untraceablePct = totalBn > 0 ? Math.round((gapBn / totalBn) * 100) : 0;
+
+  const totalFmt = formatHumanUsd(totalBn * 1e9);
+  const gapFmt = formatHumanUsd(gapBn * 1e9);
+  const facFmt = formatHumanUsd(facBn * 1e9);
+  const dogeFmt = formatHumanUsd(dogeBn * 1e9);
+
   const cards = [
     {
-      num: formatHumanUsd((t.fa_oblig_bn || 0) * 1e9),
-      label: 'Total Foreign Aid Reported',
-      desc: 'Overall foreign assistance reported by U.S. agencies (2001–2026).',
+      num: totalFmt,
+      badge: perHousehold > 0 ? `~$${perHousehold.toLocaleString()} per U.S. household` : '2001–2026',
+      label: `Where did ${totalFmt} in U.S. foreign aid actually land?`,
+      desc: 'Twenty-five years of federal aid routed through World Bank accounts, UN agencies, charities, and private contractors.',
       cls: '',
-      hint: 'Inspect breakdown by sector →',
+      hint: 'See where the money went →',
       onClick: () => openDrilldown('kpi', 'total_aid')
     },
     {
-      num: formatHumanUsd((t.usasp_oblig_bn || 0) * 1e9),
-      label: 'Tracked Award-by-Award',
-      desc: 'Individual USAID contracts and grants published in USAspending.',
-      cls: '',
-      hint: 'Inspect World Bank clearinghouse →',
-      onClick: () => openDrilldown('wb_bucket', 'ALL')
-    },
-    {
-      num: formatHumanUsd((t.fa_vs_usasp_gap_bn || 0) * 1e9),
-      label: 'Agency vs. Award-Level Gap',
-      desc: 'Difference between top-line agency totals and public award records.',
+      num: gapFmt,
+      badge: untraceablePct > 0 ? `${untraceablePct}% outside public award ledgers` : 'Public ledger gap',
+      label: `Why can't taxpayers trace ${gapFmt} of it award by award?`,
+      desc: 'Nearly 3 in 10 dollars sit outside public contract ledgers or hide behind "Miscellaneous Foreign Awardees" redactions.',
       cls: 'alert',
-      hint: 'See $51.1B unmasked from redacted →',
+      hint: 'See $51.1B we unmasked from public records →',
       onClick: () => openDrilldown('kpi', 'unmasked')
     },
     {
-      num: formatHumanUsd((t.fac_98_bn || 0) * 1e9),
-      label: 'Independently CPA-Audited',
-      desc: 'Foreign-aid spending verified in federal Single Audit filings.',
+      num: `${auditedCents}¢ of every $1`,
+      badge: `${facFmt} CPA-audited`,
+      label: `Why did only ${auditedCents}¢ of every dollar get an outside CPA audit?`,
+      desc: `${facFmt} went through U.S. federal Single Audits; the rest flowed through private firms, overseas banks, or war zones outside charity audit rules.`,
       cls: 'ok',
-      hint: 'Inspect post-coup & sanctioned zones →',
+      hint: 'Inspect aid in post-coup & contested zones →',
       onClick: () => {
         const sel = document.getElementById('det-select');
         if (sel) sel.value = 'REGIME_ZONES';
@@ -3074,16 +3094,21 @@ function renderKpis(t) {
       }
     },
     {
-      num: formatHumanUsd((t.doge_savings_bn || 0) * 1e9),
-      label: 'Claimed Termination Savings',
-      desc: 'Reported 2025 contract & grant cuts checked against Treasury records.',
+      num: dogeFmt,
+      badge: '2025 reported cuts',
+      label: `How much of ${dogeFmt} in 2025 "savings" was real cash vs. paper?`,
+      desc: 'We checked every reported cut against Treasury outlays and found billions counted money already paid out or unused credit limits.',
       cls: 'alert',
-      hint: 'Inspect canceled vs. spent ledger →',
+      hint: 'Open Top 50 Phantom Savings →',
       onClick: () => {
-        const sel = document.getElementById('det-select');
-        if (sel) sel.value = 'd02_termination_ledger_mismatch';
-        loadLeads('d02_termination_ledger_mismatch');
-        scrollToSection('sec-queue');
+        if (liveBlindFeedData && (liveBlindFeedData.desks || []).length) {
+          selectDesk('phantom-savings', { scroll: true });
+        } else {
+          const sel = document.getElementById('det-select');
+          if (sel) sel.value = 'd02_termination_ledger_mismatch';
+          loadLeads('d02_termination_ledger_mismatch');
+          scrollToSection('sec-queue');
+        }
       }
     },
   ];
@@ -3091,11 +3116,15 @@ function renderKpis(t) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'kpi-card clickable' + (c.cls ? ' ' + c.cls : '');
+    const top = document.createElement('div');
+    top.className = 'kpi-card-top';
     const n = document.createElement('span'); n.className = 'num'; n.textContent = c.num;
+    const b = document.createElement('span'); b.className = 'pill info'; b.textContent = c.badge;
+    top.append(n, b);
     const l = document.createElement('span'); l.className = 'label'; l.textContent = c.label;
     const d = document.createElement('span'); d.className = 'desc'; d.textContent = c.desc;
     const h = document.createElement('span'); h.className = 'kpi-drill-hint'; h.textContent = c.hint;
-    btn.append(n, l, d, h);
+    btn.append(top, l, d, h);
     btn.addEventListener('click', c.onClick);
     kpisEl.appendChild(btn);
   }
