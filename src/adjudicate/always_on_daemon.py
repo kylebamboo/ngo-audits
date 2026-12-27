@@ -34,6 +34,7 @@ from adjudicate.acp_client import default_three_lab_specs
 from adjudicate.double_blind import BLIND_STAGE_DIR, PRIVATE_MAPS_DIR, blind_suspect_packet
 from adjudicate.packets import compile_suspect_packet
 from adjudicate.router import route_three_lab_verdicts
+from adjudicate.sub15m_pol_packet import build_sub15m_pol_packet_payload
 from adjudicate.v20_sweeps import (
     DOSSIERS_DIR,
     ENGAGEMENTS_DIR,
@@ -53,6 +54,8 @@ from adjudicate.v20_sweeps import (
 )
 from common.config import DATABASE_URL, PARQUET_DIR
 from common.parquet_io import memory_duckdb
+from detectors.sub15m_political_network import QUEUE_JSON_PATH as SUB15M_POL_QUEUE_PATH
+from detectors.sub15m_political_network import materialize_v22_sub15m_pol_queue
 from workbench.website_etl import DAEMON_STATE_PATH, SWEEP_LOG_JSONL, run_website_etl
 
 PID_FILE = REPORTS_DIR / "always_on_daemon.pid"
@@ -84,7 +87,7 @@ def _append_feed_event(event: dict[str, Any]) -> None:
 def _load_completed_award_ids() -> set[str]:
     """Return every award_identifier already adjudicated in Postgres, existing dossiers, or the sweep log."""
     done: set[str] = set()
-    awd_pat = re.compile(r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+)\b")
+    awd_pat = re.compile(r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+|V22_SUB15M_POL:[0-9]{9})\b")
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn, conn.cursor() as cur:
             cur.execute("SELECT award_identifier FROM suspect_packets WHERE award_identifier IS NOT NULL")
@@ -122,15 +125,54 @@ def _load_completed_award_ids() -> set[str]:
     return done
 
 
-def build_interleaved_candidate_queue(done_ids: set[str], *, overflow_limit: int = 120) -> list[dict[str, Any]]:
+def build_interleaved_candidate_queue(
+    done_ids: set[str],
+    *,
+    overflow_limit: int = 120,
+    allowed_pockets: set[str] | None = None,
+) -> list[dict[str, Any]]:
     """Build a fresh round-robin queue of unadjudicated high-signal leads across all blind pockets."""
+    def _want(p: str) -> bool:
+        return not allowed_pockets or p in allowed_pockets
+
+    # Top-priority pocket: Sub-$15M Politician & Multi-NGO Network leads (100% public records, zero FEC)
+    sub15m_bucket: list[dict[str, Any]] = []
+    if _want("sub15m_pol"):
+        if not SUB15M_POL_QUEUE_PATH.exists():
+            try:
+                materialize_v22_sub15m_pol_queue()
+            except Exception as exc:
+                print(f"[always-on] sub15m_pol materialization warning: {exc}", flush=True)
+        if SUB15M_POL_QUEUE_PATH.exists():
+            sub15m_rows = json.loads(SUB15M_POL_QUEUE_PATH.read_text(encoding="utf-8")).get("queue") or []
+            for r in sub15m_rows:
+                ein = str(r.get("ein") or "")
+                aid = f"V22_SUB15M_POL:{ein}"
+                if not ein or aid in done_ids:
+                    continue
+                ctrl_tag = " [Control]" if r.get("is_negative_control") else ""
+                sub15m_bucket.append(
+                    {
+                        "pocket": "sub15m_pol",
+                        "tag": f"AUTO_SUB15M_{ein[-4:]}",
+                        "detector_id": "v22_sub15m_pol_network_blind",
+                        "rule_family": "SUB15M_POLITICAL_NETWORK_ACCOUNTING",
+                        "sub15m_row": r,
+                        "is_negative_control": bool(r.get("is_negative_control")),
+                        "award_id": aid,
+                        "title": f"v2.2 Sub-$15M Governance & Network Audit: `{r.get('org_name') or ein}` ({ein}){ctrl_tag}",
+                        "fenced_local": False,
+                    }
+                )
+
     d02_path = REPORTS_DIR / "v20_d02_descope_and_outlay_report.json"
     if not d02_path.exists():
         materialize_v20_d02_descope_and_outlay_report()
     d02_json = json.loads(d02_path.read_text(encoding="utf-8")) if d02_path.exists() else {}
 
     outlay_bucket: list[dict[str, Any]] = []
-    for r in d02_json.get("outlayed_funds_overclaim_tier1_non_truncated") or []:
+    if _want("d02_outlay"):
+      for r in d02_json.get("outlayed_funds_overclaim_tier1_non_truncated") or []:
         aid = str(r.get("award_identifier") or "")
         if not aid or aid in done_ids:
             continue
@@ -147,7 +189,8 @@ def build_interleaved_candidate_queue(done_ids: set[str], *, overflow_limit: int
         )
 
     descope_bucket: list[dict[str, Any]] = []
-    for r in d02_json.get("fpds_option_ceiling_descope_rows") or []:
+    if _want("d02_descope"):
+      for r in d02_json.get("fpds_option_ceiling_descope_rows") or []:
         aid = str(r.get("award_identifier") or "")
         if not aid or aid in done_ids:
             continue
@@ -165,7 +208,7 @@ def build_interleaved_candidate_queue(done_ids: set[str], *, overflow_limit: int
 
     m3_bucket: list[dict[str, Any]] = []
     m3_path = REPORTS_DIR / "v19b_m3_stratified_queue.json"
-    if m3_path.exists():
+    if _want("m3_mature") and m3_path.exists():
         m3_rows = json.loads(m3_path.read_text(encoding="utf-8")).get("queue") or []
         for r in m3_rows:
             aid_v20 = f"V20A_M3:{r['grantor_ein']}->{r['grantee_ein']}"
@@ -188,7 +231,7 @@ def build_interleaved_candidate_queue(done_ids: set[str], *, overflow_limit: int
 
     m1_bucket: list[dict[str, Any]] = []
     m1_p = PARQUET_DIR / "state_registries" / "m1_vendor_self_dealing_ranked.parquet"
-    if m1_p.exists():
+    if _want("m1_sos") and m1_p.exists():
         try:
             m1_rep = materialize_v20_m1_local_table()
             for r in m1_rep.get("rows") or []:
@@ -214,24 +257,24 @@ def build_interleaved_candidate_queue(done_ids: set[str], *, overflow_limit: int
         except Exception:
             pass
 
-    # Interleave high-signal pockets: 2 outlay, 1 descope, 1 M3, 1 M1 per cycle
+    # Interleave high-signal pockets: sub15m_pol FIRST, then M3, M1, descope, outlay
     queue: list[dict[str, Any]] = []
     seen_q: set[str] = set()
-    i_out = i_des = i_m3 = i_m1 = 0
-    while i_out < len(outlay_bucket) or i_des < len(descope_bucket) or i_m3 < len(m3_bucket) or i_m1 < len(m1_bucket):
+    i_sub = i_out = i_des = i_m3 = i_m1 = 0
+    while (
+        i_sub < len(sub15m_bucket)
+        or i_out < len(outlay_bucket)
+        or i_des < len(descope_bucket)
+        or i_m3 < len(m3_bucket)
+        or i_m1 < len(m1_bucket)
+    ):
         for _ in range(2):
-            if i_out < len(outlay_bucket):
-                cand = outlay_bucket[i_out]
-                i_out += 1
+            if i_sub < len(sub15m_bucket):
+                cand = sub15m_bucket[i_sub]
+                i_sub += 1
                 if cand["award_id"] not in seen_q:
                     seen_q.add(cand["award_id"])
                     queue.append(cand)
-        if i_des < len(descope_bucket):
-            cand = descope_bucket[i_des]
-            i_des += 1
-            if cand["award_id"] not in seen_q:
-                seen_q.add(cand["award_id"])
-                queue.append(cand)
         if i_m3 < len(m3_bucket):
             cand = m3_bucket[i_m3]
             i_m3 += 1
@@ -244,10 +287,22 @@ def build_interleaved_candidate_queue(done_ids: set[str], *, overflow_limit: int
             if cand["award_id"] not in seen_q:
                 seen_q.add(cand["award_id"])
                 queue.append(cand)
+        if i_des < len(descope_bucket):
+            cand = descope_bucket[i_des]
+            i_des += 1
+            if cand["award_id"] not in seen_q:
+                seen_q.add(cand["award_id"])
+                queue.append(cand)
+        if i_out < len(outlay_bucket):
+            cand = outlay_bucket[i_out]
+            i_out += 1
+            if cand["award_id"] not in seen_q:
+                seen_q.add(cand["award_id"])
+                queue.append(cand)
 
-    # Overflow queue: next highest-dollar unadjudicated d02 termination leads (>= $5M)
+    # Overflow queue: next highest-dollar unadjudicated d02 termination leads (>= $5M) ONLY if requested
     d02_leads_p = PARQUET_DIR / "detector_leads" / "d02_termination_ledger_mismatch_leads.parquet"
-    if d02_leads_p.exists():
+    if overflow_limit > 0 and _want("d02_overflow") and d02_leads_p.exists():
         try:
             with memory_duckdb() as conn:
                 rows = conn.execute(
@@ -310,7 +365,10 @@ def process_one_blind_packet(
     state["current_packet"] = {"tag": tag, "pocket": pocket, "award_id": aid, "started_at": datetime.now(UTC).isoformat()}
     _write_daemon_state(state)
 
-    if pocket in ("d02_descope", "d02_outlay"):
+    if pocket == "sub15m_pol":
+        payload, anchor, sensitive, prior = build_sub15m_pol_packet_payload(item["sub15m_row"])
+        anchor_label = "TARGET_NGO_MEAN_ANNUAL_990_EXPENSE = 100.00"
+    elif pocket in ("d02_descope", "d02_outlay"):
         payload, anchor, sensitive, prior = _build_d02_packet_payload(aid, tag)
         anchor_label = "AWARD_PEAK_OR_CLAIMED_BASELINE = 100.00"
     elif pocket == "m3_mature":
@@ -470,6 +528,8 @@ def run_daemon(
     sleep_between_sec: int = 12,
     idle_poll_sec: int = 180,
     max_packets: int = 0,
+    allowed_pockets: set[str] | None = None,
+    d02_overflow_limit: int = 0,
 ) -> int:
     """Run the always-on blind sweep + live website ETL loop (max_packets=0 means infinite)."""
     if not _acquire_pid_lock():
@@ -505,7 +565,11 @@ def run_daemon(
         processed = 0
         while not _STOP_REQUESTED:
             done_ids = _load_completed_award_ids()
-            queue = build_interleaved_candidate_queue(done_ids)
+            queue = build_interleaved_candidate_queue(
+                done_ids,
+                overflow_limit=d02_overflow_limit,
+                allowed_pockets=allowed_pockets,
+            )
             state["queue_remaining"] = len(queue)
             if not queue:
                 state["status"] = "IDLE_WAITING_FOR_NEW_LEADS"
@@ -595,12 +659,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sleep-between", type=int, default=12, help="Cooldown seconds between packets")
     parser.add_argument("--idle-poll", type=int, default=180, help="Poll seconds when queue is exhausted")
     parser.add_argument("--max-packets", type=int, default=0, help="0 = always-on infinite loop; >0 = bounded batch")
+    parser.add_argument(
+        "--pockets",
+        default="",
+        help="Optional comma-separated pocket whitelist (e.g. 'sub15m_pol,m3_mature'). Empty = all active non-overflow pockets.",
+    )
+    parser.add_argument(
+        "--d02-overflow-limit",
+        type=int,
+        default=0,
+        help="Max repetitive d02 overflow awards to append (default 0 = paused).",
+    )
     args = parser.parse_args(argv)
+    pockets_set = {p.strip() for p in args.pockets.split(",") if p.strip()} or None
     return run_daemon(
         timeout_sec=args.timeout,
         sleep_between_sec=args.sleep_between,
         idle_poll_sec=args.idle_poll,
         max_packets=args.max_packets,
+        allowed_pockets=pockets_set,
+        d02_overflow_limit=args.d02_overflow_limit,
     )
 
 

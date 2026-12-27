@@ -62,6 +62,10 @@ _PROSE_MAGNITUDE_WORD_RE = re.compile(
 )
 _PROSE_MAGNITUDE_SUFFIX_RE = re.compile(r"\$\s*([0-9]+(?:\.[0-9]+)?)\s*([MBK])\b")
 _SOS_CHARTER_ID_RE = re.compile(r"\b(?:001t000000[A-Za-z0-9]{8}|000\d{7})\b")
+_FEC_LEAK_RE = re.compile(
+    r"\b(?:fec_total|fec_dem|fec_rep|super_pac|party_lean|actblue|winred|52\s*u\.?s\.?c)\b",
+    re.IGNORECASE,
+)
 
 
 class BlindingLeakageError(RuntimeError):
@@ -286,8 +290,14 @@ def _transform_obj(
                 "state_officer_name",
                 "person_or_agent_name",
                 "person_or_agent_name_norm",
+                "politician_name",
+                "lobbyist_name",
             ):
                 out[k_out] = reg.register(str(v), "OFFICER") if v else None
+            elif kl in ("agency_name", "committee_name"):
+                out[k_out] = reg.register(str(v), "AGENCY") if v else None
+            elif kl in ("party", "political_party"):
+                out[k_out] = "[REDACTED_PARTY]" if v else None
             elif kl in (
                 "phy_addr_norm",
                 "phy_line1",
@@ -362,6 +372,8 @@ def assert_zero_leakage(blind_dir: Path, forbidden_literals: list[str]) -> None:
             leaks.append(f"{fp.name}:UNSCALED_PROSE_MAGNITUDE")
         if _SOS_CHARTER_ID_RE.search(text):
             leaks.append(f"{fp.name}:UNSCRUBBED_SOS_CHARTER_ID")
+        if _FEC_LEAK_RE.search(text):
+            leaks.append(f"{fp.name}:FORBIDDEN_FEC_RECORD_LEAK")
     if leaks:
         raise BlindingLeakageError(f"Blinding leakage guard failed ({len(leaks)} hits): {leaks[:8]}")
 

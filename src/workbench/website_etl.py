@@ -45,6 +45,8 @@ def _esc(p: Path) -> str:
 def _classify_pocket(detector_id: str, slug: str, title: str) -> tuple[str, str]:
     """Return (pocket_key, short_tag) for a blind dossier."""
     blob = f"{detector_id} {slug} {title}".lower()
+    if "sub15m_pol" in blob or "sub-$15m" in blob:
+        return ("sub15m_pol", "Small-NGO Governance")
     if "descope" in blob or "option_ceiling" in blob:
         return ("d02_descope", "Unspent Cap")
     if "outlay" in blob:
@@ -141,6 +143,22 @@ def _build_reader_summary(
             )
         return headline, summary
 
+    if pocket == "sub15m_pol":
+        if conf_cnt == 3:
+            headline = f"{org_name}: Sub-$15M Nonprofit Audit & Governance Discrepancy Confirmed Blind ({anc_s})"
+            summary = (
+                f"All three blind review panels verified accounting, Single Audit, or insider-transaction "
+                f"discrepancies at {org_name} ({anc_s} annual scale) strictly from anonymized public filings."
+            )
+        else:
+            headline = f"{org_name}: Sub-$15M Governance & Audit Review ({conf_cnt}/3 Blind Panel)"
+            summary = (
+                f"Stripped of names, party ties, and dollar scale, our three blind panels audited public "
+                f"tax, Single Audit, and award filings for {org_name} ({anc_s} scale), concluding at "
+                f"{conf_cnt}/3 ({final_status.replace('_', ' ').lower()})."
+            )
+        return headline, summary
+
     if pocket == "forprofit_esop":
         headline = f"{org_name}: Private Contractor Retirement Stock & Contract Audit ({anc_s})"
         summary = (
@@ -177,9 +195,9 @@ def _parse_blind_dossier_md(path: Path) -> dict[str, Any] | None:
     m_tally = re.search(r"\*\*(?:Final\s+)?Tally:\*\*\s*`?(\d)/3`?", raw[:1200])
     if not m_tally:
         m_tally = re.search(r"\b(\d)/3\b", raw[:1000])
-    m_stat = re.search(r"\*\*(?:Final\s+)?Status:\*\*\s*`([^`]+)`", raw[:1200])
+    m_stat = re.search(r"\*\*(?:Final\s+(?:EQCR\s+)?)?Status:\*\*\s*`([^`]+)`", raw[:1400])
     if not m_stat:
-        m_stat = re.search(r"\*\*Routing\s+Outcome:\*\*\s*`([^`]+)`", raw[:1200])
+        m_stat = re.search(r"\*\*(?:3-Lab\s+)?Routing\s+Outcome:\*\*\s*`([^`]+)`", raw[:1400])
     if not m_anc:
         m_anc = re.search(r"\$([0-9]{1,3}(?:,[0-9]{3})+(?:\.\d{2})?)", raw[:1200])
 
