@@ -50,7 +50,9 @@ _EXACT_EIN_RE = re.compile(r"\b\d{2}-\d{7}\b")
 _PIID_FAIN_RE = re.compile(r"\b(?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Z0-9_-]+\b|\b(?:AID-[A-Z0-9-]+|720[A-Z0-9]{6,}|19AQMM[A-Z0-9]+)\b")
 _URL_RE = re.compile(r"https?://[^\s\"']+")
 _DOMAIN_RE = re.compile(r"\b[a-z0-9][a-z0-9-]{2,}\.(?:com|org|net|gov|edu|io)\b", re.IGNORECASE)
-_ACRONYM_PROJECT_RE = re.compile(r"\b(GHSC-PSM|GHFP-II|CEPPS|USAID|PEPFAR|USCCB)\b")
+_ACRONYM_PROJECT_RE = re.compile(
+    r"\b(GHSC-PSM|GHFP-II|CEPPS|USAID|PEPFAR|USCCB|WFP|UNICEF|UNHCR|UNDP|UNOPS|UNRWA|WHO|GAVI|FAO|IOM|OCHA|ICRC|IBRD|IDA|CBPF|WBTF|NED|PFSCM|IBTCI|JSI|FHI)\b"
+)
 _CURRENCY_LITERAL_RE = re.compile(r"\$\s*[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?")
 _RAW_LARGE_USD_IN_STR_RE = re.compile(
     r"(?:claimed_savings|net_obligated|cumulative_outlays|claimed_value|unliquidated)[^0-9\-]{1,12}([0-9]{6,}(?:\.[0-9]+)?)",
@@ -250,6 +252,8 @@ def _transform_obj(
                 out[k_out] = [reg.register(str(item), "EIN") for item in v if item]
             elif kl in ("uei", "prime_uei", "subawardee_uei", "sub_uei", "recipient_uei"):
                 out[k_out] = reg.register(str(v), "UEI") if v else None
+            elif kl in ("iati_org_ref", "reporting_org_canon_ref", "receiver_org_canon_ref", "provider_org_canon_ref", "publisher_slug"):
+                out[k_out] = reg.register(str(v), "PIO_ID") if v else None
             elif kl in ("cage", "duns", "canonical_entity_id", "object_id", "ack_id"):
                 out[k_out] = reg.register(str(v), "ID") if v else None
             elif kl in ("entity_id", "sos_entity_id", "charter_id", "dos_id", "dos_filing_id", "filing_id", "fei_ein"):
@@ -272,6 +276,10 @@ def _transform_obj(
                 "recipient_name",
                 "prime_name",
                 "subawardee_name",
+                "receiver_org_name",
+                "provider_org_name",
+                "dest_org_names",
+                "sub_name",
             ):
                 out[k_out] = reg.register(str(v), "ORG") if v else None
             elif kl in ("plan_name",):
@@ -322,6 +330,9 @@ def _transform_obj(
                 "parent_award_key",
                 "piid",
                 "fain",
+                "iati_identifier",
+                "subaward_number",
+                "prime_award_unique_key",
             ):
                 out[k_out] = reg.register(str(v), "AWARD") if v else None
             elif kl in ("xml_local_path", "local_path", "relative_path", "url", "entity_url"):

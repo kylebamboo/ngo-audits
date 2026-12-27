@@ -31,6 +31,7 @@ from typing import Any
 import psycopg
 
 from adjudicate.acp_client import default_three_lab_specs
+from adjudicate.cascade_d11_packet import build_cascade_packet_payload, build_d11_packet_payload
 from adjudicate.double_blind import BLIND_STAGE_DIR, PRIVATE_MAPS_DIR, blind_suspect_packet
 from adjudicate.fac_repeat_packet import build_fac_repeat_packet_payload
 from adjudicate.packets import compile_suspect_packet
@@ -59,6 +60,8 @@ from detectors.d12_repeat_audit_failures import QUEUE_JSON_PATH as FAC_REPEAT_QU
 from detectors.d12_repeat_audit_failures import run_d12_repeat_audit_failures
 from detectors.sub15m_political_network import QUEUE_JSON_PATH as SUB15M_POL_QUEUE_PATH
 from detectors.sub15m_political_network import materialize_v22_sub15m_pol_queue
+from detectors.v22_cascade_and_d11 import QUEUE_JSON_PATH as CASCADE_D11_QUEUE_PATH
+from detectors.v22_cascade_and_d11 import materialize_v22_cascade_and_d11_queues
 from workbench.website_etl import DAEMON_STATE_PATH, SWEEP_LOG_JSONL, run_website_etl
 
 PID_FILE = REPORTS_DIR / "always_on_daemon.pid"
@@ -90,7 +93,9 @@ def _append_feed_event(event: dict[str, Any]) -> None:
 def _load_completed_award_ids() -> set[str]:
     """Return every award_identifier already adjudicated in Postgres, existing dossiers, or the sweep log."""
     done: set[str] = set()
-    awd_pat = re.compile(r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+|V22_(?:SUB15M_POL|FAC_REPEAT):[0-9]{9})\b")
+    awd_pat = re.compile(
+        r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+|V22_(?:SUB15M_POL|FAC_REPEAT|CASCADE|D11):[A-Za-z0-9_-]+)\b"
+    )
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn, conn.cursor() as cur:
             cur.execute("SELECT award_identifier FROM suspect_packets WHERE award_identifier IS NOT NULL")
@@ -198,6 +203,58 @@ def build_interleaved_candidate_queue(
                     }
                 )
 
+    # Vein #2 (Sub-Award Localization & Beltway Rings) + Vein #4 (d11 Non-GAVI PIO Cascades)
+    cascade_bucket: list[dict[str, Any]] = []
+    d11_bucket: list[dict[str, Any]] = []
+    if _want("v22_cascade") or _want("v22_d11"):
+        if not CASCADE_D11_QUEUE_PATH.exists():
+            try:
+                materialize_v22_cascade_and_d11_queues()
+            except Exception as exc:
+                print(f"[always-on] cascade/d11 materialization warning: {exc}", flush=True)
+        if CASCADE_D11_QUEUE_PATH.exists():
+            cd_json = json.loads(CASCADE_D11_QUEUE_PATH.read_text(encoding="utf-8"))
+            if _want("v22_cascade"):
+                for r in cd_json.get("cascade_queue") or []:
+                    uei = str(r.get("uei") or "")
+                    aid = f"V22_CASCADE:{uei}"
+                    if not uei or aid in done_ids:
+                        continue
+                    ctrl_tag = " [Control]" if r.get("is_negative_control") else ""
+                    cascade_bucket.append(
+                        {
+                            "pocket": "v22_cascade",
+                            "tag": f"AUTO_CASC_{uei[-4:]}",
+                            "detector_id": "v22_subaward_localization_cascade_blind",
+                            "rule_family": "V2_SUBAWARD_LOCALIZATION_CASCADE",
+                            "cascade_row": r,
+                            "is_negative_control": bool(r.get("is_negative_control")),
+                            "award_id": aid,
+                            "title": f"v2.2 Sub-Award Localization & Pass-Through Audit: `{r.get('org_name') or uei}` ({uei}){ctrl_tag}",
+                            "fenced_local": False,
+                        }
+                    )
+            if _want("v22_d11"):
+                for r in cd_json.get("d11_queue") or []:
+                    iref = str(r.get("iati_org_ref") or "")
+                    aid = f"V22_D11:{iref}"
+                    if not iref or aid in done_ids:
+                        continue
+                    ctrl_tag = " [Control]" if r.get("is_negative_control") else ""
+                    d11_bucket.append(
+                        {
+                            "pocket": "v22_d11",
+                            "tag": f"AUTO_D11_{iref[-5:].replace('-', '')}",
+                            "detector_id": "v22_d11_multilateral_pio_cascade_blind",
+                            "rule_family": "V4_D11_MULTILATERAL_PIO_CASCADE",
+                            "d11_row": r,
+                            "is_negative_control": bool(r.get("is_negative_control")),
+                            "award_id": aid,
+                            "title": f"v2.2 Multilateral PIO Cascade & Transparency Audit: `{r.get('org_name') or iref}` ({iref}){ctrl_tag}",
+                            "fenced_local": bool(r.get("fenced_local")),
+                        }
+                    )
+
     d02_path = REPORTS_DIR / "v20_d02_descope_and_outlay_report.json"
     if not d02_path.exists():
         materialize_v20_d02_descope_and_outlay_report()
@@ -290,13 +347,15 @@ def build_interleaved_candidate_queue(
         except Exception:
             pass
 
-    # Interleave high-signal pockets: sub15m_pol & fac_repeat FIRST, then M3, M1, descope, outlay
+    # Interleave high-signal pockets: sub15m_pol, fac_repeat, v22_cascade, v22_d11 FIRST
     queue: list[dict[str, Any]] = []
     seen_q: set[str] = set()
-    i_sub = i_fac = i_out = i_des = i_m3 = i_m1 = 0
+    i_sub = i_fac = i_casc = i_d11 = i_out = i_des = i_m3 = i_m1 = 0
     while (
         i_sub < len(sub15m_bucket)
         or i_fac < len(fac_repeat_bucket)
+        or i_casc < len(cascade_bucket)
+        or i_d11 < len(d11_bucket)
         or i_out < len(outlay_bucket)
         or i_des < len(descope_bucket)
         or i_m3 < len(m3_bucket)
@@ -316,6 +375,18 @@ def build_interleaved_candidate_queue(
                 if cand["award_id"] not in seen_q:
                     seen_q.add(cand["award_id"])
                     queue.append(cand)
+        if i_casc < len(cascade_bucket):
+            cand = cascade_bucket[i_casc]
+            i_casc += 1
+            if cand["award_id"] not in seen_q:
+                seen_q.add(cand["award_id"])
+                queue.append(cand)
+        if i_d11 < len(d11_bucket):
+            cand = d11_bucket[i_d11]
+            i_d11 += 1
+            if cand["award_id"] not in seen_q:
+                seen_q.add(cand["award_id"])
+                queue.append(cand)
         if i_m3 < len(m3_bucket):
             cand = m3_bucket[i_m3]
             i_m3 += 1
@@ -412,6 +483,12 @@ def process_one_blind_packet(
     elif pocket == "fac_repeat":
         payload, anchor, sensitive, prior = build_fac_repeat_packet_payload(item["fac_row"])
         anchor_label = "ORG_TARGET_MEAN_ANNUAL_FEDERAL_AID_OBLIGATION = 100.00"
+    elif pocket == "v22_cascade":
+        payload, anchor, sensitive, prior = build_cascade_packet_payload(item["cascade_row"])
+        anchor_label = str(payload.get("anchor_definition") or "PRIME_CLEAN_DEDUP_SUBAWARDS = 100.00")
+    elif pocket == "v22_d11":
+        payload, anchor, sensitive, prior = build_d11_packet_payload(item["d11_row"])
+        anchor_label = "IATI_TOTAL_OUTFLOWS_TYPE3_PLUS_TYPE4 = 100.00"
     elif pocket in ("d02_descope", "d02_outlay"):
         payload, anchor, sensitive, prior = _build_d02_packet_payload(aid, tag)
         anchor_label = "AWARD_PEAK_OR_CLAIMED_BASELINE = 100.00"

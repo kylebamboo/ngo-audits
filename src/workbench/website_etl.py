@@ -45,6 +45,10 @@ def _esc(p: Path) -> str:
 def _classify_pocket(detector_id: str, slug: str, title: str) -> tuple[str, str]:
     """Return (pocket_key, short_tag) for a blind dossier."""
     blob = f"{detector_id} {slug} {title}".lower()
+    if "v22_cascade" in blob or "subaward_localization" in blob:
+        return ("v22_cascade", "Pass-Through Chain")
+    if "v22_d11" in blob or "multilateral_pio" in blob:
+        return ("v22_d11", "Multilateral Pass-Through")
     if "fac_repeat" in blob or "d12_" in blob or "repeat single audit" in blob:
         return ("fac_repeat", "Repeat Audit Warnings")
     if "sub15m_pol" in blob or "sub-$15m" in blob:
@@ -142,6 +146,38 @@ def _build_reader_summary(
             summary = (
                 f"Blind cross-check of co-located charity and for-profit filings ({org_name}, {anc_s} scale) "
                 f"concluded with {conf_cnt}/3 panels confirming a discrepancy ({final_status.replace('_', ' ').lower()})."
+            )
+        return headline, summary
+
+    if pocket == "v22_cascade":
+        if conf_cnt == 3:
+            headline = f"{org_name}: Sub-Award Pass-Through & Reporting Gap Confirmed Blind ({anc_s})"
+            summary = (
+                f"All three blind review panels verified sub-award concentration, geographic pass-through, or "
+                f"federal sub-award reporting discrepancies for {org_name} ({anc_s} scale)."
+            )
+        else:
+            headline = f"{org_name}: Sub-Award Pass-Through & Localization Review ({conf_cnt}/3)"
+            summary = (
+                f"Stripped of names and dollar size, our three blind panels audited sub-award chains and "
+                f"IRS 990 grant filings for {org_name} ({anc_s} scale), concluding at {conf_cnt}/3 "
+                f"({final_status.replace('_', ' ').lower()})."
+            )
+        return headline, summary
+
+    if pocket == "v22_d11":
+        if conf_cnt == 3:
+            headline = f"{org_name}: Multilateral Pass-Through & Opacity Confirmed Blind ({anc_s})"
+            summary = (
+                f"All three blind review panels verified multi-hop agency pass-through, unattributed outflows, "
+                f"or unlinked parked cash balances for {org_name} ({anc_s} scale)."
+            )
+        else:
+            headline = f"{org_name}: Multilateral Transparency & Pass-Through Review ({conf_cnt}/3)"
+            summary = (
+                f"Stripped of agency names and raw scale, our three blind panels audited international aid "
+                f"ledger flows for {org_name} ({anc_s} scale), concluding at {conf_cnt}/3 "
+                f"({final_status.replace('_', ' ').lower()})."
             )
         return headline, summary
 
