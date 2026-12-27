@@ -252,6 +252,12 @@ class CapacityAndNotchBunchingDetector(DetectorPlugin):
         p7_cols = {r[0] for r in duckdb_conn.execute("DESCRIBE v_d04_part7_officers").fetchall()}
         zip_expr = "substr(COALESCE(zip5, ''), 1, 3)" if "zip5" in p7_cols else "''"
         state_expr = "COALESCE(state, '')" if "state" in p7_cols else "''"
+        title_filter = (
+            "AND NOT REGEXP_MATCHES(UPPER(COALESCE(title, '')), "
+            "'FORMER|UNTIL|FROM|BEG|THRU|PART[- ]?YEAR|RESIGN|END|AS OF|AS ON|TO [0-9]')"
+            if "title" in p7_cols
+            else ""
+        )
 
         rows = duckdb_conn.execute(
             f"""
@@ -267,6 +273,7 @@ class CapacityAndNotchBunchingDetector(DetectorPlugin):
             WHERE person_name_norm IS NOT NULL
               AND length(person_name_norm) >= 5
               AND avg_hours_per_week > 0
+              {title_filter}
             """
         ).fetchall()
 
@@ -296,6 +303,10 @@ class CapacityAndNotchBunchingDetector(DetectorPlugin):
         leads: list[dict[str, Any]] = []
         for (pname, ty), clusters in grouped.items():
             if len(clusters) < 2:
+                continue
+            # Require paid compensation at >= 2 unrelated clusters so volunteer/mid-year transitions don't false-positive.
+            paid_clusters = sum(1 for c in clusters.values() if c["comp"] > 0.0)
+            if paid_clusters < 2:
                 continue
             total_unrelated_hrs = sum(c["max_hrs"] for c in clusters.values())
             if total_unrelated_hrs <= self.max_weekly_hours:

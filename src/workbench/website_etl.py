@@ -65,7 +65,9 @@ def _classify_pocket(detector_id: str, slug: str, title: str) -> tuple[str, str]
         return ("d10_hybrid", "Shared HQ")
     if "forprofit" in blob or "esop" in blob or "erisa" in blob:
         return ("forprofit_esop", "Contractor ESOP")
-    if "d01" in blob or "overhead" in blob:
+    if "d04" in blob or "notch" in blob or "single-audit threshold" in blob:
+        return ("d04_notch", "Audit Threshold")
+    if "d01" in blob or "overhead" in blob or "field-spend" in blob:
         return ("d01_overhead", "Overhead Spike")
     if "d05" in blob or "clone" in blob:
         return ("d05_clone", "Copied Return")
@@ -219,6 +221,37 @@ def _build_reader_summary(
             f"Cross-check of federal contract records and Department of Labor Form 5500 employee retirement stock filings "
             f"for {org_name} ({anc_s} exposure) concluded at {conf_cnt}/3 ({final_status.replace('_', ' ').lower()})."
         )
+        return headline, summary
+
+    if pocket == "d04_notch":
+        if conf_cnt == 3:
+            headline = f"{org_name}: Missing Single Audit or $750K Audit-Cliff Pattern Confirmed Blind"
+            summary = (
+                f"All three blind review panels verified a federal Single Audit gap, multi-year $750K threshold "
+                f"bunching, or rapid capacity shock at {org_name} strictly from anonymized public filings."
+            )
+        else:
+            headline = f"{org_name}: Single-Audit Threshold & Capacity Review ({conf_cnt}/3 Blind Panel)"
+            summary = (
+                f"Stripped of names, our three blind panels checked federal grant vs. contract status and annual "
+                f"Single Audit thresholds for {org_name}, concluding at {conf_cnt}/3 ({final_status.replace('_', ' ').lower()})."
+            )
+        return headline, summary
+
+    if pocket == "d01_overhead":
+        if conf_cnt == 3:
+            headline = f"{org_name}: Rising Headquarters Overhead vs. Field Spend Confirmed Blind ({anc_s}/yr)"
+            summary = (
+                f"All three blind review panels verified a sustained post-2019 rise in headquarters overhead or "
+                f"outside consulting fees relative to direct fieldwork at {org_name} ({anc_s} annual scale)."
+            )
+        else:
+            headline = f"{org_name}: Overhead vs. Field-Spend Trajectory Review ({conf_cnt}/3 Blind Panel)"
+            summary = (
+                f"Stripped of names and dollar size, our three blind panels audited multi-year Form 990 overhead "
+                f"ratios and foreign fieldwork filings for {org_name} ({anc_s} scale), concluding at {conf_cnt}/3 "
+                f"({final_status.replace('_', ' ').lower()})."
+            )
         return headline, summary
 
     headline = f"{org_name}: Blind 3-Lab Public-Record Audit ({anc_s})"

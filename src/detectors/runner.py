@@ -356,7 +356,7 @@ def run_live_m3_tournament(
             """
         )
 
-        # ---- d04 views: Actual outlays / 3-yr rolling avg obligations (<=2024), FAC filers, scoped 1e, Part VII, Sched R ----
+        # ---- d04 views: Annualized assistance outlays / 3-yr rolling avg obligations (<=2024), FAC filers, scoped 1e, Part VII, Sched R ----
         conn.execute(
             f"""
             CREATE TEMP VIEW v_d04_federal_outlays AS
@@ -364,15 +364,20 @@ def run_live_m3_tournament(
                 SELECT
                     recipient_uei AS uei,
                     max_fiscal_year AS fiscal_year,
-                    SUM(CAST(cumulative_outlays AS DOUBLE)) AS reported_outlays
+                    -- Annualize multi-year cumulative outlays across active award span (prevents dumping 5yr lifetime outlays into final FY!)
+                    SUM(
+                        CAST(cumulative_outlays AS DOUBLE) /
+                        GREATEST(1.0, CAST(COALESCE(max_fiscal_year, 2024) - COALESCE(min_fiscal_year, max_fiscal_year, 2024) + 1 AS DOUBLE))
+                    ) AS reported_outlays
                 FROM (
-                    SELECT recipient_uei, max_fiscal_year, cumulative_outlays, outlay_status
+                    SELECT generated_unique_award_id, recipient_uei, min_fiscal_year, max_fiscal_year, cumulative_outlays, outlay_status
                     FROM read_parquet('{esc_norm}/awards_child_orders.parquet')
                     UNION ALL
-                    SELECT recipient_uei, max_fiscal_year, cumulative_outlays, outlay_status
+                    SELECT generated_unique_award_id, recipient_uei, min_fiscal_year, max_fiscal_year, cumulative_outlays, outlay_status
                     FROM read_parquet('{esc_norm}/awards_standalone.parquet')
                 )
                 WHERE outlay_status = 'REPORTED_NONZERO'
+                  AND generated_unique_award_id LIKE 'ASST_%'
                   AND max_fiscal_year BETWEEN 2019 AND 2024
                   AND recipient_uei IS NOT NULL
                 GROUP BY recipient_uei, max_fiscal_year
@@ -384,6 +389,7 @@ def run_live_m3_tournament(
                     SUM(COALESCE(federal_action_obligation, 0.0)) AS yr_ob
                 FROM read_parquet('{esc_prime}', union_by_name=true)
                 WHERE fiscal_year BETWEEN 2017 AND 2024
+                  AND generated_unique_award_id LIKE 'ASST_%'
                   AND recipient_uei IS NOT NULL
                 GROUP BY recipient_uei, fiscal_year
             ),
@@ -441,6 +447,7 @@ def run_live_m3_tournament(
                     p.ein,
                     p.tax_year,
                     p.person_name_norm,
+                    p.title,
                     p.avg_hours_per_week,
                     p.reportable_comp_org,
                     c.zip5,
