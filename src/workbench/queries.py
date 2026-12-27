@@ -1105,6 +1105,8 @@ def get_org_people_cross_section(
 
         people.append(
             {
+                "fl_key": str(fl_k),
+                "middle_initial": str(mi) if mi else None,
                 "name": _clean_org_display(cname),
                 "role_title": _clean_org_display(rtitle) or str(rtitle or ""),
                 "role_tier": str(rtier),
@@ -1123,6 +1125,55 @@ def get_org_people_cross_section(
             }
         )
 
+    # Enrich each leader with multi-year aggregate reported pay at this EIN from IRS 990 Part VII
+    p7_files = list((parquet_root / "irs990").glob("year=*/irs990_schedules_part7.parquet"))
+    if p7_files and people:
+        p7_glob = _esc(parquet_root / "irs990" / "year=*" / "irs990_schedules_part7.parquet")
+        with memory_duckdb() as conn:
+            p7_rows = conn.execute(
+                f"""
+                SELECT tax_year, person_name_norm,
+                       MAX(COALESCE(reportable_comp_org, 0.0)) AS org_c,
+                       MAX(COALESCE(reportable_comp_related, 0.0)) AS rel_c,
+                       MAX(COALESCE(other_comp, 0.0)) AS oth_c
+                FROM read_parquet('{p7_glob}', union_by_name=true)
+                WHERE ein = ? AND person_name_norm IS NOT NULL
+                GROUP BY 1, 2
+                """,
+                [clean],
+            ).fetchall()
+        # Deduplicate per (fl_key, tax_year) in case of name/title variants in the same filing year
+        by_fl_yr: dict[tuple[str, int], tuple[float, float, float]] = {}
+        for ty, pnm, oc, rc, otc in p7_rows:
+            fl_p, _mi_p, _cc_p = _normalize_person_fl_and_mi(pnm)
+            if not fl_p or ty is None:
+                continue
+            k = (fl_p, int(ty))
+            prev = by_fl_yr.get(k, (0.0, 0.0, 0.0))
+            by_fl_yr[k] = (max(prev[0], float(oc or 0.0)), max(prev[1], float(rc or 0.0)), max(prev[2], float(otc or 0.0)))
+        agg_by_fl: dict[str, dict[str, Any]] = {}
+        for (fl_p, _ty), (oc, rc, otc) in by_fl_yr.items():
+            rec = agg_by_fl.setdefault(fl_p, {"direct": 0.0, "related": 0.0, "other": 0.0, "years": 0})
+            rec["direct"] += oc
+            rec["related"] += rc
+            rec["other"] += otc
+            rec["years"] += 1
+        for p in people:
+            rec = agg_by_fl.get(p["fl_key"])
+            if rec:
+                tot = rec["direct"] + rec["related"] + rec["other"]
+                p["org_aggregate_pay_usd"] = round(tot, 2)
+                p["org_direct_pay_usd"] = round(rec["direct"], 2)
+                p["org_related_pay_usd"] = round(rec["related"], 2)
+                p["org_other_comp_usd"] = round(rec["other"], 2)
+                p["org_filing_years"] = rec["years"]
+            else:
+                p["org_aggregate_pay_usd"] = round(max(p["max_comp_org"], p["max_comp_related"]), 2)
+                p["org_direct_pay_usd"] = round(p["max_comp_org"], 2)
+                p["org_related_pay_usd"] = round(p["max_comp_related"], 2)
+                p["org_other_comp_usd"] = 0.0
+                p["org_filing_years"] = 1 if p.get("min_year") else 0
+
     # Sort highest-connected, FEC PAC/Super PAC donors & C-suite leaders first
     people.sort(
         key=lambda p: (
@@ -1132,7 +1183,7 @@ def get_org_people_cross_section(
             p["role_tier"] == "C_SUITE",
             p["other_ngo_count"],
             float((p["political_giving"] or {}).get("total_usd") or 0.0),
-            p["max_comp_org"],
+            float(p.get("org_aggregate_pay_usd") or p["max_comp_org"]),
         ),
         reverse=True,
     )
@@ -1756,8 +1807,744 @@ def get_ngo_capture_curve(ein: str, *, parquet_root: Path = PARQUET_DIR) -> dict
     return {"ein": clean, "org_name": org_name, "series": series}
 
 
-def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> dict[str, Any]:
-    """Build Cytoscape.js nodes & edges for an EIN or UEI (Agencies -> Awards -> NGO -> Sched R / Sched I / Part VII)."""
+_NON_PERSON_RE_PY = re.compile(
+    r"\b(LLC|LLP|INC|CORP|CORPORATION|COMPANY|FOUNDATION|TRUST|TRUSTEES|BANK|PARTNERS|GROUP|ASSOC|ASSOCIATION|"
+    r"UNIVERSITY|COLLEGE|INSTITUTE|COUNCIL|COMMITTEE|BOARD|DIRECTORS|VACANT|REDACTED|UNKNOWN|NONE|VARIOUS|"
+    r"SEE SCHEDULE|SCHEDULE O|NOT APPLICABLE|SERVICES|HOLDINGS|MANAGEMENT|CAPITAL|VENTURES|SYSTEMS|SOLUTIONS|"
+    r"ENTERPRISES|CONSULTING|INTERNATIONAL|NATIONAL|GLOBAL|AMERICA|AMERICAN|CENTER|HOSPITAL|HEALTH|CLINIC|"
+    r"CHURCH|MINISTRIES|SOCIETY|FEDERATION|NETWORK|COALITION|ALLIANCE|PROJECT|PROGRAM|FUND|AGENCY|DEPARTMENT|"
+    r"GOVERNMENT|SECRETARY|TREASURER|PRESIDENT|DIRECTOR|CHAIRMAN|OFFICER|MEMBER|AGENT|REGISTERED)\b"
+)
+_LEADING_TITLE_RE = re.compile(
+    r"^(?:MR|MS|MRS|MISS|DR|HON|AMB|AMBASSADOR|GEN|GENERAL|COL|REV|PROF|SEN|REP|GOV|SIR|LADY|THE HONORABLE)\s+"
+)
+_TRAILING_NOTE_RE = re.compile(
+    r"\s+(?:THRU|THROUGH|UNTIL|RESIGNED|RETIRED|TERM|TERMINATED|DECEASED|FORMER|AS OF|EFF|EFFECTIVE|FROM|"
+    r"STARTED|LEFT|SEE NOTE|SEE SCH|BOARD DIRECTOR|BOARD CHAIR).*$"
+)
+_TRAILING_SUFFIX_RE = re.compile(
+    r"\s+(?:PHD|PH D|MD|M D|JD|J D|CPA|ESQ|MBA|RN|MPH|MPA|DDS|DO|DVM|CFA|CFP|JR|SR|II|III|IV|V|RET|USN|USA|"
+    r"USAF|PE|FACHE|FACS|FAAN|MSW|LCSW|EDD|PSY D|PSYD)$"
+)
+_COMMA_SUFFIX_RE = re.compile(
+    r"^(?:JR|SR|II|III|IV|PHD|MD|JD|CPA|ESQ|MBA|RN|MPH|MPA|DDS|DO|RET)\.?$"
+)
+
+
+def _normalize_person_fl_and_mi(raw: str | None) -> tuple[str, str | None, str]:
+    """Normalize a raw person name into (fl_key, middle_initial, clean_upper_name).
+
+    Returns ('', None, '') for non-person boilerplate (e.g. 'SEE SCHEDULE O', 'VACANT', corporate names).
+    """
+    s = str(raw or "").upper().strip()
+    if not s:
+        return "", None, ""
+    s = re.sub(r"\([^)]*\)|\"[^\"]*\"", " ", s)
+    s = re.sub(r"\b([OD])['’]([A-Z])", r"\1\2", s)
+    if "," in s:
+        left, right = s.split(",", 1)
+        if left.strip() and right.strip() and not _COMMA_SUFFIX_RE.match(right.strip()):
+            s = f"{right.strip()} {left.strip()}"
+    s = re.sub(r"[^A-Z ]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    for _ in range(2):
+        s = _LEADING_TITLE_RE.sub("", s).strip()
+    s = _TRAILING_NOTE_RE.sub("", s).strip()
+    for _ in range(2):
+        s = _TRAILING_SUFFIX_RE.sub("", s).strip()
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s or _NON_PERSON_RE_PY.search(s):
+        return "", None, ""
+    parts = [p for p in s.split(" ") if p]
+    if len(parts) < 2 or len(parts[0]) < 2 or len(parts[-1]) < 2:
+        return "", None, ""
+    fl_key = f"{parts[0]} {parts[-1]}"
+    mi = parts[1][0] if len(parts) >= 3 and len(parts[1]) >= 1 else None
+    return fl_key, mi, s
+
+
+def _resolve_ein_names_and_aid(
+    conn: Any,
+    eins: list[str],
+    *,
+    parquet_root: Path,
+) -> tuple[dict[str, str], dict[str, float]]:
+    """Resolve clean org names and 2026-USD federal aid exposure for a batch of 9-digit EINs."""
+    clean_eins = sorted({e for e in eins if re.fullmatch(r"\d{9}", str(e or ""))})
+    if not clean_eins:
+        return {}, {}
+    ph = ",".join(["?"] * len(clean_eins))
+    names: dict[str, str] = {}
+    aid_by_ein: dict[str, float] = {}
+    bmf_p = parquet_root / "irs_eo_bmf.parquet"
+    norm_dir = parquet_root / "normalized"
+    cw_p = norm_dir / "entity_crosswalk.parquet"
+    sa_p = norm_dir / "awards_standalone.parquet"
+    ch_p = norm_dir / "awards_child_orders.parquet"
+
+    if bmf_p.exists():
+        for e, nm in conn.execute(
+            f"SELECT ein, MAX(org_name) FROM read_parquet('{_esc(bmf_p)}') WHERE ein IN ({ph}) GROUP BY 1",
+            clean_eins,
+        ).fetchall():
+            if e and nm:
+                names[str(e)] = _clean_org_display(str(nm)) or str(nm)
+    if cw_p.exists():
+        for e, nm in conn.execute(
+            f"SELECT ein, MAX(canonical_name_norm) FROM read_parquet('{_esc(cw_p)}') WHERE ein IN ({ph}) GROUP BY 1",
+            clean_eins,
+        ).fetchall():
+            if e and nm and str(e) not in names:
+                names[str(e)] = _clean_org_display(str(nm)) or str(nm)
+    if cw_p.exists() and sa_p.exists() and ch_p.exists():
+        for e, tot in conn.execute(
+            f"""
+            WITH cw AS (
+                SELECT DISTINCT ein, UPPER(uei) AS uei
+                FROM read_parquet('{_esc(cw_p)}')
+                WHERE ein IN ({ph}) AND uei IS NOT NULL
+            ),
+            awds AS (
+                SELECT UPPER(recipient_uei) AS uei, CAST(COALESCE(net_obligated_const_2026, 0.0) AS DOUBLE) AS ob26
+                FROM read_parquet('{_esc(sa_p)}')
+                WHERE UPPER(recipient_uei) IN (SELECT uei FROM cw)
+                UNION ALL
+                SELECT UPPER(recipient_uei) AS uei, CAST(COALESCE(net_obligated_const_2026, 0.0) AS DOUBLE) AS ob26
+                FROM read_parquet('{_esc(ch_p)}')
+                WHERE UPPER(recipient_uei) IN (SELECT uei FROM cw)
+            )
+            SELECT cw.ein, SUM(COALESCE(a.ob26, 0.0))
+            FROM cw LEFT JOIN awds a USING (uei)
+            GROUP BY 1
+            """,
+            clean_eins,
+        ).fetchall():
+            if e:
+                aid_by_ein[str(e)] = float(tot or 0.0)
+    return names, aid_by_ein
+
+
+def get_person_payment_aggregate(
+    name_or_fl: str,
+    *,
+    middle_initial: str | None = None,
+    candidate_eins: list[str] | None = None,
+    parquet_root: Path = PARQUET_DIR,
+) -> dict[str, Any]:
+    """Compute deduplicated multi-year aggregate IRS 990 Part VII compensation for a person across all charities.
+
+    Anti-double-counting per tax year:
+      - Direct pay from distinct EINs (`reportable_comp_org`) is summed across distinct employers.
+      - Related-org pay (`reportable_comp_related`) reported by sister charities is deduplicated against
+        both direct pay and sibling filings (`max(sum_org, max(org + rel))`), preventing sister 990s from
+        counting the same executive paycheck multiple times in one year.
+      - Other compensation / benefits (`other_comp`) is similarly deduplicated per year.
+    """
+    fl_key, mi_in, clean_up = _normalize_person_fl_and_mi(name_or_fl)
+    target_mi = (middle_initial or mi_in or "").strip().upper()[:1] or None
+    empty_res: dict[str, Any] = {
+        "fl_key": fl_key,
+        "middle_initial": target_mi,
+        "display_name": _clean_org_display(clean_up or name_or_fl) or str(name_or_fl or ""),
+        "total_reported_pay_usd": 0.0,
+        "direct_org_pay_usd": 0.0,
+        "related_org_pay_usd": 0.0,
+        "other_benefits_usd": 0.0,
+        "peak_annual_pay_usd": 0.0,
+        "peak_year": None,
+        "filing_years_count": 0,
+        "paid_years_count": 0,
+        "min_year": None,
+        "max_year": None,
+        "deduped_sister_filings_total": 0,
+        "common_name_warning": False,
+        "by_org": [],
+        "by_year": [],
+    }
+    if not fl_key:
+        return empty_res
+
+    p7_files = list((parquet_root / "irs990").glob("year=*/irs990_schedules_part7.parquet"))
+    if not p7_files:
+        return empty_res
+    p7_glob = _esc(parquet_root / "irs990" / "year=*" / "irs990_schedules_part7.parquet")
+    first_tok, last_tok = fl_key.split(" ", 1)
+
+    with memory_duckdb() as conn:
+        if candidate_eins:
+            ce = sorted({e for e in candidate_eins if re.fullmatch(r"\d{9}", str(e or ""))})
+            if ce:
+                ph = ",".join(["?"] * len(ce))
+                raw_rows = conn.execute(
+                    f"""
+                    SELECT ein, tax_year, person_name_norm, title,
+                           COALESCE(reportable_comp_org, 0.0),
+                           COALESCE(reportable_comp_related, 0.0),
+                           COALESCE(other_comp, 0.0)
+                    FROM read_parquet('{p7_glob}', union_by_name=true)
+                    WHERE ein IN ({ph})
+                      AND REPLACE(REPLACE(UPPER(COALESCE(person_name_norm, '')), '''', ''), '’', '') LIKE ? ESCAPE '\\'
+                    """,
+                    [*ce, f"%{_escape_sql_like(last_tok)}%"],
+                ).fetchall()
+            else:
+                raw_rows = []
+        else:
+            raw_rows = conn.execute(
+                f"""
+                SELECT ein, tax_year, person_name_norm, title,
+                       COALESCE(reportable_comp_org, 0.0),
+                       COALESCE(reportable_comp_related, 0.0),
+                       COALESCE(other_comp, 0.0)
+                FROM read_parquet('{p7_glob}', union_by_name=true)
+                WHERE REPLACE(REPLACE(UPPER(COALESCE(person_name_norm, '')), '''', ''), '’', '') LIKE ? ESCAPE '\\'
+                  AND REPLACE(REPLACE(UPPER(COALESCE(person_name_norm, '')), '''', ''), '’', '') LIKE ? ESCAPE '\\'
+                """,
+                [f"%{_escape_sql_like(last_tok)}%", f"%{_escape_sql_like(first_tok)}%"],
+            ).fetchall()
+
+        # Strict Python-level normalization & middle-initial compatibility filter
+        # Deduplicate per (ein, tax_year) across amendments/duplicate filings
+        org_yr: dict[tuple[str, int], dict[str, Any]] = {}
+        best_disp = empty_res["display_name"]
+        for ein_r, ty_r, pnm_r, title_r, oc, rc, otc in raw_rows:
+            if not ein_r or ty_r is None:
+                continue
+            row_fl, row_mi, row_clean = _normalize_person_fl_and_mi(pnm_r)
+            if row_fl != fl_key:
+                continue
+            if target_mi and row_mi and row_mi != target_mi:
+                continue
+            if len(row_clean) > len(best_disp):
+                best_disp = _clean_org_display(row_clean) or best_disp
+            key = (str(ein_r), int(ty_r))
+            cur = org_yr.get(key)
+            oc_f, rc_f, otc_f = float(oc or 0.0), float(rc or 0.0), float(otc or 0.0)
+            t_clean = str(title_r or "").strip()
+            if cur is None:
+                org_yr[key] = {"org_c": oc_f, "rel_c": rc_f, "oth_c": otc_f, "title": t_clean}
+            else:
+                cur["org_c"] = max(cur["org_c"], oc_f)
+                cur["rel_c"] = max(cur["rel_c"], rc_f)
+                cur["oth_c"] = max(cur["oth_c"], otc_f)
+                if t_clean and (not cur["title"] or len(t_clean) > len(cur["title"])):
+                    cur["title"] = t_clean
+
+        matched_eins = sorted({e for (e, _ty) in org_yr})
+        if not matched_eins:
+            return empty_res
+        ein_names, ein_aid = _resolve_ein_names_and_aid(conn, matched_eins, parquet_root=parquet_root)
+
+    common_name_warn = (not target_mi) and len(matched_eins) > 15
+
+    # Group by tax_year for deduplicated annual aggregate compensation
+    by_yr_raw: dict[int, list[tuple[str, dict[str, Any]]]] = {}
+    by_org_raw: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for (ein_k, ty_k), rec in org_yr.items():
+        by_yr_raw.setdefault(ty_k, []).append((ein_k, rec))
+        by_org_raw.setdefault(ein_k, []).append((ty_k, rec))
+
+    by_year: list[dict[str, Any]] = []
+    tot_pay = tot_direct = tot_rel = tot_oth = 0.0
+    peak_pay = 0.0
+    peak_year: int | None = None
+    paid_years = 0
+    deduped_total = 0
+
+    for ty in sorted(by_yr_raw.keys(), reverse=True):
+        entries = by_yr_raw[ty]
+        direct_sum = sum(r["org_c"] for _, r in entries)
+        max_single_rep = max((r["org_c"] + r["rel_c"] for _, r in entries), default=0.0)
+        reportable_yr = max(direct_sum, max_single_rep)
+        rel_inc_yr = max(0.0, reportable_yr - direct_sum)
+        direct_oth_sum = sum(r["oth_c"] for _, r in entries if r["org_c"] > 0)
+        max_oth = max((r["oth_c"] for _, r in entries), default=0.0)
+        other_yr = max(direct_oth_sum, max_oth)
+        total_yr = reportable_yr + other_yr
+
+        # Count sister filings whose related-org figure overlapped with direct pay or another sister filing
+        rel_filings = sum(1 for _, r in entries if r["rel_c"] > 0)
+        deduped_yr = 0
+        if rel_filings > 0:
+            if direct_sum >= max_single_rep and direct_sum > 0:
+                deduped_yr = rel_filings
+            elif rel_filings > 1:
+                deduped_yr = rel_filings - 1
+        deduped_total += deduped_yr
+
+        paying_orgs = []
+        for e_k, r in sorted(entries, key=lambda x: x[1]["org_c"] + x[1]["rel_c"] + x[1]["oth_c"], reverse=True):
+            if r["org_c"] + r["rel_c"] + r["oth_c"] > 0:
+                nm = ein_names.get(e_k, e_k)
+                tag = "direct" if r["org_c"] > 0 else "via related org"
+                paying_orgs.append(f"{nm} ({tag})")
+
+        tot_pay += total_yr
+        tot_direct += direct_sum
+        tot_rel += rel_inc_yr
+        tot_oth += other_yr
+        if total_yr > 0:
+            paid_years += 1
+        if total_yr > peak_pay:
+            peak_pay = total_yr
+            peak_year = ty
+
+        by_year.append(
+            {
+                "tax_year": ty,
+                "total_usd": round(total_yr, 2),
+                "total_label": format_human_usd(total_yr) if total_yr > 0 else "$0",
+                "direct_usd": round(direct_sum, 2),
+                "related_usd": round(rel_inc_yr, 2),
+                "other_usd": round(other_yr, 2),
+                "paying_orgs": paying_orgs[:4],
+                "org_count": len(entries),
+                "deduped_sister_filings": deduped_yr,
+            }
+        )
+
+    by_org: list[dict[str, Any]] = []
+    for ein_k, yr_list in by_org_raw.items():
+        yr_list.sort(key=lambda x: x[0], reverse=True)
+        yrs_only = [y for y, _ in yr_list]
+        d_sum = sum(r["org_c"] for _, r in yr_list)
+        r_sum = sum(r["rel_c"] for _, r in yr_list)
+        o_sum = sum(r["oth_c"] for _, r in yr_list)
+        org_tot = d_sum + r_sum + o_sum
+        peak_org_yr = max((r["org_c"] + r["rel_c"] + r["oth_c"] for _, r in yr_list), default=0.0)
+        latest_title = next((r["title"] for _, r in yr_list if r["title"]), "")
+        aid_v = float(ein_aid.get(ein_k, 0.0))
+        by_org.append(
+            {
+                "ein": ein_k,
+                "org_name": ein_names.get(ein_k, ein_k),
+                "role_title": _clean_org_display(latest_title) or latest_title or "Officer / Board",
+                "min_year": min(yrs_only),
+                "max_year": max(yrs_only),
+                "years_count": len(yrs_only),
+                "direct_pay_usd": round(d_sum, 2),
+                "related_pay_usd": round(r_sum, 2),
+                "other_comp_usd": round(o_sum, 2),
+                "org_reported_total_usd": round(org_tot, 2),
+                "org_reported_total_label": format_human_usd(org_tot) if org_tot > 0 else "Unpaid / $0",
+                "peak_annual_usd": round(peak_org_yr, 2),
+                "usaid_usd_2026": round(aid_v, 2),
+                "usaid_label": format_human_usd(aid_v) if aid_v > 0 else "Non-USAID NGO",
+                "is_usaid_funded": aid_v >= 1_000_000.0,
+            }
+        )
+    by_org.sort(
+        key=lambda x: (x["org_reported_total_usd"] > 0, x["usaid_usd_2026"], x["org_reported_total_usd"], x["max_year"]),
+        reverse=True,
+    )
+
+    all_yrs = sorted(by_yr_raw.keys())
+    return {
+        "fl_key": fl_key,
+        "middle_initial": target_mi,
+        "display_name": best_disp,
+        "total_reported_pay_usd": round(tot_pay, 2),
+        "total_reported_pay_label": format_human_usd(tot_pay) if tot_pay > 0 else "$0 / Unpaid",
+        "direct_org_pay_usd": round(tot_direct, 2),
+        "related_org_pay_usd": round(tot_rel, 2),
+        "other_benefits_usd": round(tot_oth, 2),
+        "peak_annual_pay_usd": round(peak_pay, 2),
+        "peak_year": peak_year,
+        "filing_years_count": len(all_yrs),
+        "paid_years_count": paid_years,
+        "min_year": all_yrs[0] if all_yrs else None,
+        "max_year": all_yrs[-1] if all_yrs else None,
+        "deduped_sister_filings_total": deduped_total,
+        "common_name_warning": common_name_warn,
+        "by_org": by_org,
+        "by_year": by_year,
+    }
+
+
+def get_person_ground_zero_breakout(
+    name_or_fl: str,
+    *,
+    context_ein: str | None = None,
+    include_stage1c: bool = False,
+    parquet_root: Path = PARQUET_DIR,
+) -> dict[str, Any]:
+    """Build a top-down breakout payload with a single person as Ground Zero.
+
+    Public mode (`include_stage1c=False`): uses public IRS Form 990 Part VII filings only
+    (deduplicated aggregate multi-year pay + every connected charity/NGO).
+    Loopback mode (`include_stage1c=True`): adds full 9-ledger cross-sector ties (companies,
+    FFATA pay, Schedule L insider deals, Senate LDA lobbying, OPM/Congress gov ties, FEC giving,
+    and Wikidata/POI kinship links).
+    """
+    fl_key, mi_in, clean_up = _normalize_person_fl_and_mi(name_or_fl)
+    clean_ctx = re.sub(r"[^0-9]", "", str(context_ein or ""))
+    if len(clean_ctx) != 9:
+        clean_ctx = ""
+
+    if not fl_key:
+        return {
+            "mode": "person",
+            "found": False,
+            "stage1c_included": include_stage1c,
+            "ground_zero": {
+                "fl_key": "",
+                "display_name": str(name_or_fl or "Unknown"),
+                "middle_initial": None,
+                "year_span": "",
+                "total_ngos": 0,
+                "other_ngos_count": 0,
+                "usaid_ngos_count": 0,
+                "combined_ngo_aid_usd": 0.0,
+                "combined_ngo_aid_label": "$0",
+                "common_name_warning": False,
+                "poi_node_id": None,
+                "wikipedia_url": None,
+            },
+            "payments": {},
+            "connected_ngos": [],
+            "cross_sector": {
+                "companies": [],
+                "lobbying": [],
+                "government": [],
+                "schedule_l_deals": [],
+                "political_giving": None,
+                "poi_kinship": [],
+            },
+        }
+
+    target_mi = mi_in
+    candidate_eins: list[str] | None = None
+    stage1c_ngos: dict[str, dict[str, Any]] = {}
+    companies: list[dict[str, Any]] = []
+    lobbying: list[dict[str, Any]] = []
+    government: list[dict[str, Any]] = []
+    schedule_l_deals: list[dict[str, Any]] = []
+    pol_giving: dict[str, Any] | None = None
+    poi_kinship: list[dict[str, Any]] = []
+    poi_node_id: str | None = None
+    wiki_url: str | None = None
+    best_name = _clean_org_display(clean_up or name_or_fl) or fl_key
+    ffata_pay_usd = 0.0
+    sched_l_total_usd = 0.0
+    lobby_total_usd = 0.0
+
+    if include_stage1c:
+        roles_p = parquet_root / "stage1c" / "people_org_roles.parquet"
+        fec_p = parquet_root / "stage1c" / "fec_person_highlights.parquet"
+        poi_nodes_p = parquet_root / "stage1c" / "poi_nodes.parquet"
+        poi_edges_p = parquet_root / "stage1c" / "poi_edges.parquet"
+
+        with memory_duckdb() as conn:
+            if roles_p.exists():
+                r_rows = conn.execute(
+                    f"""
+                    SELECT canonical_name, middle_initial, source_ledger, sector, org_id, org_name,
+                           role_title, role_tier, min_year, max_year, max_comp_org, max_comp_related,
+                           org_usaid_usd_2026, related_deal_usd
+                    FROM read_parquet('{_esc(roles_p)}')
+                    WHERE fl_key = ?
+                    ORDER BY org_usaid_usd_2026 DESC NULLS LAST, max_comp_org DESC NULLS LAST
+                    LIMIT 120
+                    """,
+                    [fl_key],
+                ).fetchall()
+
+                # If we arrived from a specific EIN, inherit that person's middle initial to prevent homonym bleed
+                if clean_ctx and not target_mi:
+                    for r in r_rows:
+                        if str(r[2]) == "IRS_990_PART7" and str(r[4]) == clean_ctx and r[1]:
+                            target_mi = str(r[1]).strip().upper()[:1]
+                            break
+
+                compatible = [r for r in r_rows if not (target_mi and r[1] and str(r[1]).upper()[:1] != target_mi)]
+                if compatible:
+                    best_name = _clean_org_display(str(compatible[0][0])) or best_name
+                    c_eins: list[str] = []
+                    for r in compatible:
+                        src = str(r[2] or "")
+                        oid = str(r[4] or "")
+                        oname = _clean_org_display(str(r[5] or oid)) or oid
+                        rtitle = _clean_org_display(str(r[6] or "")) or str(r[6] or "")
+                        rtier = str(r[7] or "")
+                        y0, y1 = r[8], r[9]
+                        yr_s = f"{int(y0)}–{int(y1)}" if y0 and y1 and int(y0) != int(y1) else (str(int(y0)) if y0 else "")
+                        c_org = float(r[10] or 0.0)
+                        aid26 = float(r[12] or 0.0)
+                        deal_u = float(r[13] or 0.0)
+
+                        if src == "IRS_990_PART7":
+                            if re.fullmatch(r"\d{9}", oid):
+                                c_eins.append(oid)
+                                stage1c_ngos[oid] = {
+                                    "ein": oid,
+                                    "org_name": oname,
+                                    "role_title": rtitle or rtier,
+                                    "role_tier": rtier,
+                                    "min_year": int(y0) if y0 else None,
+                                    "max_year": int(y1) if y1 else None,
+                                    "usaid_usd_2026": aid26,
+                                }
+                        elif src in ("USASPENDING_FFATA", "STATE_CORP_OFFICER", "SEC_FORM4_INSIDER"):
+                            if src == "USASPENDING_FFATA" and c_org > 0:
+                                ffata_pay_usd += c_org
+                            companies.append(
+                                {
+                                    "org_id": oid,
+                                    "org_name": oname,
+                                    "source": {
+                                        "USASPENDING_FFATA": "Federal Contractor (FFATA)",
+                                        "STATE_CORP_OFFICER": "State Corporate Filing",
+                                        "SEC_FORM4_INSIDER": "SEC Form 4 Insider",
+                                    }.get(src, src),
+                                    "role_title": rtitle or "Corporate Officer",
+                                    "years": yr_s,
+                                    "pay_usd": round(c_org, 2),
+                                    "pay_label": format_human_usd(c_org) if c_org > 0 else "",
+                                    "drill_org_id": oid if (re.fullmatch(r"\d{9}", oid) or _is_uei_like(oid)) else None,
+                                }
+                            )
+                        elif src == "SENATE_LDA_LOBBYIST":
+                            lobby_total_usd += deal_u
+                            lobbying.append(
+                                {
+                                    "org_name": oname,
+                                    "role_title": rtitle or "Registered Lobbyist",
+                                    "years": yr_s,
+                                    "amount_usd": round(deal_u, 2),
+                                    "amount_label": format_human_usd(deal_u) if deal_u > 0 else "",
+                                }
+                            )
+                        elif src in ("OPM_PLUM_BOOK", "CONGRESS_COMMITTEE", "WIKI_POI", "WIKIDATA_HIST_1946"):
+                            government.append(
+                                {
+                                    "org_name": oname,
+                                    "source": {
+                                        "OPM_PLUM_BOOK": "Federal Appointee (Plum Book)",
+                                        "CONGRESS_COMMITTEE": "Congressional Committee",
+                                        "WIKI_POI": "Public Official Record",
+                                        "WIKIDATA_HIST_1946": "Historical Leadership Record",
+                                    }.get(src, src),
+                                    "role_title": rtitle or "Public Role",
+                                    "years": yr_s,
+                                }
+                            )
+                        elif src == "IRS_990_SCHED_L":
+                            sched_l_total_usd += deal_u
+                            schedule_l_deals.append(
+                                {
+                                    "ein": oid if re.fullmatch(r"\d{9}", oid) else None,
+                                    "org_name": oname,
+                                    "role_title": rtitle or "Related-Party Transaction",
+                                    "years": yr_s,
+                                    "amount_usd": round(deal_u, 2),
+                                    "amount_label": format_human_usd(deal_u) if deal_u > 0 else "",
+                                }
+                            )
+                    if c_eins:
+                        candidate_eins = sorted(set(c_eins))
+
+            if fec_p.exists():
+                frows = conn.execute(
+                    f"""
+                    SELECT middle_initial, match_confidence, min_cycle, max_cycle,
+                           total_given_usd, dem_usd, rep_usd, party_lean,
+                           super_pac_usd, super_pac_count, pac_usd, pac_count,
+                           super_pac_names, top_recipients_summary
+                    FROM read_parquet('{_esc(fec_p)}')
+                    WHERE fl_key = ?
+                    ORDER BY (match_confidence = 'EMPLOYER_VERIFIED') DESC, total_given_usd DESC
+                    LIMIT 5
+                    """,
+                    [fl_key],
+                ).fetchall()
+                fcompat = [f for f in frows if not (target_mi and f[0] and str(f[0]).upper()[:1] != target_mi)]
+                if fcompat:
+                    f = fcompat[0]
+                    pol_giving = _format_fec_highlight(
+                        total_usd=float(f[4] or 0.0),
+                        dem_usd=float(f[5] or 0.0),
+                        rep_usd=float(f[6] or 0.0),
+                        party_lean=f[7],
+                        super_pac_usd=float(f[8] or 0.0),
+                        super_pac_count=int(f[9] or 0),
+                        pac_usd=float(f[10] or 0.0),
+                        pac_count=int(f[11] or 0),
+                        min_cycle=f[2],
+                        max_cycle=f[3],
+                        super_pac_names=f[12],
+                        top_recipients=f[13],
+                    )
+                    if pol_giving:
+                        pol_giving["match_confidence"] = str(f[1] or "")
+
+            if poi_nodes_p.exists() and poi_edges_p.exists():
+                p_hit = conn.execute(
+                    f"""
+                    SELECT node_id, name_raw, wikipedia_url
+                    FROM read_parquet('{_esc(poi_nodes_p)}')
+                    WHERE node_type = 'PERSON' AND UPPER(name_norm) = ?
+                    LIMIT 1
+                    """,
+                    [fl_key],
+                ).fetchone()
+                if p_hit:
+                    poi_node_id = str(p_hit[0])
+                    wiki_url = str(p_hit[2]) if p_hit[2] else None
+                    k_rows = conn.execute(
+                        f"""
+                        SELECT e.relation_type,
+                               CASE WHEN e.src_id = ? THEN n2.node_id ELSE n1.node_id END AS rel_id,
+                               CASE WHEN e.src_id = ? THEN n2.name_raw ELSE n1.name_raw END AS rel_name,
+                               CASE WHEN e.src_id = ? THEN n2.node_type ELSE n1.node_type END AS rel_type
+                        FROM read_parquet('{_esc(poi_edges_p)}') e
+                        JOIN read_parquet('{_esc(poi_nodes_p)}') n1 ON e.src_id = n1.node_id
+                        JOIN read_parquet('{_esc(poi_nodes_p)}') n2 ON e.dst_id = n2.node_id
+                        WHERE (e.src_id = ? OR e.dst_id = ?)
+                          AND e.relation_type IN ('SPOUSE','CHILD','FATHER','MOTHER','SIBLING','RELATIVE')
+                        LIMIT 20
+                        """,
+                        [poi_node_id, poi_node_id, poi_node_id, poi_node_id, poi_node_id],
+                    ).fetchall()
+                    seen_k: set[str] = set()
+                    for rtype, rid, rname, rnt in k_rows:
+                        if rnt != "PERSON" or not rid or str(rid) in seen_k:
+                            continue
+                        seen_k.add(str(rid))
+                        r_fl, _, _ = _normalize_person_fl_and_mi(str(rname or ""))
+                        poi_kinship.append(
+                            {
+                                "node_id": str(rid),
+                                "name": str(rname),
+                                "fl_key": r_fl,
+                                "relation": str(rtype).title(),
+                            }
+                        )
+
+    # Compute exact multi-year deduplicated IRS 990 Part VII payment aggregate & NGO roster
+    pay_agg = get_person_payment_aggregate(
+        fl_key,
+        middle_initial=target_mi,
+        candidate_eins=candidate_eins,
+        parquet_root=parquet_root,
+    )
+    if pay_agg["display_name"] and len(pay_agg["display_name"]) > len(best_name):
+        best_name = pay_agg["display_name"]
+
+    # Merge Part VII per-org pay rows with any Stage 1C NGO metadata
+    connected_ngos: list[dict[str, Any]] = []
+    seen_eins: set[str] = set()
+    for org in pay_agg["by_org"]:
+        e = org["ein"]
+        seen_eins.add(e)
+        s1 = stage1c_ngos.get(e) or {}
+        aid_v = max(float(org.get("usaid_usd_2026") or 0.0), float(s1.get("usaid_usd_2026") or 0.0))
+        connected_ngos.append(
+            {
+                **org,
+                "role_tier": s1.get("role_tier") or "OFFICER",
+                "usaid_usd_2026": round(aid_v, 2),
+                "usaid_label": format_human_usd(aid_v) if aid_v > 0 else "Non-USAID NGO",
+                "is_usaid_funded": aid_v >= 1_000_000.0,
+                "is_context_org": bool(clean_ctx and e == clean_ctx),
+            }
+        )
+    for e, s1 in stage1c_ngos.items():
+        if e in seen_eins:
+            continue
+        aid_v = float(s1.get("usaid_usd_2026") or 0.0)
+        connected_ngos.append(
+            {
+                "ein": e,
+                "org_name": s1["org_name"],
+                "role_title": s1["role_title"],
+                "role_tier": s1["role_tier"],
+                "min_year": s1["min_year"],
+                "max_year": s1["max_year"],
+                "years_count": 1 if s1["min_year"] else 0,
+                "direct_pay_usd": 0.0,
+                "related_pay_usd": 0.0,
+                "other_comp_usd": 0.0,
+                "org_reported_total_usd": 0.0,
+                "org_reported_total_label": "Unpaid / $0",
+                "peak_annual_usd": 0.0,
+                "usaid_usd_2026": round(aid_v, 2),
+                "usaid_label": format_human_usd(aid_v) if aid_v > 0 else "Non-USAID NGO",
+                "is_usaid_funded": aid_v >= 1_000_000.0,
+                "is_context_org": bool(clean_ctx and e == clean_ctx),
+            }
+        )
+    connected_ngos.sort(
+        key=lambda x: (
+            x["org_reported_total_usd"] > 0,
+            x["usaid_usd_2026"],
+            x["org_reported_total_usd"],
+            x["max_year"] or 0,
+        ),
+        reverse=True,
+    )
+
+    # Keep IRS 990 Part VII deduplicated aggregate strictly separate from FFATA contractor pay to prevent double-counting
+    irs_tot = float(pay_agg["total_reported_pay_usd"])
+    primary_pay_usd = irs_tot if irs_tot > 0 else float(ffata_pay_usd)
+    payments = {
+        **pay_agg,
+        "ffata_contractor_pay_usd": round(ffata_pay_usd, 2),
+        "ffata_contractor_pay_label": format_human_usd(ffata_pay_usd) if ffata_pay_usd > 0 else "$0",
+        "primary_compensation_usd": round(primary_pay_usd, 2),
+        "primary_compensation_label": format_human_usd(primary_pay_usd) if primary_pay_usd > 0 else "$0 / Unpaid",
+        "primary_compensation_source": "IRS 990 Part VII (deduplicated across years)" if irs_tot > 0 else ("Federal FFATA Filing" if ffata_pay_usd > 0 else "Unpaid / Board"),
+        "schedule_l_deals_usd": round(sched_l_total_usd, 2),
+        "schedule_l_deals_label": format_human_usd(sched_l_total_usd) if sched_l_total_usd > 0 else "$0",
+        "lobbying_disclosed_usd": round(lobby_total_usd, 2),
+        "lobbying_disclosed_label": format_human_usd(lobby_total_usd) if lobby_total_usd > 0 else "$0",
+    }
+
+    all_yrs = [y for n in connected_ngos for y in (n.get("min_year"), n.get("max_year")) if y]
+    yr_span = f"{min(all_yrs)}–{max(all_yrs)}" if all_yrs else ""
+    combined_aid = sum(float(n.get("usaid_usd_2026") or 0.0) for n in connected_ngos)
+    other_ngos_cnt = sum(1 for n in connected_ngos if not n.get("is_context_org"))
+    usaid_ngos_cnt = sum(1 for n in connected_ngos if n.get("is_usaid_funded"))
+
+    found = bool(connected_ngos or companies or lobbying or government or schedule_l_deals or pol_giving or poi_kinship)
+    return {
+        "mode": "person",
+        "found": found,
+        "stage1c_included": include_stage1c,
+        "ground_zero": {
+            "fl_key": fl_key,
+            "display_name": best_name,
+            "middle_initial": target_mi,
+            "context_ein": clean_ctx or None,
+            "year_span": yr_span,
+            "total_ngos": len(connected_ngos),
+            "other_ngos_count": other_ngos_cnt,
+            "usaid_ngos_count": usaid_ngos_cnt,
+            "combined_ngo_aid_usd": round(combined_aid, 2),
+            "combined_ngo_aid_label": format_human_usd(combined_aid) if combined_aid > 0 else "$0",
+            "common_name_warning": bool(pay_agg["common_name_warning"]),
+            "poi_node_id": poi_node_id,
+            "wikipedia_url": wiki_url,
+        },
+        "payments": payments,
+        "connected_ngos": connected_ngos,
+        "cross_sector": {
+            "companies": companies[:16],
+            "lobbying": lobbying[:16],
+            "government": government[:16],
+            "schedule_l_deals": schedule_l_deals[:16],
+            "political_giving": pol_giving,
+            "poi_kinship": poi_kinship[:16],
+        },
+    }
+
+
+def get_entity_graph(
+    identifier: str,
+    *,
+    include_stage1c: bool = False,
+    parquet_root: Path = PARQUET_DIR,
+) -> dict[str, Any]:
+    """Build structured Top-Down Ground-Zero breakout (and backward-compatible graph elements) for an EIN or UEI."""
     ident = identifier.strip()
     digits = re.sub(r"[^0-9]", "", ident)
     is_ein = len(digits) == 9
@@ -1787,6 +2574,12 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
     ueis: set[str] = set()
     ein: str | None = digits if is_ein else None
     center_label = ident
+    entity_class = "Aid Recipient"
+
+    funding_in: list[dict[str, Any]] = []
+    affiliates: list[dict[str, Any]] = []
+    subgrants: list[dict[str, Any]] = []
+    officers: list[dict[str, Any]] = []
 
     with memory_duckdb() as conn:
         cw_p = norm_dir / "entity_crosswalk.parquet"
@@ -1801,20 +2594,33 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
                     f"SELECT ein, uei, canonical_name_norm, entity_class FROM read_parquet('{_esc(cw_p)}') WHERE upper(uei) = upper(?)",
                     [ident],
                 ).fetchall()
-            for r_ein, r_uei, r_name, _r_cls in rows:
+            for r_ein, r_uei, r_name, r_cls in rows:
                 if r_ein:
                     ein = str(r_ein)
                 if r_uei:
                     ueis.add(str(r_uei))
                 if r_name:
                     center_label = str(r_name)
+                if r_cls:
+                    entity_class = str(r_cls)
         if not is_ein:
             ueis.add(ident.upper())
 
+        if ein and center_label == ident and (parquet_root / "irs_eo_bmf.parquet").exists():
+            b_hit = conn.execute(
+                f"SELECT MAX(org_name) FROM read_parquet('{_esc(parquet_root / 'irs_eo_bmf.parquet')}') WHERE ein = ?",
+                [ein],
+            ).fetchone()
+            if b_hit and b_hit[0]:
+                center_label = str(b_hit[0])
+
+        clean_center_label = _clean_org_display(center_label) or center_label
         center_id = f"ENT:{ein or ident.upper()}"
         add_node(center_id, center_label, "target_entity", {"ein": ein, "ueis": sorted(ueis)})
 
-        # Federal prime awards -> target entity
+        # 1. Federal prime awards flowing IN -> target entity
+        total_fed_usd = 0.0
+        total_awards = 0
         if ueis and (norm_dir / "awards_standalone.parquet").exists():
             ph = ",".join(["?"] * len(ueis))
             ul = sorted(ueis)
@@ -1828,16 +2634,31 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
                 )
                 WHERE recipient_uei IN ({ph})
                 GROUP BY 1
+                ORDER BY tot DESC NULLS LAST
                 """,
                 ul,
             ).fetchall()
             ag_names = {"072": "USAID (072)", "019": "State Dept (019)", "077": "DFC (077)"}
             for ag, cnt, tot in awds:
+                tot_f = float(tot or 0.0)
+                cnt_i = int(cnt or 0)
+                total_fed_usd += tot_f
+                total_awards += cnt_i
                 aid = f"AG:{ag}"
-                add_node(aid, ag_names.get(str(ag), f"Agency {ag}"), "agency")
-                add_edge(aid, center_id, f"{format_human_usd(tot or 0)} ({cnt} awards)", "federal_prime", float(tot or 0))
+                ag_lbl = ag_names.get(str(ag), f"Agency {ag}")
+                add_node(aid, ag_lbl, "agency")
+                add_edge(aid, center_id, f"{format_human_usd(tot_f)} ({cnt_i} awards)", "federal_prime", tot_f)
+                funding_in.append(
+                    {
+                        "agency_code": str(ag),
+                        "label": ag_lbl,
+                        "amount_usd": round(tot_f, 2),
+                        "amount_label": format_human_usd(tot_f),
+                        "award_count": cnt_i,
+                    }
+                )
 
-        # Schedule R sister orgs, Schedule I domestic subgrants, and top Part VII officers
+        # 2. Schedule R sister orgs, Schedule I domestic subgrants, and Part VII officers (with multi-year aggregate pay!)
         if ein:
             sr_files = list((parquet_root / "irs990").glob("year=*/irs990_schedules_r.parquet"))
             if sr_files:
@@ -1847,21 +2668,39 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
                     SELECT DISTINCT related_ein, related_org_name, schedule_r_part
                     FROM read_parquet('{sr_glob}', union_by_name=true)
                     WHERE ein = ? AND related_org_name IS NOT NULL
-                    LIMIT 12
+                    LIMIT 24
                     """,
                     [ein],
                 ).fetchall()
+                seen_sr: set[str] = set()
                 for rein, rname, part in srows:
-                    rid = f"SR:{rein or rname[:18]}"
-                    add_node(rid, str(rname)[:36], "schedule_r_affiliate", {"ein": rein})
+                    r_ein_clean = re.sub(r"[^0-9]", "", str(rein or ""))
+                    if len(r_ein_clean) != 9:
+                        r_ein_clean = ""
+                    dedup_k = r_ein_clean or str(rname).strip().upper()[:30]
+                    if dedup_k in seen_sr:
+                        continue
+                    seen_sr.add(dedup_k)
+                    rid = f"SR:{r_ein_clean or str(rname)[:18]}"
+                    disp_r = _clean_org_display(str(rname)) or str(rname)
+                    add_node(rid, str(rname)[:36], "schedule_r_affiliate", {"ein": r_ein_clean or rein})
                     add_edge(center_id, rid, f"Sched R ({part})", "schedule_r")
+                    affiliates.append(
+                        {
+                            "ein": r_ein_clean or None,
+                            "label": disp_r,
+                            "part": str(part or "Part II"),
+                            "relation": f"IRS Schedule R ({part or 'Related Org'})",
+                        }
+                    )
 
             si_files = list((parquet_root / "irs990").glob("year=*/irs990_schedules_i.parquet"))
             if si_files:
                 si_glob = _esc(parquet_root / "irs990" / "year=*" / "irs990_schedules_i.parquet")
                 irows = conn.execute(
                     f"""
-                    SELECT recipient_ein, MAX(nm) AS nm, SUM(yr_tot) AS tot
+                    SELECT recipient_ein, MAX(nm) AS nm, SUM(yr_tot) AS tot,
+                           MIN(tax_year) AS y0, MAX(tax_year) AS y1, COUNT(DISTINCT tax_year) AS yrs
                     FROM (
                         SELECT recipient_ein, tax_year, MAX(nm) AS nm, MAX(filing_tot) AS yr_tot
                         FROM (
@@ -1875,35 +2714,270 @@ def get_entity_graph(identifier: str, *, parquet_root: Path = PARQUET_DIR) -> di
                     )
                     GROUP BY recipient_ein
                     ORDER BY tot DESC
-                    LIMIT 10
+                    LIMIT 16
                     """,
                     [ein],
                 ).fetchall()
-                for rein, rname, tot in irows:
-                    sid = f"SI:{rein or str(rname)[:18]}"
-                    add_node(sid, str(rname or rein)[:34], "subgrantee", {"ein": rein})
-                    add_edge(center_id, sid, format_human_usd(float(tot or 0)), "schedule_i_grant", float(tot))
+                for rein, rname, tot, y0, y1, yrs in irows:
+                    r_ein_clean = re.sub(r"[^0-9]", "", str(rein or ""))
+                    if len(r_ein_clean) != 9:
+                        r_ein_clean = ""
+                    tot_f = float(tot or 0.0)
+                    sid = f"SI:{r_ein_clean or str(rname)[:18]}"
+                    disp_s = _clean_org_display(str(rname or rein)) or str(rname or rein)
+                    add_node(sid, str(rname or rein)[:34], "subgrantee", {"ein": r_ein_clean or rein})
+                    add_edge(center_id, sid, format_human_usd(tot_f), "schedule_i_grant", tot_f)
+                    subgrants.append(
+                        {
+                            "ein": r_ein_clean or None,
+                            "label": disp_s,
+                            "amount_usd": round(tot_f, 2),
+                            "amount_label": format_human_usd(tot_f),
+                            "years": f"{int(y0)}–{int(y1)}" if y0 and y1 and int(y0) != int(y1) else (str(int(y0)) if y0 else ""),
+                            "years_count": int(yrs or 0),
+                        }
+                    )
 
             p7_files = list((parquet_root / "irs990").glob("year=*/irs990_schedules_part7.parquet"))
             if p7_files:
                 p7_glob = _esc(parquet_root / "irs990" / "year=*" / "irs990_schedules_part7.parquet")
                 prows = conn.execute(
                     f"""
-                    SELECT person_name_norm, MAX(title) AS title, MAX(reportable_comp_org) AS comp
+                    SELECT tax_year, person_name_norm, title,
+                           MAX(COALESCE(reportable_comp_org, 0.0)) AS org_c,
+                           MAX(COALESCE(reportable_comp_related, 0.0)) AS rel_c,
+                           MAX(COALESCE(other_comp, 0.0)) AS oth_c
                     FROM read_parquet('{p7_glob}', union_by_name=true)
                     WHERE ein = ? AND person_name_norm IS NOT NULL
-                    GROUP BY person_name_norm
-                    ORDER BY comp DESC NULLS LAST
-                    LIMIT 8
+                    GROUP BY 1, 2, 3
                     """,
                     [ein],
                 ).fetchall()
-                for pname, title, comp in prows:
-                    pid = f"OFF:{pname}"
-                    add_node(pid, str(pname)[:30], "officer", {"title": title, "comp": comp})
-                    add_edge(pid, center_id, format_human_usd(float(comp or 0)), "officer_role")
 
-    return {"elements": list(nodes.values()) + edges, "ein": ein, "ueis": sorted(ueis), "label": center_label}
+                # Merge by normalized (fl_key, tax_year) and strip non-person rows like 'SEE SCHEDULE O'
+                by_fl_yr: dict[str, dict[int, dict[str, Any]]] = {}
+                fl_meta: dict[str, dict[str, Any]] = {}
+                for ty_r, pnm_r, title_r, oc, rc, otc in prows:
+                    fl_p, mi_p, clean_p = _normalize_person_fl_and_mi(pnm_r)
+                    if not fl_p or ty_r is None:
+                        continue
+                    ty_i = int(ty_r)
+                    meta = fl_meta.setdefault(fl_p, {"name": _clean_org_display(clean_p) or fl_p, "mi": mi_p})
+                    if mi_p and not meta["mi"]:
+                        meta["mi"] = mi_p
+                    if len(clean_p) > len(meta["name"]):
+                        meta["name"] = _clean_org_display(clean_p) or meta["name"]
+                    yr_map = by_fl_yr.setdefault(fl_p, {})
+                    cur = yr_map.get(ty_i)
+                    oc_f, rc_f, otc_f = float(oc or 0.0), float(rc or 0.0), float(otc or 0.0)
+                    t_str = str(title_r or "").strip()
+                    if cur is None:
+                        yr_map[ty_i] = {"org_c": oc_f, "rel_c": rc_f, "oth_c": otc_f, "title": t_str}
+                    else:
+                        cur["org_c"] = max(cur["org_c"], oc_f)
+                        cur["rel_c"] = max(cur["rel_c"], rc_f)
+                        cur["oth_c"] = max(cur["oth_c"], otc_f)
+                        if t_str and (not cur["title"] or len(t_str) > len(cur["title"])):
+                            cur["title"] = t_str
+
+                # Summarize per person at THIS org
+                person_summaries: list[dict[str, Any]] = []
+                for fl_p, yr_map in by_fl_yr.items():
+                    yrs = sorted(yr_map.keys())
+                    d_sum = sum(v["org_c"] for v in yr_map.values())
+                    r_sum = sum(v["rel_c"] for v in yr_map.values())
+                    o_sum = sum(v["oth_c"] for v in yr_map.values())
+                    agg_tot = d_sum + r_sum + o_sum
+                    peak_yr_pay = max((v["org_c"] + v["rel_c"] + v["oth_c"] for v in yr_map.values()), default=0.0)
+                    latest_title = next((yr_map[y]["title"] for y in reversed(yrs) if yr_map[y]["title"]), "")
+                    person_summaries.append(
+                        {
+                            "fl_key": fl_p,
+                            "middle_initial": fl_meta[fl_p]["mi"],
+                            "display_name": fl_meta[fl_p]["name"],
+                            "title": _clean_org_display(latest_title) or latest_title or "Officer / Director",
+                            "min_year": yrs[0],
+                            "max_year": yrs[-1],
+                            "years_count": len(yrs),
+                            "org_aggregate_pay_usd": round(agg_tot, 2),
+                            "org_aggregate_pay_label": format_human_usd(agg_tot) if agg_tot > 0 else "Unpaid / Board",
+                            "direct_pay_usd": round(d_sum, 2),
+                            "related_pay_usd": round(r_sum, 2),
+                            "other_comp_usd": round(o_sum, 2),
+                            "peak_annual_pay_usd": round(peak_yr_pay, 2),
+                            "other_ngo_count": 0,
+                            "other_ngos": [],
+                            "cross_sector_badges": [],
+                        }
+                    )
+
+                # Enrich officers with other connected NGOs (Stage 1C fast lookup when loopback, else public Part VII!)
+                if person_summaries:
+                    roles_p = parquet_root / "stage1c" / "people_org_roles.parquet"
+                    if include_stage1c and roles_p.exists():
+                        # Sort candidates before capping to top 40 for enrichment
+                        person_summaries.sort(
+                            key=lambda p: (p["org_aggregate_pay_usd"], p["years_count"], p["max_year"]),
+                            reverse=True,
+                        )
+                        top_cands = person_summaries[:40]
+                        fl_list = [p["fl_key"] for p in top_cands]
+                        ph_f = ",".join(["?"] * len(fl_list))
+                        o_rows = conn.execute(
+                            f"""
+                            SELECT fl_key, middle_initial, source_ledger, org_id, org_name, role_title, org_usaid_usd_2026
+                            FROM read_parquet('{_esc(roles_p)}')
+                            WHERE fl_key IN ({ph_f})
+                              AND NOT (source_ledger = 'IRS_990_PART7' AND org_id = ?)
+                            """,
+                            [*fl_list, ein],
+                        ).fetchall()
+                        o_by_fl: dict[str, list[tuple[Any, ...]]] = {}
+                        for r in o_rows:
+                            o_by_fl.setdefault(str(r[0]), []).append(r)
+
+                        for p in top_cands:
+                            mi = p["middle_initial"]
+                            compat = [
+                                r for r in o_by_fl.get(p["fl_key"], [])
+                                if not (mi and r[1] and str(r[1]).upper()[:1] != mi)
+                            ]
+                            ngo_r = [r for r in compat if str(r[2]) == "IRS_990_PART7"]
+                            if not mi and len(ngo_r) > 15:
+                                continue  # Common-name homonym guard
+                            ngo_r.sort(key=lambda x: float(x[6] or 0.0), reverse=True)
+                            p["other_ngo_count"] = len(ngo_r)
+                            p["other_ngos"] = [
+                                {
+                                    "ein": str(r[3]) if re.fullmatch(r"\d{9}", str(r[3] or "")) else None,
+                                    "org_name": _clean_org_display(str(r[4])) or str(r[4]),
+                                    "role_title": _clean_org_display(str(r[5])) or str(r[5] or ""),
+                                    "usaid_funded": float(r[6] or 0.0) >= 1_000_000.0,
+                                }
+                                for r in ngo_r[:4]
+                            ]
+                            badges: list[str] = []
+                            if any(str(r[2]) in ("USASPENDING_FFATA", "STATE_CORP_OFFICER", "SEC_FORM4_INSIDER") for r in compat):
+                                badges.append("Company Tie")
+                            if any(str(r[2]) == "SENATE_LDA_LOBBYIST" for r in compat):
+                                badges.append("Lobbying")
+                            if any(str(r[2]) == "IRS_990_SCHED_L" for r in compat):
+                                badges.append("Insider Deal")
+                            if any(str(r[2]) in ("OPM_PLUM_BOOK", "CONGRESS_COMMITTEE", "WIKI_POI", "WIKIDATA_HIST_1946") for r in compat):
+                                badges.append("Gov / Public Role")
+                            p["cross_sector_badges"] = badges
+                    else:
+                        # Public-mode cross-NGO check using ONLY public IRS 990 Part VII for top 18 officers
+                        person_summaries.sort(
+                            key=lambda p: (p["org_aggregate_pay_usd"], p["years_count"], p["max_year"]),
+                            reverse=True,
+                        )
+                        top_cands = person_summaries[:18]
+                        cand_by_fl = {p["fl_key"]: p for p in top_cands}
+                        last_names = sorted({fl.split(" ", 1)[1] for fl in cand_by_fl})
+                        if last_names:
+                            like_clauses = " OR ".join("UPPER(COALESCE(person_name_norm, '')) LIKE ? ESCAPE '\\'" for _ in last_names)
+                            like_params = [f"%{_escape_sql_like(ln)}%" for ln in last_names]
+                            pub_rows = conn.execute(
+                                f"""
+                                SELECT DISTINCT ein, person_name_norm
+                                FROM read_parquet('{p7_glob}', union_by_name=true)
+                                WHERE ein <> ? AND ({like_clauses})
+                                """,
+                                [ein, *like_params],
+                            ).fetchall()
+                            other_eins_by_fl: dict[str, set[str]] = {}
+                            all_other_eins: set[str] = set()
+                            for o_ein, o_pnm in pub_rows:
+                                o_fl, o_mi, _ = _normalize_person_fl_and_mi(o_pnm)
+                                if o_fl not in cand_by_fl:
+                                    continue
+                                target_mi_p = cand_by_fl[o_fl]["middle_initial"]
+                                if target_mi_p and o_mi and o_mi != target_mi_p:
+                                    continue
+                                s = other_eins_by_fl.setdefault(o_fl, set())
+                                s.add(str(o_ein))
+                            for o_fl, eset in other_eins_by_fl.items():
+                                if not cand_by_fl[o_fl]["middle_initial"] and len(eset) > 15:
+                                    continue
+                                all_other_eins.update(list(eset)[:4])
+                            o_names, o_aid = _resolve_ein_names_and_aid(conn, sorted(all_other_eins), parquet_root=parquet_root)
+                            for o_fl, eset in other_eins_by_fl.items():
+                                p = cand_by_fl[o_fl]
+                                if not p["middle_initial"] and len(eset) > 15:
+                                    continue
+                                sorted_e = sorted(eset, key=lambda x: o_aid.get(x, 0.0), reverse=True)
+                                p["other_ngo_count"] = len(sorted_e)
+                                p["other_ngos"] = [
+                                    {
+                                        "ein": oe,
+                                        "org_name": o_names.get(oe, oe),
+                                        "role_title": "Officer / Board",
+                                        "usaid_funded": o_aid.get(oe, 0.0) >= 1_000_000.0,
+                                    }
+                                    for oe in sorted_e[:4]
+                                ]
+
+                    # Final sort: paid leaders & multi-NGO connectors first
+                    person_summaries.sort(
+                        key=lambda p: (
+                            p["org_aggregate_pay_usd"] > 0 or p["other_ngo_count"] > 0 or len(p["cross_sector_badges"]) > 0,
+                            p["org_aggregate_pay_usd"],
+                            p["other_ngo_count"],
+                            p["years_count"],
+                        ),
+                        reverse=True,
+                    )
+                    officers = person_summaries[:24]
+
+                    for p in officers[:10]:
+                        pid = f"OFF:{p['fl_key']}"
+                        add_node(
+                            pid,
+                            p["display_name"][:30],
+                            "officer",
+                            {
+                                "title": p["title"],
+                                "comp": p["org_aggregate_pay_usd"],
+                                "fl_key": p["fl_key"],
+                                "other_ngo_count": p["other_ngo_count"],
+                            },
+                        )
+                        add_edge(pid, center_id, p["org_aggregate_pay_label"], "officer_role", p["org_aggregate_pay_usd"])
+
+    breakout = {
+        "mode": "org",
+        "stage1c_included": include_stage1c,
+        "ground_zero": {
+            "id": center_id,
+            "ein": ein,
+            "ueis": sorted(ueis),
+            "label": clean_center_label,
+            "raw_label": center_label,
+            "entity_class": entity_class,
+            "total_federal_usd": round(total_fed_usd, 2),
+            "total_federal_label": format_human_usd(total_fed_usd) if total_fed_usd > 0 else "$0",
+            "total_awards": total_awards,
+        },
+        "funding_in": funding_in,
+        "officers": officers,
+        "affiliates": affiliates,
+        "subgrants": subgrants,
+        "counts": {
+            "funding": len(funding_in),
+            "officers": len(officers),
+            "affiliates": len(affiliates),
+            "subgrants": len(subgrants),
+        },
+    }
+
+    return {
+        "elements": list(nodes.values()) + edges,
+        "ein": ein,
+        "ueis": sorted(ueis),
+        "label": clean_center_label,
+        "breakout": breakout,
+    }
 
 
 def _build_dossier_mermaid(packet_id: str, category: str) -> str:

@@ -20,7 +20,8 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
         with httpx.Client(timeout=20.0) as client:
             r_html = client.get(f"{base}/")
             assert r_html.status_code == 200
-            assert "cytoscape" in r_html.text.lower()
+            assert "cytoscape" not in r_html.text.lower()
+            assert "connections-breakout" in r_html.text
             assert "plotly" in r_html.text.lower()
             assert "mermaid" in r_html.text.lower()
             assert r_html.headers.get("x-content-type-options") == "nosniff"
@@ -152,7 +153,7 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert not re.search(r"(?<![a-z-])height\s*:\s*100vh", r_html.text)
             assert "grid-template-columns:1fr1fr" not in r_html.text.replace(" ", "")
             assert "overflow-y: auto" in r_html.text
-            assert "userZoomingEnabled: wheelZoomEnabled" in r_html.text
+            assert "loadPersonBreakout(" in r_html.text
             assert "huggingface.co/datasets/kylebamboo/usaid-full-history" in r_html.text
             assert "formatHumanUsd" in r_html.text
             assert "securityLevel: 'strict'" in r_html.text
@@ -165,8 +166,7 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert "scroll-padding-top:" in r_html.text  # SC 2.4.11 Focus Not Obscured
             assert "scroll-margin-top:" in r_html.text  # SC 2.4.11
             assert ":focus-visible" in r_html.text  # SC 2.4.7 Focus Visible
-            assert "panGraph(" in r_html.text  # SC 2.5.7 Dragging Movements alternative
-            assert 'aria-label="Pan graph left"' in r_html.text  # SC 2.5.7 + 4.1.2
+            assert 'id="conn-trail"' in r_html.text  # Keyboard-accessible Ground Zero drilldown trail (no dragging needed)
             assert "--control-border:" in r_html.text  # SC 1.4.11 Non-text Contrast
             assert 'id="chart-sr-summary"' in r_html.text  # SC 1.1.1 Non-text Content
             assert 'id="graph-sr-summary"' in r_html.text  # SC 1.1.1
@@ -179,14 +179,13 @@ def test_workbench_http_endpoints_and_4_pane_html() -> None:
             assert 'for="doc-select"' in r_html.text
             assert ".scrollIntoView({ behavior: 'smooth' })" not in r_html.text  # Always via scrollToSection()
 
-            # Structured Connections Map UX & Mermaid polish regressions
-            assert "layout: { name: 'preset'" in r_html.text  # Zero-overlap structured flow (no cose hairball)
-            assert "layout: { name: 'cose'" not in r_html.text
-            assert "'shape': 'round-rectangle'" in r_html.text
+            # Top-Down Ground Zero Connections Breakout & Mermaid polish regressions
+            assert 'id="connections-breakout"' in r_html.text
+            assert 'id="btn-view-breakout"' in r_html.text
+            assert 'id="btn-view-list"' in r_html.text  # Accessible Breakout/Table view toggle
+            assert "renderPersonBreakout(" in r_html.text
+            assert "renderOrgBreakout(" in r_html.text
             assert ".toolbar > input" in r_html.text  # Prevents checkbox stretching inside .checkbox-pill
-            assert 'id="btn-view-list"' in r_html.text  # Accessible Map/List view toggle
-            assert 'id="node-inspector"' in r_html.text  # Click-to-highlight inspector bar
-            assert "computeStructuredPositions" in r_html.text
             assert "mermaidRenderSeq" in r_html.text  # Async Mermaid race guard
             # Readable Mermaid labels (no raw internal Slack/model handles)
             if st.get("dossier_digests"):
@@ -781,7 +780,7 @@ def test_public_release_security_hardening(tmp_path) -> None:
             assert "form-action 'self'" in (r_root.headers.get("content-security-policy") or "")
             assert r_root.headers.get("cross-origin-opener-policy") == "same-origin"
             assert "geolocation=()" in (r_root.headers.get("permissions-policy") or "")
-            assert r_root.text.count('integrity="sha384-') == 3
+            assert r_root.text.count('integrity="sha384-') == 2
             assert "mermaid@11.4.1" in r_root.text
             assert "mb.innerHTML = svg" not in r_root.text
 
@@ -1032,5 +1031,105 @@ def test_six_desk_newsroom_homepage_and_etl() -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_ground_zero_person_breakout_and_payment_aggregation() -> None:
+    """Verify Top-Down Ground Zero Connections Breakout, deduplicated aggregate person pay, and public/loopback fencing."""
+    from workbench.queries import get_person_ground_zero_breakout, get_person_payment_aggregate
+
+    # 1. Joel Lamstein: captures related-org pay + direct pay + benefits across years & 7 connected NGOs
+    joel = get_person_ground_zero_breakout("JOEL LAMSTEIN", context_ein="042679824", include_stage1c=True)
+    assert joel["found"] is True
+    assert joel["ground_zero"]["total_ngos"] >= 6
+    assert joel["payments"]["total_reported_pay_usd"] >= 4_000_000.0
+    assert joel["payments"]["related_org_pay_usd"] >= 3_500_000.0
+    assert joel["payments"]["direct_org_pay_usd"] >= 100_000.0
+    assert any(n["ein"] == "042679824" and n["is_context_org"] for n in joel["connected_ngos"])
+    assert any(n["ein"] == "131804349" and not n["is_context_org"] for n in joel["connected_ngos"])
+
+    # 2. Andrew Stern: anti-double-counting deduplicates sister 990s reporting the same GDI salary in one tax year
+    stern_pay = get_person_payment_aggregate("ANDREW STERN")
+    assert stern_pay["deduped_sister_filings_total"] >= 4
+    yr_2025 = next((y for y in stern_pay["by_year"] if y["tax_year"] == 2025), None)
+    assert yr_2025 is not None
+    assert 200_000.0 <= yr_2025["total_usd"] <= 350_000.0, f"Sister 990 pay was double-counted: {yr_2025}"
+
+    # 3. Kenneth Wollack: multi-NGO breakout reveals $3M+ NDI aggregate pay + CEPPS + NED
+    wollack = get_person_ground_zero_breakout("KENNETH WOLLACK", context_ein="521943638", include_stage1c=True)
+    assert wollack["found"] is True
+    assert wollack["payments"]["total_reported_pay_usd"] >= 2_500_000.0
+    assert {"521943638", "521338892", "521344831"} <= {n["ein"] for n in wollack["connected_ngos"]}
+
+    # 4. HTTP API checks: loopback vs public_mode fencing on /api/graph and /api/person-connections
+    srv_local = create_server("127.0.0.1", 0, public_mode=False)
+    h1, p1 = srv_local.server_address
+    t1 = threading.Thread(target=srv_local.serve_forever, daemon=True)
+    t1.start()
+
+    srv_pub = create_server("127.0.0.1", 0, public_mode=True)
+    h2, p2 = srv_pub.server_address
+    t2 = threading.Thread(target=srv_pub.serve_forever, daemon=True)
+    t2.start()
+
+    try:
+        with httpx.Client(timeout=20.0) as client:
+            # Org breakout includes aggregate pay, other connected NGOs, and strips 'SEE SCHEDULE O'
+            r_cepps = client.get(f"http://{h1}:{p1}/api/graph", params={"id": "521943638"})
+            assert r_cepps.status_code == 200
+            b_cepps = r_cepps.json()["breakout"]
+            assert all("SCHEDULE O" not in o["display_name"].upper() for o in b_cepps["officers"])
+            assert any(o["fl_key"] == "KENNETH WOLLACK" and o["other_ngo_count"] >= 2 for o in b_cepps["officers"])
+
+            # Local loopback person breakout returns Stage 1C cross-sector ties + FEC
+            r_loc = client.get(f"http://{h1}:{p1}/api/person-connections", params={"name": "JOEL LAMSTEIN", "ein": "042679824"})
+            assert r_loc.status_code == 200
+            loc_data = r_loc.json()
+            assert loc_data["stage1c_included"] is True
+            assert loc_data["payments"]["total_reported_pay_usd"] >= 4_000_000.0
+            assert len(loc_data["connected_ngos"]) >= 6
+
+            # Public mode person breakout returns ONLY public IRS 990 Part VII data (zero Stage 1C / FEC leakage!)
+            r_pub = client.get(f"http://{h2}:{p2}/api/person-connections", params={"name": "JOEL LAMSTEIN", "ein": "042679824"})
+            assert r_pub.status_code == 200
+            pub_data = r_pub.json()
+            assert pub_data["stage1c_included"] is False
+            assert pub_data["payments"]["total_reported_pay_usd"] >= 4_000_000.0
+            assert len(pub_data["connected_ngos"]) >= 5
+            cs_pub = pub_data["cross_sector"]
+            assert cs_pub["companies"] == []
+            assert cs_pub["lobbying"] == []
+            assert cs_pub["government"] == []
+            assert cs_pub["schedule_l_deals"] == []
+            assert cs_pub["political_giving"] is None
+            assert cs_pub["poi_kinship"] == []
+
+            # Reverse-proxy header on local server also strips Stage 1C cleanly
+            r_prox = client.get(
+                f"http://{h1}:{p1}/api/person-connections",
+                params={"name": "JOEL LAMSTEIN"},
+                headers={"X-Forwarded-For": "203.0.113.42"},
+            )
+            assert r_prox.status_code == 200
+            assert r_prox.json()["stage1c_included"] is False
+            assert r_prox.json()["cross_sector"]["political_giving"] is None
+
+            # Bookmarkable deep-link URLs with query parameters serve cleanly & wire URL state hydration
+            for bm_qs in (
+                "/?person=JOEL+LAMSTEIN&from=042679824&cfilter=ngos",
+                "/?org=042679824&chart=org&chart_ein=042679824&watchlist=WORLD_BANK_BUCKETS",
+                "/?desk=insiders-boards&drill=wb_bucket:UKRAINE_PEACE&official=1",
+            ):
+                r_bm = client.get(f"http://{h2}:{p2}{bm_qs}")
+                assert r_bm.status_code == 200
+                assert "function updateUrlParams(" in r_bm.text
+                assert "function applyUrlStateFromLocation(" in r_bm.text
+                assert "window.addEventListener('popstate'" in r_bm.text
+                assert 'id="btn-copy-conn-link"' in r_bm.text
+                assert 'id="btn-copy-drill-link"' in r_bm.text
+    finally:
+        srv_local.shutdown()
+        srv_local.server_close()
+        srv_pub.shutdown()
+        srv_pub.server_close()
 
 

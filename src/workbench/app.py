@@ -28,6 +28,7 @@ from workbench.queries import (
     get_macro_overview,
     get_ngo_capture_curve,
     get_org_people_cross_section,
+    get_person_ground_zero_breakout,
     get_poi_ego_graph,
     get_poi_family_network,
     get_poi_paths,
@@ -48,7 +49,7 @@ _STATIC_ICONS: dict[str, tuple[str, str]] = {
 
 _HTML_CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.plot.ly https://cdn.jsdelivr.net; "
+    "script-src 'self' 'unsafe-inline' https://cdn.plot.ly https://cdn.jsdelivr.net; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
     "connect-src 'self'; "
@@ -301,7 +302,20 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/graph":
                 ident = self._sanitize_param(qs, "id", "521943638", max_len=64)
-                self._send_json(get_entity_graph(ident))
+                is_loopback = self._is_true_loopback()
+                self._send_json(get_entity_graph(ident, include_stage1c=is_loopback))
+                return
+            if path == "/api/person-connections":
+                name = self._sanitize_param(qs, "name", "", max_len=120)
+                ctx_ein = self._sanitize_param(qs, "ein", "", max_len=20)
+                is_loopback = self._is_true_loopback()
+                self._send_json(
+                    get_person_ground_zero_breakout(
+                        name,
+                        context_ein=ctx_ein or None,
+                        include_stage1c=is_loopback,
+                    )
+                )
                 return
             if path == "/api/capture-curve":
                 ein = self._sanitize_param(qs, "ein", "521943638", max_len=20)

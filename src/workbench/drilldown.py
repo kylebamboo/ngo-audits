@@ -24,6 +24,7 @@ from workbench.queries import (
     format_human_usd,
     get_crisis_zone_aid,
     get_org_people_cross_section,
+    get_person_payment_aggregate,
     get_world_bank_buckets,
 )
 
@@ -461,7 +462,7 @@ def _drill_org(
 
     actions: list[dict[str, Any]] = []
     if ein or ueis:
-        actions.append({"label": "Open in Connections Map", "action": "graph", "id": ein or ueis[0]})
+        actions.append({"label": "Open Connections Breakout ↓", "action": "graph", "id": ein or ueis[0]})
     if ein:
         actions.append({"label": "Open IRS Spending & Overhead Chart", "action": "chart", "id": ein})
 
@@ -936,6 +937,20 @@ def _drill_person(fl_key: str, *, parquet_root: Path) -> dict[str, Any]:
     yrs = [int(y) for r in rows for y in (r[8], r[9]) if y]
     yr_span = f"{min(yrs)}-{max(yrs)}" if yrs else "Active filings"
 
+    # Compute deduplicated multi-year aggregate payments across all IRS Form 990 Part VII filings
+    cand_eins = sorted({str(r[4]) for r in ngos if re.fullmatch(r"\d{9}", str(r[4] or ""))})
+    pay_agg = get_person_payment_aggregate(
+        clean_fl,
+        middle_initial=str(rows[0][1]) if rows[0][1] else None,
+        candidate_eins=cand_eins or None,
+        parquet_root=parquet_root,
+    )
+    pay_by_ein = {o["ein"]: o for o in pay_agg.get("by_org", [])}
+    agg_pay_total = float(pay_agg.get("total_reported_pay_usd") or 0.0)
+    agg_direct = float(pay_agg.get("direct_org_pay_usd") or 0.0)
+    agg_related = float(pay_agg.get("related_org_pay_usd") or 0.0)
+    agg_other = float(pay_agg.get("other_benefits_usd") or 0.0)
+
     fec_hl = None
     fec_basis = ""
     if fec_rows:
@@ -961,20 +976,57 @@ def _drill_person(fl_key: str, *, parquet_root: Path) -> dict[str, Any]:
     for r in ngos[:10]:
         ein_val = str(r[4]) if re.fullmatch(r"\d{9}", str(r[4] or "")) else None
         aid_v = float(r[11] or 0.0)
+        p_info = pay_by_ein.get(ein_val or "")
+        if p_info and p_info["org_reported_total_usd"] > 0:
+            if p_info["direct_pay_usd"] > 0:
+                pay_txt = f"Aggregate pay: {format_human_usd(p_info['org_reported_total_usd'])} ({p_info['years_count']} yrs)"
+            else:
+                pay_txt = f"$0 direct • {format_human_usd(p_info['related_pay_usd'] + p_info['other_comp_usd'])} via related org ({p_info['years_count']} yrs)"
+        else:
+            pay_txt = f"Pay: {format_human_usd(r[10])}" if float(r[10] or 0) > 0 else "Unpaid / Board"
         ngo_bars.append(
             {
                 "label": _clean_org_display(r[5]),
                 "value_usd": aid_v,
                 "value_label": f"{format_human_usd(aid_v)} aid" if aid_v > 0 else "Non-USAID NGO",
                 "pct": max(6, min(100, round(100.0 * aid_v / max_aid))) if aid_v > 0 else 8,
-                "sub": f"{_clean_org_display(r[6]) or r[7]} ({r[8] or '?'}-{r[9] or '?'}) • Pay: {format_human_usd(r[10]) if float(r[10] or 0) > 0 else 'Unpaid'}",
+                "sub": f"{_clean_org_display(r[6]) or r[7]} ({r[8] or '?'}-{r[9] or '?'}) • {pay_txt}",
                 "drill": {"kind": "org", "id": ein_val} if ein_val else None,
             }
         )
 
     sections: list[dict[str, Any]] = []
     if ngo_bars:
-        sections.append({"title": "Nonprofit Boards & C-Suite Roles (Click Any NGO to Inspect)", "kind": "bars", "items": ngo_bars})
+        sections.append({"title": "Connected Nonprofit Boards & C-Suite Roles (Click Any NGO to Inspect)", "kind": "bars", "items": ngo_bars})
+
+    # Add year-by-year aggregate payment bars when compensation > 0
+    paid_yr_rows = [y for y in pay_agg.get("by_year", []) if y["total_usd"] > 0]
+    if paid_yr_rows:
+        max_yp = max((y["total_usd"] for y in paid_yr_rows), default=1.0) or 1.0
+        pay_bars = [
+            {
+                "label": f"Tax Year {y['tax_year']}",
+                "value_usd": y["total_usd"],
+                "value_label": y["total_label"],
+                "pct": max(6, min(100, round(100.0 * y["total_usd"] / max_yp))),
+                "sub": ", ".join(y["paying_orgs"]) or "IRS Form 990 Part VII",
+            }
+            for y in paid_yr_rows[:10]
+        ]
+        dedup_n = int(pay_agg.get("deduped_sister_filings_total") or 0)
+        dedup_note = (
+            f"Deduplicated across {dedup_n} overlapping sister-charity filings so related-org pay is counted once per year."
+            if dedup_n > 0
+            else "Sum of deduplicated annual direct pay, related-org pay, and other compensation reported on IRS Form 990 Part VII."
+        )
+        sections.append(
+            {
+                "title": f"Aggregate Reported Payments by Year ({format_human_usd(agg_pay_total)} Total)",
+                "kind": "bars",
+                "note": dedup_note,
+                "items": pay_bars,
+            }
+        )
 
     other_items: list[dict[str, Any]] = []
     for r in companies[:6]:
@@ -1005,10 +1057,19 @@ def _drill_person(fl_key: str, *, parquet_root: Path) -> dict[str, Any]:
         }
     )
 
+    pay_sub_parts = []
+    if agg_direct > 0:
+        pay_sub_parts.append(f"{format_human_usd(agg_direct)} direct")
+    if agg_related > 0:
+        pay_sub_parts.append(f"{format_human_usd(agg_related)} related")
+    if agg_other > 0:
+        pay_sub_parts.append(f"{format_human_usd(agg_other)} benefits")
+    pay_sub = " + ".join(pay_sub_parts) if pay_sub_parts else "IRS Part VII"
+
     metrics = [
-        {"label": "NGO Roles", "value": str(len(ngos)), "sub": f"Active {yr_span}"},
+        {"label": "Aggregate Reported Pay", "value": format_human_usd(agg_pay_total) if agg_pay_total > 0 else (format_human_usd(max_pay) if max_pay > 0 else "Unpaid / Board"), "sub": f"{pay_sub} ({pay_agg.get('paid_years_count', 0)} paid yrs)" if agg_pay_total > 0 else "IRS Part VII / FFATA"},
+        {"label": "Connected NGOs", "value": str(len(ngos)), "sub": f"Active {yr_span}"},
         {"label": "Linked Orgs' Cumulative Aid", "value": format_human_usd(linked_aid), "sub": "Multi-decade org total"},
-        {"label": "Peak Reported Pay", "value": format_human_usd(max_pay) if max_pay > 0 else "Unpaid / Board", "sub": "IRS Part VII / FFATA"},
     ]
     if fec_hl:
         metrics.append({"label": "Individual FEC Giving", "value": format_human_usd(fec_hl["total_usd"]), "sub": fec_hl["party_label"]})
@@ -1022,7 +1083,9 @@ def _drill_person(fl_key: str, *, parquet_root: Path) -> dict[str, Any]:
         "metrics": metrics,
         "sections": sections,
         "journalist_notes": notes,
-        "actions": [],
+        "actions": [
+            {"label": "Open Top-Down Breakout (Ground Zero) ↓", "action": "person_breakout", "id": clean_fl},
+        ],
     }
 
 
