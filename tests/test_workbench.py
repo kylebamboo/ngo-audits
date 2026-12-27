@@ -1014,6 +1014,21 @@ def test_six_desk_newsroom_homepage_and_etl() -> None:
             feed = r_feed.json()
             assert len(feed.get("desks") or []) == 6
             assert all(d.get("title") and d.get("hook") for d in feed["desks"])
+
+            # Wikipedia-style inline entity linking & new address/award/zone drilldowns
+            assert "appendWikiLinkedText(" in r_html.text
+            assert "button.wiki-link" in r_html.text
+            r_addr = client.get(f"{base}/api/drilldown", params={"kind": "address", "id": "44 FARNSWORTH ST"})
+            assert r_addr.status_code == 200
+            addr_data = r_addr.json()
+            assert "Farnsworth" in addr_data["headline"]
+            assert len(addr_data.get("sections") or []) >= 1
+            r_awd = client.get(f"{base}/api/drilldown", params={"kind": "award", "id": "ASST_NON_7200GH22IO00006_072"})
+            assert r_awd.status_code == 200
+            assert "ASST_NON_7200GH22IO00006_072" in r_awd.json()["headline"]
+            r_zone = client.get(f"{base}/api/drilldown", params={"kind": "zone", "id": "AFG"})
+            assert r_zone.status_code == 200
+            assert "Afghanistan" in r_zone.json()["headline"]
     finally:
         srv.shutdown()
         srv.server_close()

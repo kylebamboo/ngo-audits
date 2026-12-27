@@ -1683,6 +1683,32 @@
       flex-wrap: wrap;
     }
 
+    /* Wikipedia-style inline entity & record cross-links */
+    button.wiki-link {
+      display: inline;
+      background: transparent;
+      border: none;
+      padding: 0 2px;
+      margin: 0;
+      min-height: 0;
+      font: inherit;
+      color: var(--navy);
+      font-weight: 600;
+      text-decoration: underline dotted var(--navy);
+      text-underline-offset: 3px;
+      text-decoration-thickness: 1.5px;
+      cursor: pointer;
+      border-radius: 4px;
+      vertical-align: baseline;
+      text-align: left;
+    }
+
+    button.wiki-link:hover,
+    button.wiki-link:focus-visible {
+      background: var(--navy-soft);
+      text-decoration: underline solid var(--navy);
+    }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -2629,6 +2655,175 @@ function openBlindFeedView() {
   scrollToSection('sec-desks');
 }
 
+// Wikipedia-style inline cross-link registry (longest-match first, 100% safe DOM node builder)
+const WIKI_ENTITY_LINKS = [
+  // Shared physical headquarters addresses
+  { text: '44 Farnsworth Street in Boston', kind: 'address', id: '44 FARNSWORTH ST', tip: 'Inspect all entities registered at 44 Farnsworth St, Boston' },
+  { text: '44 Farnsworth Street', kind: 'address', id: '44 FARNSWORTH ST', tip: 'Inspect all entities registered at 44 Farnsworth St, Boston' },
+  { text: '44 Farnsworth St', kind: 'address', id: '44 FARNSWORTH ST', tip: 'Inspect all entities registered at 44 Farnsworth St, Boston' },
+  { text: '3508 Prospect Street NW', kind: 'address', id: '3508 PROSPECT ST', tip: 'Inspect co-located entities at 3508 Prospect St NW' },
+  { text: '3508 Prospect Street', kind: 'address', id: '3508 PROSPECT ST', tip: 'Inspect co-located entities at 3508 Prospect St NW' },
+  { text: '3508 Prospect St NW', kind: 'address', id: '3508 PROSPECT ST', tip: 'Inspect co-located entities at 3508 Prospect St NW' },
+  { text: '3100 Clarendon Blvd', kind: 'address', id: '3100 CLARENDON BLVD', tip: 'Inspect co-located entities at 3100 Clarendon Blvd' },
+  { text: '1401 K Street NW', kind: 'address', id: '1401 K ST', tip: 'Inspect co-located entities at 1401 K St NW' },
+  { text: '1401 K St NW', kind: 'address', id: '1401 K ST', tip: 'Inspect co-located entities at 1401 K St NW' },
+  // Named World Bank trust funds & clearinghouses
+  { text: 'Ukraine Gov Payroll & Pension Fund (PEACE)', kind: 'wb_bucket', id: 'PEACE', tip: 'Inspect World Bank PEACE Ukraine payroll fund' },
+  { text: 'Afghan Reconstruction Fund (ARTF)', kind: 'wb_bucket', id: 'ARTF', tip: 'Inspect World Bank ARTF Afghanistan fund' },
+  { text: 'Afghanistan Reconstruction Trust Fund', kind: 'wb_bucket', id: 'ARTF', tip: 'Inspect World Bank ARTF Afghanistan fund' },
+  { text: 'The Global Fund', kind: 'wb_bucket', id: 'GLOBAL_FUND', tip: 'Inspect World Bank Global Fund trustee account' },
+  { text: 'Green Climate Fund', kind: 'wb_bucket', id: 'GCF', tip: 'Inspect World Bank Green Climate Fund account' },
+  { text: 'World Bank (IBRD / IDA)', kind: 'wb_bucket', id: 'ALL', tip: 'Inspect World Bank clearinghouse split' },
+  { text: 'World Bank (IBRD)', kind: 'wb_bucket', id: 'ALL', tip: 'Inspect World Bank clearinghouse split' },
+  { text: 'World Bank', kind: 'wb_bucket', id: 'ALL', tip: 'Inspect World Bank clearinghouse split' },
+  // Organizations (longest names first)
+  { text: 'Consortium for Elections and Political Process Strengthening', kind: 'org', id: '521943638', tip: 'Inspect CEPPS federal awards & tax filings' },
+  { text: 'Cooperative for Assistance and Relief Everywhere', kind: 'org', id: '131685039', tip: 'Inspect CARE USA filings & awards' },
+  { text: 'JSI Research & Training Institute', kind: 'org', id: '042679824', tip: 'Inspect JSI Research & Training Institute (EIN 04-2679824)' },
+  { text: 'JSI Research and Training Institute', kind: 'org', id: '042679824', tip: 'Inspect JSI Research & Training Institute (EIN 04-2679824)' },
+  { text: 'International Organization for Migration', kind: 'org', id: '536003423', tip: 'Inspect IOM federal awards & filings' },
+  { text: 'Population Services International', kind: 'org', id: '560942853', tip: 'Inspect PSI federal awards & tax filings' },
+  { text: 'Management Sciences for Health', kind: 'org', id: '042482188', tip: 'Inspect MSH federal awards & tax filings' },
+  { text: 'Creative Associates International', kind: 'org', id: 'DBG1D86ZUQH4', tip: 'Inspect Creative Associates federal contracts' },
+  { text: 'Education Development Center', kind: 'org', id: '042241718', tip: 'Inspect Education Development Center filings' },
+  { text: 'Federal Resources Corporation', kind: 'org', id: 'FZK7KZZJYNQ9', tip: 'Inspect Federal Resources Corp. contracts' },
+  { text: 'Global Vaccine Alliance (Gavi)', kind: 'org', id: 'YWKQZ1GB26W1', tip: 'Inspect Gavi Vaccine Alliance awards' },
+  { text: 'Save the Children Federation', kind: 'org', id: '060726487', tip: 'Inspect Save the Children filings & awards' },
+  { text: 'Bancroft Global Development', kind: 'org', id: '541955545', tip: 'Inspect Bancroft Global Development (EIN 54-1955545)' },
+  { text: 'Family Health International', kind: 'org', id: '237413005', tip: 'Inspect FHI 360 filings & awards' },
+  { text: 'Research Triangle Institute', kind: 'org', id: '560686338', tip: 'Inspect RTI International filings & awards' },
+  { text: 'International Youth Foundation', kind: 'org', id: '382935397', tip: 'Inspect International Youth Foundation filings' },
+  { text: 'Center for Victims of Torture', kind: 'org', id: '363383933', tip: 'Inspect Center for Victims of Torture filings' },
+  { text: 'Indian Ocean Properties LLC', kind: 'org', id: 'R61SXY8MG7J5', tip: 'Inspect Indian Ocean Properties LLC records' },
+  { text: 'Indian Ocean Properties', kind: 'org', id: 'R61SXY8MG7J5', tip: 'Inspect Indian Ocean Properties LLC records' },
+  { text: 'Catholic Relief Services', kind: 'org', id: '135563422', tip: 'Inspect Catholic Relief Services filings' },
+  { text: 'Development Alternatives', kind: 'org', id: '520904808', tip: 'Inspect DAI / Development Alternatives filings' },
+  { text: 'Partners of the Americas', kind: 'org', id: '520848769', tip: 'Inspect Partners of the Americas filings' },
+  { text: 'UN World Food Programme (WFP)', kind: 'org', id: 'EBJMGSYM9C77', tip: 'Inspect UN World Food Programme awards' },
+  { text: 'World Food Programme', kind: 'org', id: 'EBJMGSYM9C77', tip: 'Inspect UN World Food Programme awards' },
+  { text: 'Chemonics International', kind: 'org', id: '522145827', tip: 'Inspect Chemonics International contracts' },
+  { text: 'Church World Service', kind: 'org', id: '134080201', tip: 'Inspect Church World Service filings' },
+  { text: 'Vernonburg Group LLC', kind: 'org', id: 'DWBMDHP3K721', tip: 'Inspect Vernonburg Group LLC records' },
+  { text: 'John Snow, Incorporated', kind: 'org', id: '042578580', tip: 'Inspect John Snow, Inc. (for-profit affiliate)' },
+  { text: 'John Snow Incorporated', kind: 'org', id: '042578580', tip: 'Inspect John Snow, Inc. (for-profit affiliate)' },
+  { text: 'John Snow, Inc.', kind: 'org', id: '042578580', tip: 'Inspect John Snow, Inc. (for-profit affiliate)' },
+  { text: 'John Snow Inc.', kind: 'org', id: '042578580', tip: 'Inspect John Snow, Inc. (for-profit affiliate)' },
+  { text: 'World Education, Inc.', kind: 'org', id: '131804349', tip: 'Inspect World Education (EIN 13-1804349)' },
+  { text: 'World Education', kind: 'org', id: '131804349', tip: 'Inspect World Education (EIN 13-1804349)' },
+  { text: 'EcoHealth Alliance', kind: 'org', id: '311726494', tip: 'Inspect EcoHealth Alliance filings & awards' },
+  { text: 'Save the Children', kind: 'org', id: '060726487', tip: 'Inspect Save the Children filings & awards' },
+  { text: 'Internews Network', kind: 'org', id: '943027961', tip: 'Inspect Internews Network filings & awards' },
+  { text: 'Vernonburg Group', kind: 'org', id: 'DWBMDHP3K721', tip: 'Inspect Vernonburg Group LLC records' },
+  { text: 'Bancroft Global', kind: 'org', id: '541955545', tip: 'Inspect Bancroft Global Development' },
+  { text: 'Freedom House', kind: 'org', id: '131656647', tip: 'Inspect Freedom House filings & awards' },
+  { text: 'PartnersGlobal', kind: 'org', id: '943065016', tip: 'Inspect PartnersGlobal filings & awards' },
+  { text: 'Project HOPE', kind: 'org', id: '530242962', tip: 'Inspect Project HOPE filings & awards' },
+  { text: 'Abt Associates', kind: 'org', id: 'H67VP6E8KKR6', tip: 'Inspect Abt Associates contracts' },
+  { text: 'Abt Global LLC', kind: 'org', id: 'C9S1NLQ67626', tip: 'Inspect Abt Global LLC contracts' },
+  { text: 'DAI Global LLC', kind: 'org', id: 'JKMEF5QVJK24', tip: 'Inspect DAI Global LLC contracts' },
+  { text: 'Gavi Alliance', kind: 'org', id: 'YWKQZ1GB26W1', tip: 'Inspect Gavi Vaccine Alliance awards' },
+  { text: 'Root Capital', kind: 'org', id: '043478123', tip: 'Inspect Root Capital filings & awards' },
+  { text: 'Aceli Africa', kind: 'org', id: '843344516', tip: 'Inspect Aceli Africa filings & awards' },
+  { text: 'Mercy Corps', kind: 'org', id: '911148123', tip: 'Inspect Mercy Corps filings & awards' },
+  { text: 'CRDF Global', kind: 'org', id: '541773406', tip: 'Inspect CRDF Global filings & awards' },
+  { text: 'Abt Global', kind: 'org', id: 'C9S1NLQ67626', tip: 'Inspect Abt Global LLC contracts' },
+  { text: 'DAI Global', kind: 'org', id: 'JKMEF5QVJK24', tip: 'Inspect DAI Global LLC contracts' },
+  { text: 'Mercy-USA', kind: 'org', id: '382846307', tip: 'Inspect Mercy-USA filings & awards' },
+  { text: 'Chemonics', kind: 'org', id: '522145827', tip: 'Inspect Chemonics International contracts' },
+  { text: 'Internews', kind: 'org', id: '943027961', tip: 'Inspect Internews Network filings & awards' },
+  { text: 'Dalberg', kind: 'org', id: 'GUZUXPP5NFV7', tip: 'Inspect Dalberg federal awards' },
+  { text: 'FHI 360', kind: 'org', id: '237413005', tip: 'Inspect FHI 360 filings & awards' },
+  { text: 'UNICEF', kind: 'org', id: 'MRMSDA8LK7H5', tip: 'Inspect UNICEF federal grants' },
+  { text: 'CEPPS', kind: 'org', id: '521943638', tip: 'Inspect CEPPS filings & awards' },
+  { text: 'Gavi', kind: 'org', id: 'YWKQZ1GB26W1', tip: 'Inspect Gavi Vaccine Alliance awards' },
+  // Contested & post-coup zones
+  { text: 'Burkina Faso', kind: 'zone', id: 'BFA', tip: 'Inspect U.S. aid into post-coup Burkina Faso' },
+  { text: 'Afghanistan', kind: 'zone', id: 'AFG', tip: 'Inspect U.S. aid into Afghanistan' },
+  { text: 'Venezuela', kind: 'zone', id: 'VEN', tip: 'Inspect U.S. aid into Venezuela' },
+  { text: 'Myanmar', kind: 'zone', id: 'MMR', tip: 'Inspect U.S. aid into post-coup Myanmar' },
+  { text: 'Burma', kind: 'zone', id: 'MMR', tip: 'Inspect U.S. aid into post-coup Myanmar (Burma)' },
+  { text: 'Sudan', kind: 'zone', id: 'SDN', tip: 'Inspect U.S. aid into Sudan' },
+  { text: 'Syria', kind: 'zone', id: 'SYR', tip: 'Inspect U.S. aid into Syria' },
+  { text: 'Yemen', kind: 'zone', id: 'YEM', tip: 'Inspect U.S. aid into Yemen' },
+  { text: 'Niger', kind: 'zone', id: 'NER', tip: 'Inspect U.S. aid into post-coup Niger' },
+  { text: 'Mali', kind: 'zone', id: 'MLI', tip: 'Inspect U.S. aid into post-coup Mali' },
+  { text: 'Cuba', kind: 'zone', id: 'CUB', tip: 'Inspect U.S. civil-society grants in Cuba' },
+];
+
+const _WIKI_ESC_RE = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const _WIKI_LOOKUP = new Map(WIKI_ENTITY_LINKS.map((e) => [e.text.toLowerCase(), e]));
+const _WIKI_COMBINED_RE = new RegExp(
+  '(' +
+    '\\b(?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+\\b' +
+    '|\\bEIN\\s+\\d{2}-?\\d{7}\\b' +
+    '|\\bPEACE\\b|\\bARTF\\b' +
+    '|' + WIKI_ENTITY_LINKS.map((e) => `(?<![A-Za-z0-9])${_WIKI_ESC_RE(e.text)}(?![A-Za-z0-9])`).join('|') +
+  ')',
+  'gi'
+);
+
+function appendWikiLinkedText(parentEl, rawText) {
+  const text = String(rawText || '');
+  if (!text) return;
+  _WIKI_COMBINED_RE.lastIndex = 0;
+  let lastIdx = 0;
+  let m;
+  while ((m = _WIKI_COMBINED_RE.exec(text)) !== null) {
+    const start = m.index;
+    const tok = m[0];
+    // Keep PEACE/ARTF case-sensitive so everyday "peace" is never turned into a Ukraine fund link
+    if ((tok.toLowerCase() === 'peace' || tok.toLowerCase() === 'artf') && tok !== tok.toUpperCase()) {
+      continue;
+    }
+    if (start > lastIdx) {
+      parentEl.appendChild(document.createTextNode(text.slice(lastIdx, start)));
+    }
+    let kind = '';
+    let id = '';
+    let tip = '';
+    if (/^(?:ASST_NON|CONT_AWD|CONT_IDV)_/i.test(tok)) {
+      kind = 'award';
+      id = tok;
+      tip = `Inspect federal award ${tok}`;
+    } else if (/^EIN\s+\d{2}-?\d{7}$/i.test(tok)) {
+      kind = 'org';
+      id = tok.replace(/[^0-9]/g, '');
+      tip = `Inspect tax-exempt organization ${tok}`;
+    } else if (tok === 'PEACE' || tok === 'ARTF') {
+      kind = 'wb_bucket';
+      id = tok;
+      tip = tok === 'PEACE' ? 'Inspect World Bank PEACE Ukraine fund' : 'Inspect World Bank ARTF Afghanistan fund';
+    } else {
+      const hit = _WIKI_LOOKUP.get(tok.toLowerCase());
+      if (hit) {
+        kind = hit.kind;
+        id = hit.id;
+        tip = hit.tip;
+      }
+    }
+    if (kind && id) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wiki-link';
+      btn.textContent = tok;
+      btn.title = tip;
+      const kCap = kind;
+      const idCap = id;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openDrilldown(kCap, idCap);
+      });
+      parentEl.appendChild(btn);
+    } else {
+      parentEl.appendChild(document.createTextNode(tok));
+    }
+    lastIdx = start + tok.length;
+  }
+  if (lastIdx < text.length) {
+    parentEl.appendChild(document.createTextNode(text.slice(lastIdx)));
+  }
+}
+
 let liveBlindFeedData = null;
 let activeDeskSlug = '';
 let deskFilterMode = 'top50'; // 'top50' | 'verified' | 'all'
@@ -2956,7 +3151,7 @@ function renderDeskWorkspace() {
     h4.textContent = it.title || it.display_name || 'Audit Finding';
 
     const p = document.createElement('p');
-    p.textContent = it.plain_summary || '';
+    appendWikiLinkedText(p, it.plain_summary || '');
 
     const acts = document.createElement('div');
     acts.className = 'desk-brief-actions';
@@ -3181,7 +3376,7 @@ function renderFeaturedStories(stories) {
 
     const deck = document.createElement('p');
     deck.className = 'story-deck';
-    deck.textContent = s.deck || '';
+    appendWikiLinkedText(deck, s.deck || '');
 
     let ccEl = null;
     if (s.credit_card_bar) {
@@ -3234,7 +3429,7 @@ function renderFeaturedStories(stories) {
         dt.textContent = beat.date || '';
         const ev = document.createElement('span');
         ev.className = 'tl-event';
-        ev.textContent = beat.event || '';
+        appendWikiLinkedText(ev, beat.event || '');
         li.append(dt, ev);
         tlEl.appendChild(li);
       }
@@ -3250,7 +3445,8 @@ function renderFeaturedStories(stories) {
       if (!body) continue;
       const li = document.createElement('li');
       const b = document.createElement('strong'); b.textContent = lead;
-      li.append(b, document.createTextNode(body));
+      li.appendChild(b);
+      appendWikiLinkedText(li, body);
       ul.appendChild(li);
     }
 
@@ -3260,7 +3456,8 @@ function renderFeaturedStories(stories) {
       qBox.className = 'story-question-box';
       const qb = document.createElement('strong');
       qb.textContent = 'The Unanswered Question';
-      qBox.append(qb, document.createTextNode(s.open_question));
+      qBox.appendChild(qb);
+      appendWikiLinkedText(qBox, s.open_question);
     }
 
     const foot = document.createElement('div');
@@ -4815,7 +5012,8 @@ function renderSelectedDoc() {
     }
   }
   dTitle.textContent = d.title;
-  dSum.textContent = d.plain_summary;
+  dSum.replaceChildren();
+  appendWikiLinkedText(dSum, d.plain_summary || '');
   const dFb = document.getElementById('digest-feedback');
   if (dFb) {
     dFb.replaceChildren(createFeedbackWidget(`brief:${d.kind || 'doc'}:${d.item_id || idx}`));
@@ -4997,7 +5195,7 @@ async function openDrilldown(kind, id, opts = {}) {
 
     const lede = document.createElement('p');
     lede.className = 'drill-lede';
-    lede.textContent = data.lede || '';
+    appendWikiLinkedText(lede, data.lede || '');
 
     body.append(kicker, h2, lede);
 
@@ -5027,7 +5225,7 @@ async function openDrilldown(kind, id, opts = {}) {
         sn.style.fontSize = '13.5px';
         sn.style.color = 'var(--muted)';
         sn.style.margin = '0 0 10px';
-        sn.textContent = sec.note;
+        appendWikiLinkedText(sn, sec.note);
         secEl.appendChild(sn);
       }
 
@@ -5138,9 +5336,9 @@ async function openDrilldown(kind, id, opts = {}) {
       const box = document.createElement('div');
       box.className = 'drill-note-box';
       const nh = document.createElement('h4');
-      nh.textContent = note.heading || 'Audit Note';
+      nh.textContent = (typeof note === 'string' ? 'Audit Note' : (note.heading || 'Audit Note'));
       const np = document.createElement('p');
-      np.textContent = note.body || '';
+      appendWikiLinkedText(np, typeof note === 'string' ? note : (note.body || ''));
       box.append(nh, np);
       body.appendChild(box);
     }

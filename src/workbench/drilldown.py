@@ -10,7 +10,9 @@ individual giving).
 
 from __future__ import annotations
 
+import json
 import re
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -776,7 +778,18 @@ def _drill_year(year_str: str, *, parquet_root: Path) -> dict[str, Any]:
 def _drill_zone(zone_id: str, *, parquet_root: Path) -> dict[str, Any]:
     """Build an investigative drilldown for any USAID (072) post-coup, sanctioned, or civil-society window."""
     zones = get_crisis_zone_aid(parquet_root=parquet_root)
+    z_up = str(zone_id or "").strip().upper()
     target = next((z for z in zones if z["award_identifier"] == zone_id), None)
+    if target is None and z_up:
+        target = next(
+            (
+                z
+                for z in zones
+                if str((z.get("evidence") or {}).get("country_iso3") or "").upper() == z_up
+                or z_up in str(z.get("display_name") or "").upper()
+            ),
+            None,
+        )
     if target is None:
         return {"kind": "zone", "id": zone_id, "kicker": "Not Found", "headline": "Zone record not found", "lede": "", "metrics": [], "sections": [], "journalist_notes": [], "actions": []}
 
@@ -1145,6 +1158,312 @@ def _drill_kpi(kpi_id: str, *, parquet_root: Path) -> dict[str, Any]:
     return {"kind": "kpi", "id": key, "kicker": "Archive Summary", "headline": "Summary unavailable", "lede": "", "metrics": [], "sections": [], "journalist_notes": [], "actions": []}
 
 
+def _drill_address(addr_query: str, *, parquet_root: Path) -> dict[str, Any]:
+    """Build a Wikipedia-style drilldown for a shared physical headquarters address (e.g. 44 Farnsworth St)."""
+    q_up = re.sub(r"\s+", " ", str(addr_query or "").strip().upper())
+    d10_p = parquet_root / "detector_leads" / "d10_co_located_hybrids_and_vendor_self_dealing_leads.parquet"
+    norm_dir = parquet_root / "normalized"
+    if not q_up or not d10_p.exists():
+        return {
+            "kind": "address",
+            "id": addr_query,
+            "kicker": "Shared Address Lookup",
+            "headline": addr_query or "Address not found",
+            "lede": "No co-located charity/for-profit cluster matched this street address.",
+            "metrics": [],
+            "sections": [],
+            "journalist_notes": [],
+            "actions": [],
+        }
+
+    # Normalize common street suffixes so "44 Farnsworth Street" matches "44 FARNSWORTH ST"
+    q_stem = re.sub(r"\b(STREET|AVENUE|BOULEVARD|ROAD|DRIVE|SUITE)\b", lambda m: {
+        "STREET": "ST", "AVENUE": "AVE", "BOULEVARD": "BLVD", "ROAD": "RD", "DRIVE": "DR", "SUITE": "STE"
+    }[m.group(1)], q_up)
+
+    with memory_duckdb() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT award_identifier, constant_dollars, status_flag, evidence_json
+            FROM read_parquet('{_esc(d10_p)}')
+            WHERE UPPER(award_identifier) LIKE ? OR UPPER(evidence_json) LIKE ?
+            ORDER BY (award_identifier LIKE 'D10A_%') DESC, constant_dollars DESC NULLS LAST
+            LIMIT 12
+            """,
+            [f"%{q_stem}%", f"%{q_stem}%"],
+        ).fetchall()
+
+        if not rows:
+            return {
+                "kind": "address",
+                "id": addr_query,
+                "kicker": "Shared Address Lookup",
+                "headline": addr_query,
+                "lede": "No co-located headquarters record matched this street address in our public filings.",
+                "metrics": [],
+                "sections": [],
+                "journalist_notes": [],
+                "actions": [],
+            }
+
+        primary_ev: dict[str, Any] = {}
+        primary_usd = 0.0
+        same_roof_loops: list[dict[str, Any]] = []
+        for aid, usd, _sflag, ev_raw in rows:
+            try:
+                ev = json.loads(ev_raw) if ev_raw else {}
+            except Exception:
+                ev = {}
+            if str(aid).startswith("D10A_") and not primary_ev:
+                primary_ev = ev
+                primary_usd = float(usd or 0.0)
+            elif str(aid).startswith("D10B_"):
+                same_roof_loops.append(ev)
+
+        if not primary_ev:
+            primary_ev = json.loads(rows[0][3]) if rows[0][3] else {}
+            primary_usd = float(rows[0][1] or 0.0)
+
+        phy_norm = str(primary_ev.get("phy_addr_norm") or addr_query)
+        addr_pretty = ", ".join(p.strip().title() if len(p.strip()) > 2 else p.strip().upper() for p in phy_norm.split("|") if p.strip())
+        c3_eins = [str(e) for e in (primary_ev.get("c3_eins") or []) if e]
+        c3_ueis = [str(u).upper() for u in (primary_ev.get("c3_ueis") or []) if u]
+        fp_ueis = [str(u).upper() for u in (primary_ev.get("forprofit_ueis") or []) if u]
+        all_ueis = sorted(set(c3_ueis + fp_ueis))
+
+        # Resolve per-resident federal obligations and EINs
+        resident_bars: list[dict[str, Any]] = []
+        if all_ueis and (norm_dir / "awards_standalone.parquet").exists():
+            uph = ", ".join("?" for _ in all_ueis)
+            awd_by_u = dict(
+                conn.execute(
+                    f"""
+                    WITH a AS (
+                        SELECT UPPER(TRIM(recipient_uei)) AS u, COALESCE(net_obligated_const_2026, net_obligated, 0.0) AS ob
+                        FROM read_parquet('{_esc(norm_dir / "awards_standalone.parquet")}')
+                        WHERE UPPER(TRIM(recipient_uei)) IN ({uph})
+                        UNION ALL
+                        SELECT UPPER(TRIM(recipient_uei)) AS u, COALESCE(net_obligated_const_2026, net_obligated, 0.0) AS ob
+                        FROM read_parquet('{_esc(norm_dir / "awards_child_orders.parquet")}')
+                        WHERE UPPER(TRIM(recipient_uei)) IN ({uph})
+                    )
+                    SELECT u, SUM(ob) FROM a GROUP BY 1
+                    """,
+                    all_ueis + all_ueis,
+                ).fetchall()
+            )
+            cw_by_u = {
+                str(u): (str(nm or u), str(e) if e else None, str(ec or ""))
+                for u, nm, e, ec in conn.execute(
+                    f"""
+                    SELECT UPPER(TRIM(uei)), MAX(canonical_name_norm), MAX(ein), MAX(entity_class)
+                    FROM read_parquet('{_esc(norm_dir / "entity_crosswalk.parquet")}')
+                    WHERE UPPER(TRIM(uei)) IN ({uph})
+                    GROUP BY 1
+                    """,
+                    all_ueis,
+                ).fetchall()
+            }
+            max_u = max([float(v or 0.0) for v in awd_by_u.values()] + [1.0])
+            for u in all_ueis:
+                nm, ein_u, ecls = cw_by_u.get(u, (u, None, "FOR_PROFIT" if u in fp_ueis else "US_501C3"))
+                ob_u = float(awd_by_u.get(u, 0.0) or 0.0)
+                role_lbl = "For-Profit Company" if (u in fp_ueis or ecls == "FOR_PROFIT") else "Tax-Exempt Charity (501(c)(3))"
+                resident_bars.append(
+                    {
+                        "label": _clean_org_display(nm),
+                        "value_label": format_human_usd(ob_u) if ob_u >= 1000 else "Registered Co-Tenant",
+                        "pct": round(100.0 * ob_u / max_u, 1) if ob_u > 0 else 12.0,
+                        "sub": f"{role_lbl} · Click to inspect filings & awards",
+                        "drill": {"kind": "org", "id": ein_u or u},
+                    }
+                )
+            resident_bars.sort(key=lambda x: x["pct"], reverse=True)
+
+    p7b_usd = float(primary_ev.get("cross_boundary_part7b_usd") or 0.0)
+    sl_usd = float(primary_ev.get("cross_boundary_schedule_l_usd") or 0.0)
+    sched_r = bool(primary_ev.get("schedule_r_disclosed_twin"))
+    n_ents = int(primary_ev.get("distinct_uei_count") or len(resident_bars))
+
+    metrics = [
+        {"label": "Combined Federal Aid", "value": format_human_usd(primary_usd), "sub": "2026 USD across co-located entities"},
+        {"label": "Entities Under One Roof", "value": str(n_ents), "sub": f"{len(c3_eins)} charity EINs + {len(fp_ueis)} for-profit UEIs"},
+        {"label": "Cross-Boundary Contractor Pay", "value": format_human_usd(p7b_usd) if p7b_usd > 0 else "$0", "sub": "Form 990 Part VII-B payments"},
+        {"label": "Disclosed Insider Deals", "value": format_human_usd(sl_usd) if sl_usd > 0 else "$0", "sub": f"Schedule L ({'Schedule R linked' if sched_r else 'No Schedule R link'})"},
+    ]
+
+    sections: list[dict[str, Any]] = []
+    if resident_bars:
+        sections.append(
+            {
+                "kind": "bars",
+                "title": "Organizations Registered at This Street Address",
+                "note": "Click any resident charity or for-profit company to open its full federal awards, tax filings, and leadership profile.",
+                "items": resident_bars,
+            }
+        )
+    if same_roof_loops:
+        loop_bars = [
+            {
+                "label": f"{_clean_org_display(str(lp.get('prime_name') or ''))} → {_clean_org_display(str(lp.get('subawardee_name') or ''))}",
+                "value_label": format_human_usd(float(lp.get("same_roof_subaward_const_2026_usd") or lp.get("same_roof_subaward_usd") or 0.0)),
+                "pct": 100.0,
+                "sub": f"{int(lp.get('same_roof_txns') or 0)} same-address sub-awards reported in FSRS",
+                "drill": {"kind": "org", "id": str(lp.get("prime_uei") or "")},
+            }
+            for lp in same_roof_loops[:5]
+        ]
+        sections.append(
+            {
+                "kind": "bars",
+                "title": "Same-Roof Sub-Awards Between Neighbors",
+                "note": "Federal sub-awards routed from one entity at this address to another entity registered under the exact same roof.",
+                "items": loop_bars,
+            }
+        )
+
+    maps_q = urllib.parse.quote_plus(addr_pretty)
+    return {
+        "kind": "address",
+        "id": phy_norm,
+        "kicker": "Shared Headquarters Investigation",
+        "headline": addr_pretty,
+        "lede": (
+            f"Public SAM.gov and IRS filings place {n_ents} distinct organizations at {addr_pretty}, spanning both "
+            f"tax-exempt charities and private for-profit firms with {format_human_usd(primary_usd)} in combined federal awards."
+        ),
+        "metrics": metrics,
+        "sections": sections,
+        "journalist_notes": [
+            {
+                "heading": "Related-Entity Disclosure",
+                "body": f"Schedule R related-entity disclosure across this roof: {'Yes (disclosed as affiliated)' if sched_r else 'Not disclosed on Schedule R'}.",
+            },
+            {
+                "heading": "What to Check Next",
+                "body": "Click any resident organization above to compare federal grant inflows against Part VII-B contractor payments and Schedule L insider transactions.",
+            },
+        ],
+        "actions": [
+            {"label": "Inspect Building on Google Maps ↗", "url": f"https://www.google.com/maps/search/?api=1&query={maps_q}"},
+        ],
+    }
+
+
+def _drill_award(award_id: str, *, parquet_root: Path) -> dict[str, Any]:
+    """Build a Wikipedia-style drilldown for any specific federal grant or contract ID."""
+    aid = str(award_id or "").strip()
+    norm_dir = parquet_root / "normalized"
+    if not aid or not (norm_dir / "awards_standalone.parquet").exists():
+        return {"kind": "award", "id": aid, "kicker": "Federal Award", "headline": aid, "lede": "Award record not found.", "metrics": [], "sections": [], "journalist_notes": [], "actions": []}
+
+    with memory_duckdb() as conn:
+        row = conn.execute(
+            f"""
+            WITH all_a AS (
+                SELECT generated_unique_award_id, recipient_uei, recipient_name_norm, awarding_agency_code,
+                       pop_country_code, first_action_date, latest_action_date,
+                       COALESCE(net_obligated, 0.0) AS ob_nom,
+                       COALESCE(net_obligated_const_2026, 0.0) AS ob_2026,
+                       COALESCE(effective_outlay_usd, cumulative_outlays, 0.0) AS outl,
+                       COALESCE(max_ceiling_value, 0.0) AS ceil_usd,
+                       award_description
+                FROM read_parquet('{_esc(norm_dir / "awards_standalone.parquet")}')
+                WHERE generated_unique_award_id = ?
+                UNION ALL
+                SELECT generated_unique_award_id, recipient_uei, recipient_name_norm, awarding_agency_code,
+                       pop_country_code, first_action_date, latest_action_date,
+                       COALESCE(net_obligated, 0.0) AS ob_nom,
+                       COALESCE(net_obligated_const_2026, 0.0) AS ob_2026,
+                       COALESCE(effective_outlay_usd, cumulative_outlays, 0.0) AS outl,
+                       COALESCE(max_ceiling_value, 0.0) AS ceil_usd,
+                       award_description
+                FROM read_parquet('{_esc(norm_dir / "awards_child_orders.parquet")}')
+                WHERE generated_unique_award_id = ?
+            )
+            SELECT * FROM all_a LIMIT 1
+            """,
+            [aid, aid],
+        ).fetchone()
+        doge_r = None
+        doge_p = norm_dir / "bridge_doge_to_usaspending.parquet"
+        if doge_p.exists():
+            doge_r = conn.execute(
+                f"SELECT COALESCE(claimed_savings, 0.0) FROM read_parquet('{_esc(doge_p)}') WHERE generated_unique_award_id = ? LIMIT 1",
+                [aid],
+            ).fetchone()
+        cw_ein = None
+        if row and row[1]:
+            er = conn.execute(
+                f"SELECT MAX(ein), MAX(canonical_name_norm) FROM read_parquet('{_esc(norm_dir / 'entity_crosswalk.parquet')}') WHERE UPPER(TRIM(uei)) = UPPER(TRIM(?))",
+                [str(row[1])],
+            ).fetchone()
+            if er:
+                cw_ein = er[0]
+
+    if not row:
+        return {
+            "kind": "award",
+            "id": aid,
+            "kicker": "Federal Award Lookup",
+            "headline": aid,
+            "lede": "This award ID was not found in our normalized USAID/State/DFC table, but you can verify it directly on USAspending.gov.",
+            "metrics": [],
+            "sections": [],
+            "journalist_notes": [],
+            "actions": [{"label": f"Verify {aid} on USAspending.gov ↗", "url": f"https://www.usaspending.gov/award/{aid}"}],
+        }
+
+    _id, uei, rnm, agc, ctry, fdt, ldt, ob_nom, ob_2026, outl, ceil_usd, desc = row
+    ag_map = {"072": "USAID", "019": "U.S. State Dept.", "077": "U.S. Development Finance Corp."}
+    ag_name = ag_map.get(str(agc or ""), f"Agency {agc}")
+    rec_clean = _clean_org_display(str(rnm or uei or "Recipient"))
+    claimed = float(doge_r[0]) if doge_r and doge_r[0] else 0.0
+    unspent = max(0.0, float(ob_nom) - float(outl))
+
+    metrics = [
+        {"label": "Promised (Signed)", "value": format_human_usd(float(ob_nom)), "sub": f"{format_human_usd(float(ob_2026))} in 2026 USD"},
+        {"label": "Cash Paid Out", "value": format_human_usd(float(outl)), "sub": f"Unspent balance: {format_human_usd(unspent)}"},
+        {"label": "Maximum Credit Limit", "value": format_human_usd(float(ceil_usd)) if float(ceil_usd) > 0 else "Grant (No Cap)", "sub": f"Active {str(fdt or '')[:10]} to {str(ldt or '')[:10]}"},
+    ]
+    if claimed > 0:
+        metrics.append({"label": "2025 Reported Cut", "value": format_human_usd(claimed), "sub": "Compare against Unspent Balance above"})
+
+    sections: list[dict[str, Any]] = [
+        {
+            "kind": "bars",
+            "title": "Recipient Organization",
+            "note": "Click the recipient below to explore all of its federal awards, tax filings, and related entities.",
+            "items": [
+                {
+                    "label": rec_clean,
+                    "value_label": format_human_usd(float(ob_nom)),
+                    "pct": 100.0,
+                    "sub": f"{ag_name} · Performance country: {ctry or 'Not listed'}",
+                    "drill": {"kind": "org", "id": str(cw_ein or uei or rec_clean)},
+                }
+            ],
+        }
+    ]
+
+    return {
+        "kind": "award",
+        "id": aid,
+        "kicker": f"{ag_name} Federal Award Record",
+        "headline": f"{rec_clean}: {aid}",
+        "lede": str(desc or f"{ag_name} award to {rec_clean} active from {fdt or 'N/A'} through {ldt or 'N/A'}.").strip(),
+        "metrics": metrics,
+        "sections": sections,
+        "journalist_notes": [
+            {
+                "heading": "How to Verify Savings Claims",
+                "body": "Compare Cash Paid Out against Promised (Signed) and Maximum Credit Limit to verify whether any reported cancellation saved real cash or trimmed an unused spending cap.",
+            }
+        ],
+        "actions": [{"label": f"Verify {aid} on USAspending.gov ↗", "url": f"https://www.usaspending.gov/award/{aid}"}],
+    }
+
+
 def get_investigative_drilldown(
     kind: str,
     target_id: str,
@@ -1158,6 +1477,10 @@ def get_investigative_drilldown(
     k = str(kind or "").strip().lower()
     if k == "org":
         return _drill_org(target_id, include_stage1c=include_stage1c, parquet_root=parquet_root)
+    if k == "address":
+        return _drill_address(target_id, parquet_root=parquet_root)
+    if k == "award":
+        return _drill_award(target_id, parquet_root=parquet_root)
     if k == "wb_bucket":
         return _drill_wb_bucket(target_id, parquet_root=parquet_root)
     if k == "year":
