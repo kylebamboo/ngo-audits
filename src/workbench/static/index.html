@@ -2436,10 +2436,10 @@
           <span id="graph-title" class="panel-title">CEPPS (EIN 521943638)</span>
           <div class="toolbar">
             <label class="sr-only" for="poi-q">Search person or public official</label>
-            <input id="poi-q" placeholder="Search person or official (e.g. Joel Lamstein, Tim Kaine)" />
+            <input id="poi-q" placeholder="Search person or official (e.g. Joel Lamstein, Kenneth Wollack)" />
             <button type="button" class="primary" onclick="doPersonSearch()" style="min-height:42px;padding:6px 14px;font-size:14.5px;">Person Breakout &darr;</button>
-            <button type="button" class="sec" onclick="doPoiFamilySearch()" title="5-level family tree with political, charity, and corporate ties">5-Level Family</button>
-            <label class="checkbox-pill" title="Include SEC corporate ties during family search">
+            <button id="btn-poi-family" type="button" class="sec" onclick="doPoiFamilySearch()" title="5-level family tree with political, charity, and corporate ties">5-Level Family</button>
+            <label id="lbl-sec-enrich" class="checkbox-pill" title="Include SEC corporate ties during family search">
               <input id="sec-enrich" type="checkbox" />
               <span>Include SEC</span>
             </label>
@@ -2603,7 +2603,21 @@ let graphMode = 'org';
 let graphViewMode = 'breakout';
 let graphFilter = 'all';
 let graphShowAll = false;
+let stage1cAvailable = null;
 const connTrail = [];
+
+function syncStage1cToolbar(available) {
+  if (typeof available !== 'boolean') return;
+  stage1cAvailable = available;
+  const famBtn = document.getElementById('btn-poi-family');
+  const secLbl = document.getElementById('lbl-sec-enrich');
+  const inp = document.getElementById('poi-q');
+  if (famBtn) famBtn.style.display = available ? '' : 'none';
+  if (secLbl) secLbl.style.display = available ? '' : 'none';
+  if (inp && !available) {
+    inp.placeholder = 'Search charity leader (e.g. Joel Lamstein, Kenneth Wollack)';
+  }
+}
 let isRestoringUrlState = false;
 let pendingUrlBriefId = '';
 let pendingUrlDeskOpts = null;
@@ -4619,9 +4633,12 @@ async function loadGraph(ident, opts = {}) {
   document.getElementById('family-roster').style.display = 'none';
   try {
     const data = await fetchJson('/api/graph?id=' + encodeURIComponent(ident), 'graph');
+    const hasS1c = Boolean(data.breakout && data.breakout.stage1c_included);
+    syncStage1cToolbar(hasS1c);
     if (data.ein) {
       currentEin = data.ein;
-      loadOrgPeople(data.ein);
+      if (hasS1c) loadOrgPeople(data.ein);
+      else loadOrgPeople(null);
     } else {
       loadOrgPeople(null);
     }
@@ -4658,6 +4675,7 @@ async function loadPersonBreakout(nameOrFl, opts = {}) {
     if (ctxEin) qs.set('ein', String(ctxEin));
     const data = await fetchJson('/api/person-connections?' + qs.toString(), 'graph');
     showStatus('');
+    syncStage1cToolbar(Boolean(data.stage1c_included));
     const gz = data.ground_zero || {};
     const disp = gz.display_name || opts.label || cleanName;
     const personKey = gz.fl_key || cleanName;
@@ -4775,6 +4793,7 @@ async function doPersonSearch() {
   try {
     const data = await fetchJson('/api/person-connections?name=' + encodeURIComponent(q), 'graph');
     showStatus('');
+    syncStage1cToolbar(Boolean(data && data.stage1c_included));
     if (data && data.found) {
       document.getElementById('family-roster').style.display = 'none';
       loadOrgPeople(null);
@@ -4790,7 +4809,11 @@ async function doPersonSearch() {
       setBreakoutData(data, 'person');
       return;
     }
-    // Fall back to POI public-figure search if no IRS 990 Part VII leadership record matched
+    if (stage1cAvailable === false) {
+      showStatus(`No IRS Form 990 officer or board member matched "${q}". Try a full first and last name (e.g. "Joel Lamstein" or "Kenneth Wollack").`);
+      return;
+    }
+    // Fall back to POI public-figure search on localhost when no IRS 990 Part VII record matched
     await doPoiSearch();
   } catch (err) {
     if (err.name === 'AbortError') return;
