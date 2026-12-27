@@ -33,6 +33,7 @@ import psycopg
 from adjudicate.acp_client import default_three_lab_specs
 from adjudicate.cascade_d11_packet import build_cascade_packet_payload, build_d11_packet_payload
 from adjudicate.double_blind import BLIND_STAGE_DIR, PRIVATE_MAPS_DIR, blind_suspect_packet
+from adjudicate.esop_v2_packet import build_esop_v2_packet_payload
 from adjudicate.fac_repeat_packet import build_fac_repeat_packet_payload
 from adjudicate.packets import compile_suspect_packet
 from adjudicate.router import route_three_lab_verdicts
@@ -62,6 +63,8 @@ from detectors.sub15m_political_network import QUEUE_JSON_PATH as SUB15M_POL_QUE
 from detectors.sub15m_political_network import materialize_v22_sub15m_pol_queue
 from detectors.v22_cascade_and_d11 import QUEUE_JSON_PATH as CASCADE_D11_QUEUE_PATH
 from detectors.v22_cascade_and_d11 import materialize_v22_cascade_and_d11_queues
+from detectors.v22_forprofit_esop import QUEUE_JSON_PATH as ESOP_V2_QUEUE_PATH
+from detectors.v22_forprofit_esop import materialize_v22_esop_queue
 from workbench.website_etl import DAEMON_STATE_PATH, SWEEP_LOG_JSONL, run_website_etl
 
 PID_FILE = REPORTS_DIR / "always_on_daemon.pid"
@@ -94,7 +97,7 @@ def _load_completed_award_ids() -> set[str]:
     """Return every award_identifier already adjudicated in Postgres, existing dossiers, or the sweep log."""
     done: set[str] = set()
     awd_pat = re.compile(
-        r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+|V22_(?:SUB15M_POL|FAC_REPEAT|CASCADE|D11):[A-Za-z0-9_-]+)\b"
+        r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+|V22_(?:SUB15M_POL|FAC_REPEAT|CASCADE|D11|ESOP):[A-Za-z0-9_-]+)\b"
     )
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn, conn.cursor() as cur:
@@ -255,6 +258,36 @@ def build_interleaved_candidate_queue(
                         }
                     )
 
+    # Vein #3: For-Profit Beltway Contractor & ESOP Black Box (100% public DOL 5500 + USAspending + LDA)
+    esop_bucket: list[dict[str, Any]] = []
+    if _want("v22_esop"):
+        if not ESOP_V2_QUEUE_PATH.exists():
+            try:
+                materialize_v22_esop_queue()
+            except Exception as exc:
+                print(f"[always-on] v22_esop materialization warning: {exc}", flush=True)
+        if ESOP_V2_QUEUE_PATH.exists():
+            esop_rows = json.loads(ESOP_V2_QUEUE_PATH.read_text(encoding="utf-8")).get("queue") or []
+            for r in esop_rows:
+                slug = str(r.get("slug") or "")
+                aid = f"V22_ESOP:{slug}"
+                if not slug or aid in done_ids:
+                    continue
+                ctrl_tag = " [Control]" if r.get("is_negative_control") else ""
+                esop_bucket.append(
+                    {
+                        "pocket": "v22_esop",
+                        "tag": f"AUTO_ESOP_{slug[:10].upper()}",
+                        "detector_id": "v22_forprofit_esop_blind_v2",
+                        "rule_family": "V3_FORPROFIT_ESOP_CONTRACTOR",
+                        "esop_row": r,
+                        "is_negative_control": bool(r.get("is_negative_control")),
+                        "award_id": aid,
+                        "title": f"v2.2 For-Profit Contractor & ESOP Blind Audit: `{r.get('org_name') or slug}` ({r.get('primary_ein') or slug}){ctrl_tag}",
+                        "fenced_local": False,
+                    }
+                )
+
     d02_path = REPORTS_DIR / "v20_d02_descope_and_outlay_report.json"
     if not d02_path.exists():
         materialize_v20_d02_descope_and_outlay_report()
@@ -347,15 +380,16 @@ def build_interleaved_candidate_queue(
         except Exception:
             pass
 
-    # Interleave high-signal pockets: sub15m_pol, fac_repeat, v22_cascade, v22_d11 FIRST
+    # Interleave high-signal pockets: sub15m_pol, fac_repeat, v22_cascade, v22_d11, v22_esop FIRST
     queue: list[dict[str, Any]] = []
     seen_q: set[str] = set()
-    i_sub = i_fac = i_casc = i_d11 = i_out = i_des = i_m3 = i_m1 = 0
+    i_sub = i_fac = i_casc = i_d11 = i_esop = i_out = i_des = i_m3 = i_m1 = 0
     while (
         i_sub < len(sub15m_bucket)
         or i_fac < len(fac_repeat_bucket)
         or i_casc < len(cascade_bucket)
         or i_d11 < len(d11_bucket)
+        or i_esop < len(esop_bucket)
         or i_out < len(outlay_bucket)
         or i_des < len(descope_bucket)
         or i_m3 < len(m3_bucket)
@@ -384,6 +418,12 @@ def build_interleaved_candidate_queue(
         if i_d11 < len(d11_bucket):
             cand = d11_bucket[i_d11]
             i_d11 += 1
+            if cand["award_id"] not in seen_q:
+                seen_q.add(cand["award_id"])
+                queue.append(cand)
+        if i_esop < len(esop_bucket):
+            cand = esop_bucket[i_esop]
+            i_esop += 1
             if cand["award_id"] not in seen_q:
                 seen_q.add(cand["award_id"])
                 queue.append(cand)
@@ -489,6 +529,9 @@ def process_one_blind_packet(
     elif pocket == "v22_d11":
         payload, anchor, sensitive, prior = build_d11_packet_payload(item["d11_row"])
         anchor_label = "IATI_TOTAL_OUTFLOWS_TYPE3_PLUS_TYPE4 = 100.00"
+    elif pocket == "v22_esop":
+        payload, anchor, sensitive, prior = build_esop_v2_packet_payload(item["esop_row"])
+        anchor_label = "MAX(PEAK_ESOP_STOCK, FY20_26_FEDERAL_OUTLAYS) = 100.00"
     elif pocket in ("d02_descope", "d02_outlay"):
         payload, anchor, sensitive, prior = _build_d02_packet_payload(aid, tag)
         anchor_label = "AWARD_PEAK_OR_CLAIMED_BASELINE = 100.00"

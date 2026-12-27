@@ -75,6 +75,7 @@ class EsopPeerStressDetector(DetectorPlugin):
                 MAX(CASE WHEN is_foreign_aid_contractor THEN 1 ELSE 0 END) = 1 AS is_fa,
                 MAX(tot_active_partcp_cnt) AS active_cnt,
                 MAX(rtd_sep_partcp_fut_cnt) AS sep_cnt,
+                SUM(COALESCE(emplr_sec_boy_amt, 0.0)) AS sec_boy,
                 SUM(COALESCE(emplr_sec_eoy_amt, 0.0)) AS sec_eoy,
                 SUM(COALESCE(net_income_amt, 0.0)) AS net_inc,
                 SUM(COALESCE(tot_distrib_bnft_amt, 0.0)) AS distrib_paid,
@@ -82,7 +83,7 @@ class EsopPeerStressDetector(DetectorPlugin):
                 SUM(COALESCE(tot_transfers_from_amt, 0.0)) AS xfer_from,
                 SUM(COALESCE(schedule_c_direct_fees_usd, 0.0)) AS sc_fees
             FROM v_d09c_us_esop_universe
-            WHERE emplr_sec_eoy_amt > 0
+            WHERE COALESCE(emplr_sec_boy_amt, 0.0) > 0 OR COALESCE(emplr_sec_eoy_amt, 0.0) > 0
             GROUP BY 1, 4
             ORDER BY 1, 4
             """
@@ -90,7 +91,7 @@ class EsopPeerStressDetector(DetectorPlugin):
 
         by_key: dict[str, list[dict[str, Any]]] = {}
         for (
-            sk, ein, nm, py, adec, pdec, is_fa, act, sep, sec, ninc, dist, _xto, xfr, sc
+            sk, ein, nm, py, adec, pdec, is_fa, act, sep, sec_boy, sec, ninc, dist, _xto, xfr, sc
         ) in rows:
             by_key.setdefault(str(sk), []).append(
                 {
@@ -103,6 +104,7 @@ class EsopPeerStressDetector(DetectorPlugin):
                     "is_fa": bool(is_fa),
                     "active_cnt": int(act) if act is not None else None,
                     "sep_cnt": int(sep) if sep is not None else 0,
+                    "sec_boy": float(sec_boy or 0.0),
                     "sec_eoy": float(sec or 0.0),
                     "net_inc": float(ninc or 0.0),
                     "distrib_paid": float(dist or 0.0),
@@ -113,11 +115,13 @@ class EsopPeerStressDetector(DetectorPlugin):
 
         evaluated: list[dict[str, Any]] = []
         for sk, pts in by_key.items():
-            if len(pts) < 3:
+            if len(pts) < 2:
+                continue
+            if len(pts) == 2 and max(p["sec_boy"] for p in pts) < self.min_peak_sec_usd and max(p["sec_eoy"] for p in pts) < self.min_peak_sec_usd:
                 continue
             prior = pts[:-1]
             cur = pts[-1]
-            peak_sec = max(p["sec_eoy"] for p in prior)
+            peak_sec = max(max(p["sec_eoy"] for p in prior), cur["sec_boy"])
             if peak_sec < self.min_peak_sec_usd:
                 continue
             sec_drop = (peak_sec - cur["sec_eoy"]) / peak_sec

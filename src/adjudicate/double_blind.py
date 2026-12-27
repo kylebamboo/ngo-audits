@@ -39,7 +39,7 @@ BLIND_STAGE_DIR = ARTIFACTS_DIR / "blind_stage"
 PRIVATE_MAPS_DIR = ARTIFACTS_DIR / "private_maps"
 
 _MONETARY_KEY_RE = re.compile(
-    r"(usd|amt|amount|oblig|outlay|revenue|expense|grant|comp|fee|asset|liab|ceiling|savings|claimed_value|delta|inflow|outflow|sched_f|line_11g|mgmt_general|paid|balance|unliquidated|contrib|transfer|deob|overstated)",
+    r"(usd|amt|amount|oblig|outlay|revenue|expense|grant|comp|fee|asset|liab|ceiling|savings|claimed_value|delta|inflow|outflow|sched_f|line_11g|mgmt_general|paid|balance|unliquidated|contrib|transfer|deob|overstated|esop|indbt|distrib|net_income|admin_exp|credit)",
     re.IGNORECASE,
 )
 _CORP_SUFFIX_RE = re.compile(
@@ -51,7 +51,7 @@ _PIID_FAIN_RE = re.compile(r"\b(?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Z0-9_-]+\b|\b(?
 _URL_RE = re.compile(r"https?://[^\s\"']+")
 _DOMAIN_RE = re.compile(r"\b[a-z0-9][a-z0-9-]{2,}\.(?:com|org|net|gov|edu|io)\b", re.IGNORECASE)
 _ACRONYM_PROJECT_RE = re.compile(
-    r"\b(GHSC-PSM|GHFP-II|CEPPS|USAID|PEPFAR|USCCB|WFP|UNICEF|UNHCR|UNDP|UNOPS|UNRWA|WHO|GAVI|FAO|IOM|OCHA|ICRC|IBRD|IDA|CBPF|WBTF|NED|PFSCM|IBTCI|JSI|FHI)\b"
+    r"\b(GHSC-PSM|GHFP-II|CEPPS|USAID|PEPFAR|USCCB|WFP|UNICEF|UNHCR|UNDP|UNOPS|UNRWA|WHO|GAVI|FAO|IOM|OCHA|ICRC|IBRD|IDA|CBPF|WBTF|NED|PFSCM|IBTCI|JSI|FHI|CHEMONICS|ABT|DEXIS|CDM|WESTAT|ICF|TCDI|PANAGORA|BLUEFORCE|HIGHLIGHT)\b"
 )
 _CURRENCY_LITERAL_RE = re.compile(r"\$\s*[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?")
 _RAW_LARGE_USD_IN_STR_RE = re.compile(
@@ -284,6 +284,8 @@ def _transform_obj(
                 out[k_out] = reg.register(str(v), "ORG") if v else None
             elif kl in ("plan_name",):
                 out[k_out] = reg.register(str(v), "PLAN_5500") if v else None
+            elif kl in ("provider_name", "provider_name_norm"):
+                out[k_out] = reg.register(str(v), "PROVIDER") if v else None
             elif kl in ("interested_person", "registered_agent_name", "registered_agent_name_norm"):
                 if not v:
                     out[k_out] = None
