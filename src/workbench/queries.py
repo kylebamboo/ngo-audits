@@ -1534,7 +1534,8 @@ def get_live_blind_feed(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[str, An
             }
     try:
         data = json.loads(feed_p.read_text(encoding="utf-8"))
-        if not data.get("desks"):
+        ps_desk = next((d for d in (data.get("desks") or []) if d.get("slug") == "phantom-savings"), None)
+        if not data.get("desks") or (ps_desk and ps_desk.get("total_count", 0) > 0 and "curated_count" not in ps_desk):
             from workbench.website_etl import enrich_feed_with_desks
 
             data = enrich_feed_with_desks(data, reports_dir=artifacts_root / "reports")

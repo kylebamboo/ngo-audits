@@ -18,7 +18,9 @@ Every record carries:
 from __future__ import annotations
 
 import json
+import math
 import re
+import statistics
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,6 +38,194 @@ SWEEP_LOG_JSONL = REPORTS_DIR / "always_on_sweep_feed.jsonl"
 _AWARD_ID_RE = re.compile(r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+)\b")
 _EIN_RE = re.compile(r"\b(\d{9}|\d{2}-\d{7})\b")
 _UEI_RE = re.compile(r"\b([A-Z0-9]{12})\b")
+
+# Comma-shifted CSV fragments & detector status tokens that must never appear as organization names.
+_JUNK_ORG_TOKENS: frozenset[str] = frozenset(
+    {
+        "AID DIRECT",
+        "AND CONTRIBUTIONS",
+        "EURASIA AND CENTRAL ASIA DIRECT",
+        "OVERCLAIM_UNFUNDED_OR_OUTLAYED",
+        "OUTLAYED_FUNDS_OVERCLAIM",
+        "POST_TERMINATION_POSITIVE_MOD",
+        "EXPIRED_PRE_2025",
+        "UNKNOWN",
+    }
+)
+
+_HOUSEHOLD_ORG_PATTERNS: tuple[tuple[str, str, int], ...] = (
+    (r"\b(gavi|world bank|unicef|world food|iom|international organization for migration|unops|united nations|who\b|world health)", "UN / Global Clearinghouse", 24),
+    (r"\b(ecohealth|vernonburg|internews|national endowment for democracy|international republican institute|national democratic institute|freedom house|consortium for elections|cepps)", "High-Profile News & Policy", 26),
+    (r"\b(care\b|cooperative for assistance and relief|save the children|mercy corps|catholic relief|world vision|project hope|mercy-usa|plan international|oxfam|international rescue committee|direct relief)", "Household Charity", 22),
+    (r"\b(chemonics|dai global|development alternatives|fhi 360|family health international|abt |research triangle institute|rti |palladium|tetratech|tetra tech|creative associates|john snow|jsi )", "Major Beltway Contractor", 18),
+    (r"\b(university|college|tufts|johns hopkins|harvard|stanford|columbia|georgetown|american university|cornell|duke|michigan state|purdue)", "Major University", 21),
+    (r"\b(wildlife conservation|world wildlife|nature conservancy|winrock|pact\b|population services|management sciences for health|counterpart|global communities|acdi voca|engenderhealth|education development center|right to play)", "Global Aid Network", 17),
+)
+
+
+def _is_junk_org_label(val: str | None) -> bool:
+    if not val:
+        return True
+    up = " ".join(str(val).upper().split())
+    if up in _JUNK_ORG_TOKENS:
+        return True
+    if up.startswith(("EURASIA AND CENTRAL ASIA DIRECT", "AID DIRECT", "AND CONTRIBUTIONS")):
+        return True
+    if any(k in up for k in ("OVERCLAIM_", "TERMINATION_POSITIVE", "EXPIRED_PRE_")):
+        return True
+    return False
+
+
+def _load_cross_audit_entities(reports_dir: Path) -> tuple[set[str], set[str]]:
+    """Collect EINs and UEIs appearing in any non-d02 v2.2 investigative vein for cross-audit intrigue scoring."""
+    eins: set[str] = set()
+    ueis: set[str] = set()
+    specs = (
+        ("v22_sub15m_pol_queue.json", "queue"),
+        ("v22_fac_repeat_queue.json", "pilot_queue"),
+        ("v22_cascade_and_d11_queue.json", "cascade_queue"),
+        ("v22_forprofit_esop_queue.json", "queue"),
+        ("v22_d01_d04_queue.json", "d01_queue"),
+        ("v22_d01_d04_queue.json", "d04_queue"),
+        ("v22_d13_debarment_queue.json", "pilot_queue"),
+    )
+    for fname, key in specs:
+        p = reports_dir / fname
+        if not p.exists():
+            continue
+        try:
+            rows = json.loads(p.read_text(encoding="utf-8")).get(key) or []
+            for r in rows:
+                e = str(r.get("ein") or r.get("primary_ein") or "").strip()
+                if len(e) == 9 and e.isdigit():
+                    eins.add(e)
+                for u in ([r.get("uei")] + list(r.get("cluster_ueis") or [])):
+                    us = str(u or "").strip().upper()
+                    if len(us) == 12:
+                        ueis.add(us)
+        except Exception:
+            continue
+    return eins, ueis
+
+
+def _score_and_curate_phantom_savings(items: list[dict[str, Any]], reports_dir: Path) -> dict[str, Any]:
+    """Score Phantom Savings cases by intrigue, novelty, cross-audit overlap & recognition; pick diverse Top 50 + median."""
+    ps_items = [x for x in items if x.get("desk") == "phantom-savings"]
+    if not ps_items:
+        return {}
+
+    cross_eins, cross_ueis = _load_cross_audit_entities(reports_dir)
+
+    for it in ps_items:
+        name = str(it.get("display_name") or "")
+        name_l = name.lower()
+        slug_l = str(it.get("item_id") or "").lower()
+        det_l = str(it.get("detector_id") or "").lower()
+        title_l = str(it.get("title") or "").lower()
+        blob = f"{name_l} {slug_l} {det_l} {title_l}"
+        amt = float(it.get("constant_dollars") or 0.0)
+        delta = abs(float(it.get("delta_usd") or 0.0))
+        is_3of3 = it.get("final_status") == "PROMOTED_DOSSIER" or int(it.get("confirmed_count") or 0) == 3
+
+        score = 0.0
+        reasons: list[tuple[int, str]] = []
+
+        # 1. Novel accounting / clerical mechanics (highest novelty!)
+        if "decimal" in blob or "vernonburg" in blob or "19aqmm23f1355" in blob or "beyond_ceiling" in blob:
+            score += 34.0
+            reasons.append((34, "10x-100x Ledger Break"))
+        elif it.get("pocket") == "d02_descope" or "descope" in blob or "option_ceiling" in blob:
+            score += 27.0
+            reasons.append((27, "Unused Credit-Cap Illusion"))
+        elif "post_termination_positive" in blob or "expired_pre_2025" in blob:
+            score += 25.0
+            reasons.append((25, "Zombie / Post-Cut Paradox"))
+
+        # 2. Secrecy / Redacted recipient intrigue
+        if "redacted" in name_l or "miscellaneous foreign" in name_l or str(it.get("uei") or "").upper() in ("LN9PU5M2YZN5", "KA5HQCLKUVW1"):
+            score += 26.0
+            reasons.append((26, "Hidden / Redacted Recipient"))
+
+        # 3. Cross-audit overlap (org also flagged in another investigative desk!)
+        ein_s = str(it.get("ein") or "").strip()
+        uei_s = str(it.get("uei") or "").strip().upper()
+        if (ein_s and ein_s in cross_eins) or (uei_s and uei_s in cross_ueis):
+            score += 24.0
+            reasons.append((24, "Multi-Audit Overlap"))
+
+        # 4. Public recognition / popularity / institutional salience
+        for pat, lbl, pts in _HOUSEHOLD_ORG_PATTERNS:
+            if re.search(pat, name_l):
+                score += float(pts)
+                reasons.append((pts, lbl))
+                break
+
+        # 5. Severe overclaim ratio + balanced log-scale materiality (prevents pure dollar dominance)
+        if amt > 0 and delta / amt >= 0.85:
+            score += 8.0
+            if not reasons:
+                reasons.append((8, "Near-100% Overstated Cut"))
+        if amt >= 100_000:
+            score += min(14.0, max(0.0, (math.log10(amt) - 5.0) * 3.5))
+
+        # Penalize unresolved placeholder labels so real named stories surface first
+        if name_l.startswith(("usaid grant recipient", "federal aid recipient")) or _is_junk_org_label(name):
+            score -= 18.0
+
+        if is_3of3:
+            score += 10.0
+
+        reasons.sort(key=lambda r: r[0], reverse=True)
+        it["intrigue_score"] = round(score, 2)
+        it["notable_reason"] = reasons[0][1] if reasons else ("Verified Spending Gap" if is_3of3 else "Reviewed Claim")
+        it["curated_top50"] = False
+        it["curated_rank"] = None
+
+    # Build diversity-capped Top 50 (3/3 verified preferred; Pass 1 max 1/org, Pass 2 max 2/org)
+    ranked_pool = sorted(
+        ps_items,
+        key=lambda x: (
+            1 if (x.get("final_status") == "PROMOTED_DOSSIER" or int(x.get("confirmed_count") or 0) == 3) else 0,
+            float(x.get("intrigue_score") or 0.0),
+            float(x.get("constant_dollars") or 0.0),
+        ),
+        reverse=True,
+    )
+
+    selected: list[dict[str, Any]] = []
+    selected_ids: set[str] = set()
+    org_counts: dict[str, int] = {}
+
+    for cap in (1, 2):
+        for it in ranked_pool:
+            if len(selected) >= 50:
+                break
+            sid = str(it.get("item_id") or "")
+            if sid in selected_ids:
+                continue
+            org_k = str(it.get("display_name") or sid).strip().lower()
+            if org_counts.get(org_k, 0) >= cap:
+                continue
+            org_counts[org_k] = org_counts.get(org_k, 0) + 1
+            selected_ids.add(sid)
+            selected.append(it)
+
+    for rank_i, it in enumerate(selected, 1):
+        it["curated_top50"] = True
+        it["curated_rank"] = rank_i
+
+    top_amts = [float(x.get("constant_dollars") or 0.0) for x in selected if float(x.get("constant_dollars") or 0.0) > 0]
+    top_deltas = [abs(float(x.get("delta_usd") or 0.0)) for x in selected if abs(float(x.get("delta_usd") or 0.0)) > 0]
+    med_amt = float(statistics.median(top_amts)) if top_amts else 0.0
+    med_delta = float(statistics.median(top_deltas)) if top_deltas else 0.0
+    return {
+        "curated_count": len(selected),
+        "top50_unique_orgs": len(org_counts),
+        "top50_median_usd": round(med_amt, 2),
+        "top50_median_label": format_human_usd(med_amt) if med_amt >= 1000 else "",
+        "top50_median_delta_usd": round(med_delta, 2),
+        "top50_median_delta_label": format_human_usd(med_delta) if med_delta >= 1000 else "",
+    }
 
 DESK_CATALOG: tuple[dict[str, Any], ...] = (
     {
@@ -140,6 +330,7 @@ def enrich_feed_with_desks(data: dict[str, Any], *, reports_dir: Path = REPORTS_
             it["desk"] = _POCKET_TO_DESK.get(pocket, "bans-exclusions")
 
     queued_by_desk = _count_queued_by_desk(reports_dir)
+    ps_curated_stats = _score_and_curate_phantom_savings(items, reports_dir)
     desks_summary: list[dict[str, Any]] = []
     for spec in DESK_CATALOG:
         slug = spec["slug"]
@@ -150,23 +341,27 @@ def enrich_feed_with_desks(data: dict[str, Any], *, reports_dir: Path = REPORTS_
             if x.get("final_status") == "PROMOTED_DOSSIER" or int(x.get("confirmed_count") or 0) == 3
         ]
         d_usd = sum(float(x.get("constant_dollars") or 0.0) for x in d_items)
-        desks_summary.append(
-            {
-                "slug": slug,
-                "icon": spec["icon"],
-                "title": spec["title"],
-                "hook": spec["hook"],
-                "what_we_checked": spec["what_we_checked"],
-                "watchlist_key": spec["watchlist_key"],
-                "watchlist_label": spec["watchlist_label"],
-                "verified_3of3_count": len(d_prom),
-                "total_count": len(d_items),
-                "queued_count": int(queued_by_desk.get(slug, 0)),
-                "total_exposure_usd": round(d_usd, 2),
-                "exposure_label": format_human_usd(d_usd) if d_usd >= 1000 else "",
-                "top_headline": d_items[0]["title"] if d_items else "",
-            }
-        )
+        entry: dict[str, Any] = {
+            "slug": slug,
+            "icon": spec["icon"],
+            "title": spec["title"],
+            "hook": spec["hook"],
+            "what_we_checked": spec["what_we_checked"],
+            "watchlist_key": spec["watchlist_key"],
+            "watchlist_label": spec["watchlist_label"],
+            "verified_3of3_count": len(d_prom),
+            "total_count": len(d_items),
+            "queued_count": int(queued_by_desk.get(slug, 0)),
+            "total_exposure_usd": round(d_usd, 2),
+            "exposure_label": format_human_usd(d_usd) if d_usd >= 1000 else "",
+            "top_headline": d_items[0]["title"] if d_items else "",
+        }
+        if slug == "phantom-savings" and ps_curated_stats:
+            entry.update(ps_curated_stats)
+            top1 = next((x for x in d_items if x.get("curated_rank") == 1), None)
+            if top1:
+                entry["top_headline"] = top1["title"]
+        desks_summary.append(entry)
     data["desks"] = desks_summary
     return data
 
@@ -635,7 +830,7 @@ def run_website_etl(
                 uei = a_uei
             if a_agc:
                 agc = a_agc
-            if a_nm and not _is_uei_like(a_nm) and not re.match(r"^\d{3,4}\s+", a_nm):
+            if a_nm and not _is_uei_like(a_nm) and not re.match(r"^\d{3,4}\s+", a_nm) and not _is_junk_org_label(a_nm):
                 resolved_name = a_nm
             if a_desc:
                 cleaned_desc = re.sub(r"\s+", " ", a_desc).strip(' "')
@@ -644,20 +839,24 @@ def run_website_etl(
 
         if uei and uei.upper() in cw_by_uei:
             cw_nm, cw_ein = cw_by_uei[uei.upper()]
-            if not resolved_name or _is_uei_like(resolved_name):
+            if (not resolved_name or _is_uei_like(resolved_name) or _is_junk_org_label(resolved_name)) and not _is_junk_org_label(cw_nm):
                 resolved_name = cw_nm
             if cw_ein and not ein:
                 ein = cw_ein
 
-        if ein and ein in cw_by_ein and not resolved_name and "->" not in p["org_hint"]:
+        if ein and ein in cw_by_ein and (not resolved_name or _is_junk_org_label(resolved_name)) and "->" not in p["org_hint"]:
             resolved_name = cw_by_ein[ein]
 
-        org_hint_clean = "" if re.match(r"^\d{3,4}\s+", str(p["org_hint"] or "")) else str(p["org_hint"] or "")
-        org_disp = _clean_org_display(resolved_name) if resolved_name else (
-            _clean_org_display(org_hint_clean)
-            if org_hint_clean and not _is_uei_like(org_hint_clean)
-            else (f"USAID Grant Recipient ({aid})" if aid else f"Federal Aid Recipient ({p['org_hint']})")
-        )
+        raw_hint = str(p["org_hint"] or "")
+        org_hint_clean = "" if (re.match(r"^\d{3,4}\s+", raw_hint) or _is_junk_org_label(raw_hint)) else raw_hint
+        if uei and uei.upper() in ("LN9PU5M2YZN5", "KA5HQCLKUVW1") and (not resolved_name or "MISCELLANEOUS" in resolved_name.upper()):
+            org_disp = "Redacted Foreign Aid Recipient"
+        elif resolved_name:
+            org_disp = _clean_org_display(resolved_name)
+        elif org_hint_clean and not _is_uei_like(org_hint_clean):
+            org_disp = _clean_org_display(org_hint_clean)
+        else:
+            org_disp = f"USAID Grant Recipient ({aid})" if aid else f"Federal Aid Recipient ({raw_hint})"
         pocket, short_tag = _classify_pocket(p["detector_id"], p["slug"], p["title_raw"])
         agency_lbl = ag_map.get(str(agc or ""), "U.S. State Dept." if str(aid or "").endswith("_1900") else "USAID" if str(aid or "").endswith("_072") else "federal")
 

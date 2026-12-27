@@ -992,6 +992,10 @@ def test_six_desk_newsroom_homepage_and_etl() -> None:
     }
     for item in etl.get("items") or []:
         assert item.get("desk") in valid_slugs
+    ps_desk = next(d for d in desks if d["slug"] == "phantom-savings")
+    assert ps_desk.get("curated_count") == 50
+    assert ps_desk.get("top50_unique_orgs") >= 40
+    assert ps_desk.get("top50_median_label")
 
     srv = create_server(host="127.0.0.1", port=0, public_mode=True)
     port = srv.server_address[1]

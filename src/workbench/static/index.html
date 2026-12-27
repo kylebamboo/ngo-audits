@@ -1845,10 +1845,12 @@
           <label class="sr-only" for="desk-search-input">Filter findings inside this desk</label>
           <input id="desk-search-input" type="search" placeholder="Filter this desk by organization, award, or keyword..." oninput="onDeskFilterChange()" />
           <div class="toolbar">
-            <button id="desk-btn-verified" type="button" class="filter-btn active" aria-pressed="true" onclick="setDeskVerifiedOnly(true)">Verified 3/3 Only</button>
-            <button id="desk-btn-all" type="button" class="filter-btn" aria-pressed="false" onclick="setDeskVerifiedOnly(false)">All Reviewed</button>
+            <button id="desk-btn-top50" type="button" class="filter-btn active" aria-pressed="true" style="display:none;" onclick="setDeskFilterMode('top50')">Top 50 Notable</button>
+            <button id="desk-btn-verified" type="button" class="filter-btn active" aria-pressed="true" onclick="setDeskFilterMode('verified')">Verified 3/3 Only</button>
+            <button id="desk-btn-all" type="button" class="filter-btn" aria-pressed="false" onclick="setDeskFilterMode('all')">All Reviewed</button>
             <label class="sr-only" for="desk-sort-select">Sort findings</label>
             <select id="desk-sort-select" onchange="onDeskFilterChange()" style="min-height:44px;">
+              <option value="notable">Sort: Most Notable (Intrigue &amp; Novelty)</option>
               <option value="newest">Sort: Newest First</option>
               <option value="largest">Sort: Largest Dollar Scale</option>
             </select>
@@ -2617,7 +2619,7 @@ function openBlindFeedView() {
 
 let liveBlindFeedData = null;
 let activeDeskSlug = '';
-let deskVerifiedOnly = true;
+let deskFilterMode = 'top50'; // 'top50' | 'verified' | 'all'
 let deskPageSize = 6;
 let showAllFeatured = false;
 let lastBlindFeedUpdatedAt = '';
@@ -2633,23 +2635,45 @@ function selectDesk(slug, opts = {}) {
   const target = desks.find((d) => d.slug === slug) || desks[0];
   activeDeskSlug = target.slug;
   deskPageSize = 6;
+  const hasCurated = Number(target.curated_count || 0) > 0;
+  deskFilterMode = hasCurated ? 'top50' : 'verified';
+  const sortEl = document.getElementById('desk-sort-select');
+  if (sortEl) sortEl.value = hasCurated ? 'notable' : 'newest';
   const inp = document.getElementById('desk-search-input');
   if (inp && opts.clearSearch) inp.value = '';
   if (opts.updateHash !== false && history && history.replaceState) {
     history.replaceState(null, '', `#desk=${encodeURIComponent(activeDeskSlug)}`);
   }
+  syncDeskFilterButtons(hasCurated);
   renderDeskDirectory();
   renderDeskWorkspace();
   if (opts.scroll) scrollToSection('desk-workspace');
 }
 
-function setDeskVerifiedOnly(flag) {
-  deskVerifiedOnly = Boolean(flag);
-  deskPageSize = 6;
+function syncDeskFilterButtons(hasCurated) {
+  const bTop = document.getElementById('desk-btn-top50');
   const bVer = document.getElementById('desk-btn-verified');
   const bAll = document.getElementById('desk-btn-all');
-  if (bVer) { bVer.classList.toggle('active', deskVerifiedOnly); bVer.setAttribute('aria-pressed', String(deskVerifiedOnly)); }
-  if (bAll) { bAll.classList.toggle('active', !deskVerifiedOnly); bAll.setAttribute('aria-pressed', String(!deskVerifiedOnly)); }
+  if (bTop) {
+    bTop.style.display = hasCurated ? '' : 'none';
+    bTop.classList.toggle('active', deskFilterMode === 'top50');
+    bTop.setAttribute('aria-pressed', String(deskFilterMode === 'top50'));
+  }
+  if (bVer) {
+    bVer.classList.toggle('active', deskFilterMode === 'verified');
+    bVer.setAttribute('aria-pressed', String(deskFilterMode === 'verified'));
+  }
+  if (bAll) {
+    bAll.classList.toggle('active', deskFilterMode === 'all');
+    bAll.setAttribute('aria-pressed', String(deskFilterMode === 'all'));
+  }
+}
+
+function setDeskFilterMode(mode) {
+  deskFilterMode = mode;
+  deskPageSize = 6;
+  const desk = ((liveBlindFeedData && liveBlindFeedData.desks) || []).find((d) => d.slug === activeDeskSlug);
+  syncDeskFilterButtons(Boolean(desk && Number(desk.curated_count || 0) > 0));
   renderDeskWorkspace();
 }
 
@@ -2771,7 +2795,9 @@ function renderDeskDirectory() {
     ic.textContent = d.icon || '📂';
     const pill = document.createElement('span');
     pill.className = d.verified_3of3_count > 0 ? 'pill' : 'pill info';
-    if (d.verified_3of3_count > 0) {
+    if (d.curated_count && d.top50_median_label) {
+      pill.textContent = `Top ${d.curated_count} · Median ${d.top50_median_label}`;
+    } else if (d.verified_3of3_count > 0) {
       pill.textContent = `${d.verified_3of3_count} verified 3/3`;
     } else if (d.queued_count > 0) {
       pill.textContent = `${d.queued_count} queued for review`;
@@ -2791,7 +2817,9 @@ function renderDeskDirectory() {
     const meta = document.createElement('div');
     meta.className = 'desk-card-meta';
     const leftM = document.createElement('span');
-    if (d.total_count > 0 && d.exposure_label) {
+    if (d.curated_count && d.top50_unique_orgs) {
+      leftM.textContent = `${d.top50_unique_orgs} distinct orgs (of ${d.total_count} audited)`;
+    } else if (d.total_count > 0 && d.exposure_label) {
       leftM.textContent = `${d.total_count} briefs · ${d.exposure_label}`;
     } else if (d.queued_count > 0) {
       leftM.textContent = `${d.queued_count} active targets ready`;
@@ -2824,14 +2852,24 @@ function renderDeskWorkspace() {
   const moreBtn = document.getElementById('desk-more-btn');
 
   if (tEl) tEl.textContent = `${desk.icon || ''} ${desk.title}`;
-  if (dEl) dEl.textContent = desk.what_we_checked || desk.hook || '';
+  if (dEl) {
+    if (desk.curated_count && desk.top50_median_label) {
+      dEl.textContent = `${desk.what_we_checked || desk.hook || ''} Showing the curated Top ${desk.curated_count} most notable cases across ${desk.top50_unique_orgs || 0} distinct organizations (median case: ${desk.top50_median_label}; full ${desk.total_count}-case archive toggleable below).`;
+    } else {
+      dEl.textContent = desk.what_we_checked || desk.hook || '';
+    }
+  }
   if (jBtn) jBtn.textContent = `${desk.watchlist_label || 'Open Matching Ledger'} →`;
 
+  const hasCurated = Number(desk.curated_count || 0) > 0;
+  syncDeskFilterButtons(hasCurated);
   const q = ((document.getElementById('desk-search-input') || {}).value || '').trim().toLowerCase();
-  const sortMode = ((document.getElementById('desk-sort-select') || {}).value || 'newest');
+  const sortMode = ((document.getElementById('desk-sort-select') || {}).value || (hasCurated ? 'notable' : 'newest'));
 
   let items = (liveBlindFeedData.items || []).filter((it) => it.desk === desk.slug);
-  if (deskVerifiedOnly) {
+  if (deskFilterMode === 'top50' && hasCurated && !q) {
+    items = items.filter((it) => Boolean(it.curated_top50));
+  } else if (deskFilterMode === 'verified') {
     const only3 = items.filter((it) => it.final_status === 'PROMOTED_DOSSIER' || Number(it.confirmed_count || 0) === 3);
     if (only3.length > 0 || q) {
       items = only3;
@@ -2839,12 +2877,19 @@ function renderDeskWorkspace() {
   }
   if (q) {
     items = items.filter((it) =>
-      `${it.display_name || ''} ${it.title || ''} ${it.plain_summary || ''} ${it.award_identifier || ''} ${it.short_tag || ''}`
+      `${it.display_name || ''} ${it.title || ''} ${it.plain_summary || ''} ${it.award_identifier || ''} ${it.short_tag || ''} ${it.notable_reason || ''}`
         .toLowerCase()
         .includes(q)
     );
   }
-  if (sortMode === 'largest') {
+  if (sortMode === 'notable') {
+    items = [...items].sort((a, b) => {
+      const ra = a.curated_rank ? Number(a.curated_rank) : 9999;
+      const rb = b.curated_rank ? Number(b.curated_rank) : 9999;
+      if (ra !== rb) return ra - rb;
+      return Number(b.intrigue_score || 0) - Number(a.intrigue_score || 0) || Number(b.constant_dollars || 0) - Number(a.constant_dollars || 0);
+    });
+  } else if (sortMode === 'largest') {
     items = [...items].sort((a, b) => Number(b.constant_dollars || 0) - Number(a.constant_dollars || 0));
   } else {
     items = [...items].sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
@@ -2872,6 +2917,12 @@ function renderDeskWorkspace() {
 
     const badges = document.createElement('div');
     badges.className = 'toolbar';
+    if (it.notable_reason) {
+      const bNot = document.createElement('span');
+      bNot.className = 'pill amber';
+      bNot.textContent = it.curated_rank ? `#${it.curated_rank} · ${it.notable_reason}` : it.notable_reason;
+      badges.appendChild(bNot);
+    }
     if (it.amount_label) {
       const bAmt = document.createElement('span');
       bAmt.className = 'pill info';
@@ -2882,7 +2933,7 @@ function renderDeskWorkspace() {
     bOut.className = Number(it.confirmed_count || 0) === 3 ? 'pill' : 'pill amber';
     bOut.textContent = it.outcome_badge || `${it.confirmed_count || 0}/3 Reviewed`;
     badges.appendChild(bOut);
-    if (it.short_tag) {
+    if (it.short_tag && !it.notable_reason) {
       const bTag = document.createElement('span');
       bTag.className = 'pill info';
       bTag.textContent = it.short_tag;
@@ -2939,7 +2990,12 @@ async function refreshLiveBlindStatus() {
     if (!activeDeskSlug && (feed.desks || []).length) {
       const hashSlug = getHashDeskSlug();
       const valid = (feed.desks || []).find((x) => x.slug === hashSlug);
-      activeDeskSlug = valid ? valid.slug : feed.desks[0].slug;
+      const initial = valid || feed.desks[0];
+      activeDeskSlug = initial.slug;
+      const hasCurated = Number(initial.curated_count || 0) > 0;
+      deskFilterMode = hasCurated ? 'top50' : 'verified';
+      const sortEl = document.getElementById('desk-sort-select');
+      if (sortEl) sortEl.value = hasCurated ? 'notable' : 'newest';
     }
     renderDeskDirectory();
     renderDeskWorkspace();
