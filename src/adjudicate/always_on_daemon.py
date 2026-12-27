@@ -33,6 +33,7 @@ import psycopg
 from adjudicate.acp_client import default_three_lab_specs
 from adjudicate.cascade_d11_packet import build_cascade_packet_payload, build_d11_packet_payload
 from adjudicate.d01_d04_packet import build_d01_packet_payload, build_d04_packet_payload
+from adjudicate.d13_packet import build_d13_packet_payload
 from adjudicate.double_blind import BLIND_STAGE_DIR, PRIVATE_MAPS_DIR, blind_suspect_packet
 from adjudicate.esop_v2_packet import build_esop_v2_packet_payload
 from adjudicate.fac_repeat_packet import build_fac_repeat_packet_payload
@@ -60,6 +61,8 @@ from common.config import DATABASE_URL, PARQUET_DIR
 from common.parquet_io import memory_duckdb
 from detectors.d12_repeat_audit_failures import QUEUE_JSON_PATH as FAC_REPEAT_QUEUE_PATH
 from detectors.d12_repeat_audit_failures import run_d12_repeat_audit_failures
+from detectors.d13_debarment_and_oig_overlap import QUEUE_JSON_PATH as D13_QUEUE_PATH
+from detectors.d13_debarment_and_oig_overlap import materialize_v22_d13_queue
 from detectors.sub15m_political_network import QUEUE_JSON_PATH as SUB15M_POL_QUEUE_PATH
 from detectors.sub15m_political_network import materialize_v22_sub15m_pol_queue
 from detectors.v22_cascade_and_d11 import QUEUE_JSON_PATH as CASCADE_D11_QUEUE_PATH
@@ -100,7 +103,7 @@ def _load_completed_award_ids() -> set[str]:
     """Return every award_identifier already adjudicated in Postgres, existing dossiers, or the sweep log."""
     done: set[str] = set()
     awd_pat = re.compile(
-        r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+|V22_(?:SUB15M_POL|FAC_REPEAT|CASCADE|D11|ESOP|D01|D04):[A-Za-z0-9_-]+)\b"
+        r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+|V22_(?:SUB15M_POL|FAC_REPEAT|CASCADE|D11|ESOP|D01|D04|D13):[A-Za-z0-9_-]+)\b"
     )
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn, conn.cursor() as cur:
@@ -343,6 +346,36 @@ def build_interleaved_candidate_queue(
                         }
                     )
 
+    # Vein #5: d13 Debarment, Exclusion & Multilateral Sanction Overlap
+    d13_bucket: list[dict[str, Any]] = []
+    if _want("v22_d13"):
+        if not D13_QUEUE_PATH.exists():
+            try:
+                materialize_v22_d13_queue()
+            except Exception as exc:
+                print(f"[always-on] v22_d13 materialization warning: {exc}", flush=True)
+        if D13_QUEUE_PATH.exists():
+            d13_rows = json.loads(D13_QUEUE_PATH.read_text(encoding="utf-8")).get("pilot_queue") or []
+            for r in d13_rows:
+                ekey = str(r.get("entity_key") or "")
+                aid = f"V22_D13:{ekey}"
+                if not ekey or aid in done_ids:
+                    continue
+                ctrl_tag = " [Control]" if r.get("is_negative_control") else ""
+                d13_bucket.append(
+                    {
+                        "pocket": "v22_d13",
+                        "tag": f"AUTO_D13_{ekey[-6:]}",
+                        "detector_id": "v22_d13_debarment_overlap_blind",
+                        "rule_family": "V5_D13_DEBARMENT_AND_EXCLUSION_OVERLAP",
+                        "d13_row": r,
+                        "is_negative_control": bool(r.get("is_negative_control")),
+                        "award_id": aid,
+                        "title": f"v2.2 Debarment & Exclusion Overlap Audit: `{r.get('org_name') or ekey}` ({ekey}){ctrl_tag}",
+                        "fenced_local": False,
+                    }
+                )
+
     d02_path = REPORTS_DIR / "v20_d02_descope_and_outlay_report.json"
     if not d02_path.exists():
         materialize_v20_d02_descope_and_outlay_report()
@@ -435,10 +468,10 @@ def build_interleaved_candidate_queue(
         except Exception:
             pass
 
-    # Interleave high-signal pockets: sub15m_pol, fac_repeat, v22_cascade, v22_d11, v22_esop, v22_d01, v22_d04 FIRST
+    # Interleave high-signal pockets: sub15m_pol, fac_repeat, v22_cascade, v22_d11, v22_esop, v22_d01, v22_d04, v22_d13 FIRST
     queue: list[dict[str, Any]] = []
     seen_q: set[str] = set()
-    i_sub = i_fac = i_casc = i_d11 = i_esop = i_d01 = i_d04 = i_out = i_des = i_m3 = i_m1 = 0
+    i_sub = i_fac = i_casc = i_d11 = i_esop = i_d01 = i_d04 = i_d13 = i_out = i_des = i_m3 = i_m1 = 0
     while (
         i_sub < len(sub15m_bucket)
         or i_fac < len(fac_repeat_bucket)
@@ -447,6 +480,7 @@ def build_interleaved_candidate_queue(
         or i_esop < len(esop_bucket)
         or i_d01 < len(d01_bucket)
         or i_d04 < len(d04_bucket)
+        or i_d13 < len(d13_bucket)
         or i_out < len(outlay_bucket)
         or i_des < len(descope_bucket)
         or i_m3 < len(m3_bucket)
@@ -493,6 +527,12 @@ def build_interleaved_candidate_queue(
         if i_d04 < len(d04_bucket):
             cand = d04_bucket[i_d04]
             i_d04 += 1
+            if cand["award_id"] not in seen_q:
+                seen_q.add(cand["award_id"])
+                queue.append(cand)
+        if i_d13 < len(d13_bucket):
+            cand = d13_bucket[i_d13]
+            i_d13 += 1
             if cand["award_id"] not in seen_q:
                 seen_q.add(cand["award_id"])
                 queue.append(cand)
@@ -607,6 +647,9 @@ def process_one_blind_packet(
     elif pocket == "v22_d04":
         payload, anchor, sensitive, prior = build_d04_packet_payload(item["d04_row"])
         anchor_label = "SINGLE_AUDIT_THRESHOLD_ERA = 100.00"
+    elif pocket == "v22_d13":
+        payload, anchor, sensitive, prior = build_d13_packet_payload(item["d13_row"])
+        anchor_label = "CAREER_PRIME_PLUS_SUBAWARD_EXPOSURE_BASELINE = 100.00"
     elif pocket in ("d02_descope", "d02_outlay"):
         payload, anchor, sensitive, prior = _build_d02_packet_payload(aid, tag)
         anchor_label = "AWARD_PEAK_OR_CLAIMED_BASELINE = 100.00"

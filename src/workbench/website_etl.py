@@ -45,6 +45,8 @@ def _esc(p: Path) -> str:
 def _classify_pocket(detector_id: str, slug: str, title: str) -> tuple[str, str]:
     """Return (pocket_key, short_tag) for a blind dossier."""
     blob = f"{detector_id} {slug} {title}".lower()
+    if "d13" in blob or "debarment" in blob or "exclusion overlap" in blob:
+        return ("v22_d13", "Bans & Exclusions")
     if "v22_cascade" in blob or "subaward_localization" in blob:
         return ("v22_cascade", "Pass-Through Chain")
     if "v22_d11" in blob or "multilateral_pio" in blob:
@@ -148,6 +150,22 @@ def _build_reader_summary(
             summary = (
                 f"Blind cross-check of co-located charity and for-profit filings ({org_name}, {anc_s} scale) "
                 f"concluded with {conf_cnt}/3 panels confirming a discrepancy ({final_status.replace('_', ' ').lower()})."
+            )
+        return headline, summary
+
+    if pocket == "v22_d13":
+        if conf_cnt == 3:
+            headline = f"{org_name}: Debarment & Federal Award Timeline Flag Confirmed Blind ({anc_s})"
+            summary = (
+                f"All three blind review panels verified debarment-ring timing, pre-ban disbursement exposure, "
+                f"or exclusion compliance issues for {org_name} ({anc_s} cumulative exposure)."
+            )
+        else:
+            headline = f"{org_name}: Federal Debarment & Award Timing Check ({conf_cnt}/3 Blind Panel)"
+            summary = (
+                f"Stripped of names and dollar size, our three blind panels checked federal award and sub-award "
+                f"dates against official debarment records for {org_name} ({anc_s} exposure), concluding at "
+                f"{conf_cnt}/3 ({final_status.replace('_', ' ').lower()})."
             )
         return headline, summary
 
