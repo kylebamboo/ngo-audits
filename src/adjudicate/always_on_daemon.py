@@ -32,6 +32,7 @@ import psycopg
 
 from adjudicate.acp_client import default_three_lab_specs
 from adjudicate.double_blind import BLIND_STAGE_DIR, PRIVATE_MAPS_DIR, blind_suspect_packet
+from adjudicate.fac_repeat_packet import build_fac_repeat_packet_payload
 from adjudicate.packets import compile_suspect_packet
 from adjudicate.router import route_three_lab_verdicts
 from adjudicate.sub15m_pol_packet import build_sub15m_pol_packet_payload
@@ -54,6 +55,8 @@ from adjudicate.v20_sweeps import (
 )
 from common.config import DATABASE_URL, PARQUET_DIR
 from common.parquet_io import memory_duckdb
+from detectors.d12_repeat_audit_failures import QUEUE_JSON_PATH as FAC_REPEAT_QUEUE_PATH
+from detectors.d12_repeat_audit_failures import run_d12_repeat_audit_failures
 from detectors.sub15m_political_network import QUEUE_JSON_PATH as SUB15M_POL_QUEUE_PATH
 from detectors.sub15m_political_network import materialize_v22_sub15m_pol_queue
 from workbench.website_etl import DAEMON_STATE_PATH, SWEEP_LOG_JSONL, run_website_etl
@@ -87,7 +90,7 @@ def _append_feed_event(event: dict[str, Any]) -> None:
 def _load_completed_award_ids() -> set[str]:
     """Return every award_identifier already adjudicated in Postgres, existing dossiers, or the sweep log."""
     done: set[str] = set()
-    awd_pat = re.compile(r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+|V22_SUB15M_POL:[0-9]{9})\b")
+    awd_pat = re.compile(r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+|V22_(?:SUB15M_POL|FAC_REPEAT):[0-9]{9})\b")
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn, conn.cursor() as cur:
             cur.execute("SELECT award_identifier FROM suspect_packets WHERE award_identifier IS NOT NULL")
@@ -161,6 +164,36 @@ def build_interleaved_candidate_queue(
                         "is_negative_control": bool(r.get("is_negative_control")),
                         "award_id": aid,
                         "title": f"v2.2 Sub-$15M Governance & Network Audit: `{r.get('org_name') or ein}` ({ein}){ctrl_tag}",
+                        "fenced_local": False,
+                    }
+                )
+
+    # Vein #1 pocket: Repeat CPA Audit Failures vs. Continued USAID/State Funding (100% public records)
+    fac_repeat_bucket: list[dict[str, Any]] = []
+    if _want("fac_repeat"):
+        if not FAC_REPEAT_QUEUE_PATH.exists():
+            try:
+                run_d12_repeat_audit_failures()
+            except Exception as exc:
+                print(f"[always-on] fac_repeat materialization warning: {exc}", flush=True)
+        if FAC_REPEAT_QUEUE_PATH.exists():
+            fac_rows = json.loads(FAC_REPEAT_QUEUE_PATH.read_text(encoding="utf-8")).get("pilot_queue") or []
+            for r in fac_rows:
+                ein = str(r.get("ein") or "")
+                aid = f"V22_FAC_REPEAT:{ein}"
+                if not ein or aid in done_ids:
+                    continue
+                ctrl_tag = " [Control]" if r.get("is_negative_control") else ""
+                fac_repeat_bucket.append(
+                    {
+                        "pocket": "fac_repeat",
+                        "tag": f"AUTO_FAC_{ein[-4:]}",
+                        "detector_id": "v22_d12_fac_repeat_audit_blind",
+                        "rule_family": "D12_REPEAT_CPA_AUDIT_FAILURES",
+                        "fac_row": r,
+                        "is_negative_control": bool(r.get("is_negative_control")),
+                        "award_id": aid,
+                        "title": f"v2.2 Repeat Single Audit & Continued Funding Review: `{r.get('org_name') or ein}` ({ein}){ctrl_tag}",
                         "fenced_local": False,
                     }
                 )
@@ -257,12 +290,13 @@ def build_interleaved_candidate_queue(
         except Exception:
             pass
 
-    # Interleave high-signal pockets: sub15m_pol FIRST, then M3, M1, descope, outlay
+    # Interleave high-signal pockets: sub15m_pol & fac_repeat FIRST, then M3, M1, descope, outlay
     queue: list[dict[str, Any]] = []
     seen_q: set[str] = set()
-    i_sub = i_out = i_des = i_m3 = i_m1 = 0
+    i_sub = i_fac = i_out = i_des = i_m3 = i_m1 = 0
     while (
         i_sub < len(sub15m_bucket)
+        or i_fac < len(fac_repeat_bucket)
         or i_out < len(outlay_bucket)
         or i_des < len(descope_bucket)
         or i_m3 < len(m3_bucket)
@@ -272,6 +306,13 @@ def build_interleaved_candidate_queue(
             if i_sub < len(sub15m_bucket):
                 cand = sub15m_bucket[i_sub]
                 i_sub += 1
+                if cand["award_id"] not in seen_q:
+                    seen_q.add(cand["award_id"])
+                    queue.append(cand)
+        for _ in range(2):
+            if i_fac < len(fac_repeat_bucket):
+                cand = fac_repeat_bucket[i_fac]
+                i_fac += 1
                 if cand["award_id"] not in seen_q:
                     seen_q.add(cand["award_id"])
                     queue.append(cand)
@@ -368,6 +409,9 @@ def process_one_blind_packet(
     if pocket == "sub15m_pol":
         payload, anchor, sensitive, prior = build_sub15m_pol_packet_payload(item["sub15m_row"])
         anchor_label = "TARGET_NGO_MEAN_ANNUAL_990_EXPENSE = 100.00"
+    elif pocket == "fac_repeat":
+        payload, anchor, sensitive, prior = build_fac_repeat_packet_payload(item["fac_row"])
+        anchor_label = "ORG_TARGET_MEAN_ANNUAL_FEDERAL_AID_OBLIGATION = 100.00"
     elif pocket in ("d02_descope", "d02_outlay"):
         payload, anchor, sensitive, prior = _build_d02_packet_payload(aid, tag)
         anchor_label = "AWARD_PEAK_OR_CLAIMED_BASELINE = 100.00"

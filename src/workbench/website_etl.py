@@ -45,6 +45,8 @@ def _esc(p: Path) -> str:
 def _classify_pocket(detector_id: str, slug: str, title: str) -> tuple[str, str]:
     """Return (pocket_key, short_tag) for a blind dossier."""
     blob = f"{detector_id} {slug} {title}".lower()
+    if "fac_repeat" in blob or "d12_" in blob or "repeat single audit" in blob:
+        return ("fac_repeat", "Repeat Audit Warnings")
     if "sub15m_pol" in blob or "sub-$15m" in blob:
         return ("sub15m_pol", "Small-NGO Governance")
     if "descope" in blob or "option_ceiling" in blob:
@@ -140,6 +142,22 @@ def _build_reader_summary(
             summary = (
                 f"Blind cross-check of co-located charity and for-profit filings ({org_name}, {anc_s} scale) "
                 f"concluded with {conf_cnt}/3 panels confirming a discrepancy ({final_status.replace('_', ' ').lower()})."
+            )
+        return headline, summary
+
+    if pocket == "fac_repeat":
+        if conf_cnt == 3:
+            headline = f"{org_name}: Continued Federal Awards After Repeated Independent CPA Warnings ({anc_s}/yr)"
+            summary = (
+                f"All three blind review panels verified repeated Single Audit control findings alongside "
+                f"continued federal grant funding for {org_name} ({anc_s} average annual scale)."
+            )
+        else:
+            headline = f"{org_name}: Repeat Single Audit vs. Funding Review ({conf_cnt}/3 Blind Panel)"
+            summary = (
+                f"Stripped of entity names and raw dollar size, our three blind panels audited multi-year "
+                f"Single Audit records and post-warning awards for {org_name} ({anc_s} annual scale), "
+                f"concluding at {conf_cnt}/3 ({final_status.replace('_', ' ').lower()})."
             )
         return headline, summary
 
