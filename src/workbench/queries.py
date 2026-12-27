@@ -1534,6 +1534,10 @@ def get_live_blind_feed(*, artifacts_root: Path = ARTIFACTS_DIR) -> dict[str, An
             }
     try:
         data = json.loads(feed_p.read_text(encoding="utf-8"))
+        if not data.get("desks"):
+            from workbench.website_etl import enrich_feed_with_desks
+
+            data = enrich_feed_with_desks(data, reports_dir=artifacts_root / "reports")
         state_p = artifacts_root / "reports" / "always_on_daemon_state.json"
         if state_p.exists():
             try:

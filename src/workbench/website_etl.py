@@ -125,6 +125,52 @@ _POCKET_TO_DESK: dict[str, str] = {
 }
 
 
+def enrich_feed_with_desks(data: dict[str, Any], *, reports_dir: Path = REPORTS_DIR) -> dict[str, Any]:
+    """Ensure every feed item carries its 6-Desk slug and attach the live `desks` directory summary."""
+    items = data.get("items") or []
+    for it in items:
+        if not it.get("desk"):
+            pocket = str(it.get("pocket") or "")
+            if not pocket:
+                pocket, _ = _classify_pocket(
+                    str(it.get("detector_id") or ""),
+                    str(it.get("item_id") or ""),
+                    str(it.get("title") or ""),
+                )
+            it["desk"] = _POCKET_TO_DESK.get(pocket, "bans-exclusions")
+
+    queued_by_desk = _count_queued_by_desk(reports_dir)
+    desks_summary: list[dict[str, Any]] = []
+    for spec in DESK_CATALOG:
+        slug = spec["slug"]
+        d_items = [x for x in items if x.get("desk") == slug]
+        d_prom = [
+            x
+            for x in d_items
+            if x.get("final_status") == "PROMOTED_DOSSIER" or int(x.get("confirmed_count") or 0) == 3
+        ]
+        d_usd = sum(float(x.get("constant_dollars") or 0.0) for x in d_items)
+        desks_summary.append(
+            {
+                "slug": slug,
+                "icon": spec["icon"],
+                "title": spec["title"],
+                "hook": spec["hook"],
+                "what_we_checked": spec["what_we_checked"],
+                "watchlist_key": spec["watchlist_key"],
+                "watchlist_label": spec["watchlist_label"],
+                "verified_3of3_count": len(d_prom),
+                "total_count": len(d_items),
+                "queued_count": int(queued_by_desk.get(slug, 0)),
+                "total_exposure_usd": round(d_usd, 2),
+                "exposure_label": format_human_usd(d_usd) if d_usd >= 1000 else "",
+                "top_headline": d_items[0]["title"] if d_items else "",
+            }
+        )
+    data["desks"] = desks_summary
+    return data
+
+
 def _count_queued_by_desk(reports_dir: Path) -> dict[str, int]:
     """Count materialized candidate rows per desk across v2.2 queue JSON reports."""
     counts: dict[str, int] = {d["slug"]: 0 for d in DESK_CATALOG}
@@ -699,39 +745,16 @@ def run_website_etl(
         except Exception:
             pass
 
-    queued_by_desk = _count_queued_by_desk(reports_dir)
-    desks_summary: list[dict[str, Any]] = []
-    for spec in DESK_CATALOG:
-        slug = spec["slug"]
-        d_items = [x for x in ordered if x.get("desk") == slug]
-        d_prom = [x for x in d_items if x.get("final_status") == "PROMOTED_DOSSIER" or x.get("confirmed_count") == 3]
-        d_usd = sum(float(x.get("constant_dollars") or 0.0) for x in d_items)
-        desks_summary.append(
-            {
-                "slug": slug,
-                "icon": spec["icon"],
-                "title": spec["title"],
-                "hook": spec["hook"],
-                "what_we_checked": spec["what_we_checked"],
-                "watchlist_key": spec["watchlist_key"],
-                "watchlist_label": spec["watchlist_label"],
-                "verified_3of3_count": len(d_prom),
-                "total_count": len(d_items),
-                "queued_count": int(queued_by_desk.get(slug, 0)),
-                "total_exposure_usd": round(d_usd, 2),
-                "exposure_label": format_human_usd(d_usd) if d_usd >= 1000 else "",
-                "top_headline": d_items[0]["title"] if d_items else "",
-            }
-        )
-
-    payload = {
-        "updated_at": datetime.now(UTC).isoformat(),
-        "total_public_blind_dossiers": len(ordered),
-        "promoted_3of3_count": len(promoted),
-        "desks": desks_summary,
-        "daemon": daemon_state,
-        "items": ordered,
-    }
+    payload = enrich_feed_with_desks(
+        {
+            "updated_at": datetime.now(UTC).isoformat(),
+            "total_public_blind_dossiers": len(ordered),
+            "promoted_3of3_count": len(promoted),
+            "daemon": daemon_state,
+            "items": ordered,
+        },
+        reports_dir=reports_dir,
+    )
     feed_p = reports_dir / "website_verified_feed.json"
     tmp_p = reports_dir / ".website_verified_feed.json.tmp"
     tmp_p.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
