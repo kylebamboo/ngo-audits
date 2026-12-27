@@ -1485,6 +1485,193 @@
       color: var(--muted);
     }
 
+    /* 6-Desk Newsroom Directory & Workspace */
+    .stories-more-bar {
+      display: flex;
+      justify-content: center;
+      margin-top: 16px;
+    }
+
+    .desk-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .desk-card {
+      text-align: left;
+      background: var(--paper);
+      border: 1.5px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 18px 16px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: var(--shadow);
+      color: var(--ink);
+      min-height: 168px;
+      transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .desk-card:hover {
+      border-color: var(--navy);
+      transform: translateY(-1px);
+    }
+
+    .desk-card[aria-selected="true"] {
+      border-color: var(--navy);
+      border-width: 2px;
+      background: var(--navy-soft);
+      box-shadow: 0 6px 20px rgba(30, 64, 175, 0.12);
+    }
+
+    .desk-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .desk-icon {
+      font-size: 22px;
+      line-height: 1;
+    }
+
+    .desk-card-title {
+      font-family: Georgia, "Iowan Old Style", serif;
+      font-size: 18px;
+      font-weight: 700;
+      line-height: 1.25;
+      color: var(--ink);
+      margin: 0;
+    }
+
+    .desk-card-hook {
+      font-size: 14.5px;
+      line-height: 1.48;
+      color: var(--ink-soft);
+      margin: 0;
+    }
+
+    .desk-card-meta {
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 13.5px;
+      font-weight: 650;
+      color: var(--navy);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .desk-workspace {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .desk-explainer {
+      padding: 18px 22px;
+      background: var(--paper-alt);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .desk-explainer h3 {
+      margin: 0 0 4px;
+      font-size: 20px;
+      color: var(--ink);
+    }
+
+    .desk-explainer p {
+      margin: 0;
+      font-size: 15px;
+      color: var(--ink-soft);
+      max-width: 68ch;
+    }
+
+    .desk-controls {
+      padding: 14px 22px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .desk-controls input {
+      flex: 1 1 220px;
+      min-height: 44px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1.5px solid var(--control-border);
+      background: var(--paper);
+      color: var(--ink);
+      font-size: 15px;
+    }
+
+    .desk-feed-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 14px;
+      padding: 18px 22px;
+    }
+
+    .desk-brief-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .desk-brief-card h4 {
+      margin: 0;
+      font-family: Georgia, "Iowan Old Style", serif;
+      font-size: 17px;
+      line-height: 1.32;
+      color: var(--ink);
+    }
+
+    .desk-brief-card p {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.5;
+      color: var(--ink-soft);
+    }
+
+    .desk-brief-actions {
+      margin-top: auto;
+      padding-top: 8px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .desk-pager {
+      padding: 0 22px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -1523,11 +1710,12 @@
         <span>Public Audit</span>
       </a>
       <nav class="nav-links" aria-label="Report sections">
-        <a class="nav-link" href="#sec-stories">Key Findings</a>
-        <a class="nav-link" href="#sec-charts">Spending Over Time</a>
-        <a class="nav-link" href="#sec-graph">Connections Map</a>
+        <a class="nav-link" href="#sec-stories">Front Page</a>
+        <a class="nav-link" href="#sec-desks">6 Investigations</a>
+        <a class="nav-link" href="#sec-charts">Spending</a>
+        <a class="nav-link" href="#sec-graph">Map</a>
         <a class="nav-link" href="#sec-queue">Watchlist</a>
-        <a class="nav-link" href="#sec-dossiers">More Briefs</a>
+        <a class="nav-link" href="#sec-dossiers">Briefs</a>
         <button id="terms-btn" type="button" aria-pressed="false" class="sec" style="min-height:40px;padding:7px 14px;font-size:14.5px;" onclick="toggleOfficialTerms()">Official Terms: Off</button>
         <button id="theme-btn" type="button" aria-pressed="false" class="sec" style="min-height:40px;padding:7px 14px;font-size:14.5px;" onclick="toggleTheme()">Dark Mode</button>
         <a id="hf-top-link" class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Raw Data (Hugging Face) <span aria-hidden="true">&#8599;</span><span class="sr-only"> (opens in a new tab)</span></a>
@@ -1562,11 +1750,12 @@
       <strong>Public Audit Menu</strong>
       <button type="button" class="sec" style="min-height:36px;padding:4px 10px;font-size:13.5px;width:auto;" onclick="scrollBackToTop()">Top &#8593;</button>
     </div>
-    <a class="nav-link" href="#sec-stories" onclick="closeFloatingNav()">Key Findings</a>
+    <a class="nav-link" href="#sec-stories" onclick="closeFloatingNav()">Front Page</a>
+    <a class="nav-link" href="#sec-desks" onclick="closeFloatingNav()">6 Investigations</a>
     <a class="nav-link" href="#sec-charts" onclick="closeFloatingNav()">Spending Over Time</a>
     <a class="nav-link" href="#sec-graph" onclick="closeFloatingNav()">Connections Map</a>
     <a class="nav-link" href="#sec-queue" onclick="closeFloatingNav()">Watchlist</a>
-    <a class="nav-link" href="#sec-dossiers" onclick="closeFloatingNav()">More Briefs</a>
+    <a class="nav-link" href="#sec-dossiers" onclick="closeFloatingNav()">Briefs &amp; Appendix</a>
     <div class="floating-nav-divider" aria-hidden="true"></div>
     <button id="fab-terms-btn" type="button" aria-pressed="false" class="sec" style="padding:8px 14px;font-size:14.5px;" onclick="toggleOfficialTerms()">Official Terms: Off</button>
     <button id="fab-theme-btn" type="button" aria-pressed="false" class="sec" style="padding:8px 14px;font-size:14.5px;" onclick="toggleTheme()">Dark Mode</button>
@@ -1619,14 +1808,59 @@
       </div>
     </section>
 
-    <!-- Section 1: Featured Findings -->
+    <!-- Section 1: Front Page Lead Stories -->
     <section id="sec-stories" class="section-block">
       <div class="section-intro">
-        <h2>Key Findings</h2>
-        <p>Each report below was cross-checked across IRS, Treasury, Labor Department, and federal contract files, then reviewed blind with organization names and dollar scale masked.</p>
+        <h2>Front Page: Top Findings</h2>
+        <p>Start with our highest-impact investigations below, then browse all six audit desks right underneath. Every finding was verified blind across IRS, Treasury, Labor Department, and federal contract records.</p>
       </div>
       <div id="story-list" class="story-list">
         <article class="story-card"><p class="story-deck">Loading findings...</p></article>
+      </div>
+      <div id="stories-more-bar" class="stories-more-bar" style="display:none;">
+        <button id="btn-toggle-stories" type="button" class="sec" aria-expanded="false" onclick="toggleAllFeaturedStories()">Show All Lead Investigations</button>
+      </div>
+    </section>
+
+    <!-- Section 1B: 6 Investigative Desks Directory & Filterable Workspace -->
+    <section id="sec-desks" class="section-block">
+      <div class="section-intro">
+        <h2>Explore by Investigation: 6 Audit Desks</h2>
+        <p>Pick any topic card below to browse verified blind reviews, search by charity or contractor, or jump straight into the underlying ledger table.</p>
+      </div>
+      <div id="desk-grid" class="desk-grid" role="tablist" aria-label="Six investigative audit desks">
+        <div class="desk-card"><p class="desk-card-hook">Loading audit desks...</p></div>
+      </div>
+      <div id="desk-workspace" class="desk-workspace" role="tabpanel" aria-live="polite">
+        <div class="desk-explainer">
+          <div>
+            <h3 id="desk-active-title">Select an audit desk above</h3>
+            <p id="desk-active-desc">Loading verified blind audit briefs...</p>
+          </div>
+          <div class="toolbar">
+            <button id="desk-jump-btn" type="button" class="primary" style="min-height:44px;font-size:14.5px;" onclick="jumpToActiveDeskLedger()">Open Matching Ledger &rarr;</button>
+          </div>
+        </div>
+        <div class="desk-controls">
+          <label class="sr-only" for="desk-search-input">Filter findings inside this desk</label>
+          <input id="desk-search-input" type="search" placeholder="Filter this desk by organization, award, or keyword..." oninput="onDeskFilterChange()" />
+          <div class="toolbar">
+            <button id="desk-btn-verified" type="button" class="filter-btn active" aria-pressed="true" onclick="setDeskVerifiedOnly(true)">Verified 3/3 Only</button>
+            <button id="desk-btn-all" type="button" class="filter-btn" aria-pressed="false" onclick="setDeskVerifiedOnly(false)">All Reviewed</button>
+            <label class="sr-only" for="desk-sort-select">Sort findings</label>
+            <select id="desk-sort-select" onchange="onDeskFilterChange()" style="min-height:44px;">
+              <option value="newest">Sort: Newest First</option>
+              <option value="largest">Sort: Largest Dollar Scale</option>
+            </select>
+          </div>
+        </div>
+        <div id="desk-feed-grid" class="desk-feed-grid">
+          <div class="empty-state">Loading desk findings...</div>
+        </div>
+        <div id="desk-pager" class="desk-pager" style="display:none;">
+          <span id="desk-pager-info" class="pill info"></span>
+          <button id="desk-more-btn" type="button" class="sec" style="min-height:44px;" onclick="loadMoreDeskCards()">Show 6 More Findings</button>
+        </div>
       </div>
     </section>
 
@@ -2378,13 +2612,322 @@ async function init() {
 }
 
 function openBlindFeedView() {
+  scrollToSection('sec-desks');
+}
+
+let liveBlindFeedData = null;
+let activeDeskSlug = '';
+let deskVerifiedOnly = true;
+let deskPageSize = 6;
+let showAllFeatured = false;
+let lastBlindFeedUpdatedAt = '';
+
+function getHashDeskSlug() {
+  const m = String(window.location.hash || '').match(/desk=([a-z0-9-]+)/i);
+  return m ? m[1].toLowerCase() : '';
+}
+
+function selectDesk(slug, opts = {}) {
+  if (!liveBlindFeedData || !(liveBlindFeedData.desks || []).length) return;
+  const desks = liveBlindFeedData.desks;
+  const target = desks.find((d) => d.slug === slug) || desks[0];
+  activeDeskSlug = target.slug;
+  deskPageSize = 6;
+  const inp = document.getElementById('desk-search-input');
+  if (inp && opts.clearSearch) inp.value = '';
+  if (opts.updateHash !== false && history && history.replaceState) {
+    history.replaceState(null, '', `#desk=${encodeURIComponent(activeDeskSlug)}`);
+  }
+  renderDeskDirectory();
+  renderDeskWorkspace();
+  if (opts.scroll) scrollToSection('desk-workspace');
+}
+
+function setDeskVerifiedOnly(flag) {
+  deskVerifiedOnly = Boolean(flag);
+  deskPageSize = 6;
+  const bVer = document.getElementById('desk-btn-verified');
+  const bAll = document.getElementById('desk-btn-all');
+  if (bVer) { bVer.classList.toggle('active', deskVerifiedOnly); bVer.setAttribute('aria-pressed', String(deskVerifiedOnly)); }
+  if (bAll) { bAll.classList.toggle('active', !deskVerifiedOnly); bAll.setAttribute('aria-pressed', String(!deskVerifiedOnly)); }
+  renderDeskWorkspace();
+}
+
+function onDeskFilterChange() {
+  deskPageSize = 6;
+  renderDeskWorkspace();
+}
+
+function loadMoreDeskCards() {
+  deskPageSize += 6;
+  renderDeskWorkspace();
+}
+
+function jumpToActiveDeskLedger() {
+  if (!liveBlindFeedData) return;
+  const desk = (liveBlindFeedData.desks || []).find((d) => d.slug === activeDeskSlug);
+  const key = (desk && desk.watchlist_key) || 'BLIND_VERIFIED';
   const sel = document.getElementById('det-select');
-  if (sel) sel.value = 'BLIND_VERIFIED';
-  loadLeads('BLIND_VERIFIED');
+  if (sel && Array.from(sel.options).some((o) => o.value === key)) {
+    sel.value = key;
+    loadLeads(key);
+  } else {
+    if (sel) sel.value = 'BLIND_VERIFIED';
+    loadLeads('BLIND_VERIFIED');
+  }
   scrollToSection('sec-queue');
 }
 
-let lastBlindFeedUpdatedAt = '';
+async function openBlindBriefInModal(item) {
+  const bd = document.getElementById('drill-backdrop');
+  const body = document.getElementById('drill-body');
+  const backBtn = document.getElementById('drill-back-btn');
+  const crumb = document.getElementById('drill-crumb');
+  if (!bd || !body) return;
+  lastDrillTrigger = document.activeElement;
+  drillStack.length = 0;
+  if (backBtn) backBtn.style.display = 'none';
+  if (crumb) crumb.textContent = `${item.short_tag || 'Blind Audit'} · ${item.outcome_badge || 'Verified'}`;
+
+  bd.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  body.replaceChildren();
+
+  const kick = document.createElement('div');
+  kick.className = 'drill-kicker';
+  kick.textContent = `${item.short_tag || 'Blind 3-Lab Audit'} · ${item.outcome_badge || ''}`;
+  const h2 = document.createElement('h2');
+  h2.id = 'drill-headline';
+  h2.className = 'drill-headline';
+  h2.textContent = item.title || item.display_name || 'Audit Record';
+  const lede = document.createElement('p');
+  lede.className = 'drill-lede';
+  lede.textContent = item.plain_summary || '';
+
+  const bar = document.createElement('div');
+  bar.className = 'toolbar';
+  bar.style.marginBottom = '16px';
+  if (item.ein) {
+    const bOrg = document.createElement('button');
+    bOrg.type = 'button';
+    bOrg.className = 'primary';
+    bOrg.style.minHeight = '44px';
+    bOrg.textContent = 'Open Charity Profile & Chart';
+    bOrg.addEventListener('click', () => { closeDrilldown(); quickInspect(String(item.ein)); });
+    bar.appendChild(bOrg);
+  }
+  if (item.usaspending_url) {
+    const a = document.createElement('a');
+    a.href = item.usaspending_url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.className = 'btn';
+    a.textContent = 'Verify on USAspending.gov ↗';
+    bar.appendChild(a);
+  }
+
+  const mmdHost = document.createElement('div');
+  mmdHost.style.marginBottom = '14px';
+  const pre = document.createElement('pre');
+  pre.style.whiteSpace = 'pre-wrap';
+  pre.style.fontSize = '13.5px';
+  pre.style.background = 'var(--paper-alt)';
+  pre.style.padding = '14px';
+  pre.style.borderRadius = '10px';
+  pre.style.overflowX = 'auto';
+  pre.textContent = 'Loading full technical audit record...';
+
+  body.append(kick, h2, lede, bar, mmdHost, pre);
+  const closeBtn = document.getElementById('drill-close-btn');
+  if (closeBtn) closeBtn.focus();
+
+  try {
+    const detail = await fetchJson(`/api/dossier-detail?kind=dossier&id=${encodeURIComponent(item.item_id)}`, 'detail');
+    pre.textContent = detail.markdown || 'Full technical record unavailable.';
+  } catch (err) {
+    if (err.name !== 'AbortError') pre.textContent = `Could not load full technical record: ${err.message}`;
+  }
+}
+
+function renderDeskDirectory() {
+  const grid = document.getElementById('desk-grid');
+  if (!grid || !liveBlindFeedData) return;
+  const desks = liveBlindFeedData.desks || [];
+  grid.replaceChildren();
+  for (const d of desks) {
+    const selected = d.slug === activeDeskSlug;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'desk-card';
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', String(selected));
+    btn.setAttribute('aria-controls', 'desk-workspace');
+
+    const top = document.createElement('div');
+    top.className = 'desk-card-top';
+    const ic = document.createElement('span');
+    ic.className = 'desk-icon';
+    ic.setAttribute('aria-hidden', 'true');
+    ic.textContent = d.icon || '📂';
+    const pill = document.createElement('span');
+    pill.className = d.verified_3of3_count > 0 ? 'pill' : 'pill info';
+    if (d.verified_3of3_count > 0) {
+      pill.textContent = `${d.verified_3of3_count} verified 3/3`;
+    } else if (d.queued_count > 0) {
+      pill.textContent = `${d.queued_count} queued for review`;
+    } else {
+      pill.textContent = `${d.total_count} reviewed`;
+    }
+    top.append(ic, pill);
+
+    const h3 = document.createElement('h3');
+    h3.className = 'desk-card-title';
+    h3.textContent = d.title || '';
+
+    const hook = document.createElement('p');
+    hook.className = 'desk-card-hook';
+    hook.textContent = d.hook || '';
+
+    const meta = document.createElement('div');
+    meta.className = 'desk-card-meta';
+    const leftM = document.createElement('span');
+    if (d.total_count > 0 && d.exposure_label) {
+      leftM.textContent = `${d.total_count} briefs · ${d.exposure_label}`;
+    } else if (d.queued_count > 0) {
+      leftM.textContent = `${d.queued_count} active targets ready`;
+    } else {
+      leftM.textContent = 'Browse findings';
+    }
+    const rightM = document.createElement('span');
+    rightM.setAttribute('aria-hidden', 'true');
+    rightM.textContent = selected ? 'Viewing ●' : 'Open →';
+    meta.append(leftM, rightM);
+
+    btn.append(top, h3, hook, meta);
+    btn.addEventListener('click', () => selectDesk(d.slug));
+    grid.appendChild(btn);
+  }
+}
+
+function renderDeskWorkspace() {
+  if (!liveBlindFeedData) return;
+  const desks = liveBlindFeedData.desks || [];
+  const desk = desks.find((d) => d.slug === activeDeskSlug) || desks[0];
+  if (!desk) return;
+
+  const tEl = document.getElementById('desk-active-title');
+  const dEl = document.getElementById('desk-active-desc');
+  const jBtn = document.getElementById('desk-jump-btn');
+  const grid = document.getElementById('desk-feed-grid');
+  const pager = document.getElementById('desk-pager');
+  const pInfo = document.getElementById('desk-pager-info');
+  const moreBtn = document.getElementById('desk-more-btn');
+
+  if (tEl) tEl.textContent = `${desk.icon || ''} ${desk.title}`;
+  if (dEl) dEl.textContent = desk.what_we_checked || desk.hook || '';
+  if (jBtn) jBtn.textContent = `${desk.watchlist_label || 'Open Matching Ledger'} →`;
+
+  const q = ((document.getElementById('desk-search-input') || {}).value || '').trim().toLowerCase();
+  const sortMode = ((document.getElementById('desk-sort-select') || {}).value || 'newest');
+
+  let items = (liveBlindFeedData.items || []).filter((it) => it.desk === desk.slug);
+  if (deskVerifiedOnly) {
+    const only3 = items.filter((it) => it.final_status === 'PROMOTED_DOSSIER' || Number(it.confirmed_count || 0) === 3);
+    if (only3.length > 0 || q) {
+      items = only3;
+    }
+  }
+  if (q) {
+    items = items.filter((it) =>
+      `${it.display_name || ''} ${it.title || ''} ${it.plain_summary || ''} ${it.award_identifier || ''} ${it.short_tag || ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }
+  if (sortMode === 'largest') {
+    items = [...items].sort((a, b) => Number(b.constant_dollars || 0) - Number(a.constant_dollars || 0));
+  } else {
+    items = [...items].sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+  }
+
+  grid.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.style.gridColumn = '1 / -1';
+    empty.textContent = q
+      ? `No findings in "${desk.title}" match "${q}". Try clearing the search filter or clicking "All Reviewed".`
+      : desk.queued_count > 0
+        ? `${desk.queued_count} public-record cases are queued in this desk for our 3-panel blind review sweep. Use "${desk.watchlist_label}" above to inspect the live data table right now.`
+        : 'No published blind reviews in this desk yet.';
+    grid.appendChild(empty);
+    if (pager) pager.style.display = 'none';
+    return;
+  }
+
+  const visible = items.slice(0, deskPageSize);
+  for (const it of visible) {
+    const card = document.createElement('article');
+    card.className = 'desk-brief-card';
+
+    const badges = document.createElement('div');
+    badges.className = 'toolbar';
+    if (it.amount_label) {
+      const bAmt = document.createElement('span');
+      bAmt.className = 'pill info';
+      bAmt.textContent = it.amount_label;
+      badges.appendChild(bAmt);
+    }
+    const bOut = document.createElement('span');
+    bOut.className = Number(it.confirmed_count || 0) === 3 ? 'pill' : 'pill amber';
+    bOut.textContent = it.outcome_badge || `${it.confirmed_count || 0}/3 Reviewed`;
+    badges.appendChild(bOut);
+    if (it.short_tag) {
+      const bTag = document.createElement('span');
+      bTag.className = 'pill info';
+      bTag.textContent = it.short_tag;
+      badges.appendChild(bTag);
+    }
+
+    const h4 = document.createElement('h4');
+    h4.textContent = it.title || it.display_name || 'Audit Finding';
+
+    const p = document.createElement('p');
+    p.textContent = it.plain_summary || '';
+
+    const acts = document.createElement('div');
+    acts.className = 'desk-brief-actions';
+    const btnRead = document.createElement('button');
+    btnRead.type = 'button';
+    btnRead.className = 'primary';
+    btnRead.style.minHeight = '42px';
+    btnRead.style.fontSize = '14px';
+    btnRead.textContent = 'Read Audit Record →';
+    btnRead.addEventListener('click', () => openBlindBriefInModal(it));
+    acts.appendChild(btnRead);
+
+    if (it.ein) {
+      const btnOrg = document.createElement('button');
+      btnOrg.type = 'button';
+      btnOrg.className = 'sec';
+      btnOrg.style.minHeight = '42px';
+      btnOrg.style.fontSize = '14px';
+      btnOrg.textContent = 'Org Chart & Links';
+      btnOrg.addEventListener('click', () => quickInspect(String(it.ein)));
+      acts.appendChild(btnOrg);
+    }
+
+    card.append(badges, h4, p, acts);
+    grid.appendChild(card);
+  }
+
+  if (pager && pInfo && moreBtn) {
+    pager.style.display = 'flex';
+    pInfo.textContent = `Showing ${visible.length} of ${items.length} findings in ${desk.title}`;
+    moreBtn.style.display = visible.length < items.length ? '' : 'none';
+  }
+}
+
 async function refreshLiveBlindStatus() {
   const dot = document.getElementById('live-blind-dot');
   const titleEl = document.getElementById('live-blind-title');
@@ -2392,6 +2935,14 @@ async function refreshLiveBlindStatus() {
   if (!titleEl || !subEl) return;
   try {
     const feed = await fetchJson(apiUrl('/api/live-blind-feed'));
+    liveBlindFeedData = feed;
+    if (!activeDeskSlug && (feed.desks || []).length) {
+      const hashSlug = getHashDeskSlug();
+      const valid = (feed.desks || []).find((x) => x.slug === hashSlug);
+      activeDeskSlug = valid ? valid.slug : feed.desks[0].slug;
+    }
+    renderDeskDirectory();
+    renderDeskWorkspace();
     const d = feed.daemon || {};
     const running = Boolean(d.running);
     if (dot) dot.classList.toggle('idle', !running);
@@ -2494,10 +3045,29 @@ function renderKpis(t) {
   }
 }
 
+function toggleAllFeaturedStories() {
+  showAllFeatured = !showAllFeatured;
+  renderFeaturedStories((storiesBundle && storiesBundle.featured_stories) || []);
+}
+
 function renderFeaturedStories(stories) {
   const host = document.getElementById('story-list');
   host.replaceChildren();
-  for (const s of stories) {
+  const visibleStories = showAllFeatured ? stories : stories.slice(0, 3);
+  const moreBar = document.getElementById('stories-more-bar');
+  const moreBtn = document.getElementById('btn-toggle-stories');
+  if (moreBar && moreBtn) {
+    if (stories.length > 3) {
+      moreBar.style.display = 'flex';
+      moreBtn.setAttribute('aria-expanded', String(showAllFeatured));
+      moreBtn.textContent = showAllFeatured
+        ? 'Show Top 3 Front-Page Stories Only'
+        : `Show All ${stories.length} Front-Page Investigations`;
+    } else {
+      moreBar.style.display = 'none';
+    }
+  }
+  for (const s of visibleStories) {
     const art = document.createElement('article');
     art.className = 'story-card';
 

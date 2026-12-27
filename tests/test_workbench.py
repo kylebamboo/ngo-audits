@@ -972,3 +972,46 @@ def test_favicon_assets_served_with_headers() -> None:
         srv.shutdown()
         srv.server_close()
 
+
+def test_six_desk_newsroom_homepage_and_etl() -> None:
+    """Verify the 6-Desk newsroom directory, desk tags, and HTML workspace are wired cleanly."""
+    from workbench.app import create_server
+    from workbench.website_etl import DESK_CATALOG, run_website_etl
+
+    etl = run_website_etl()
+    desks = etl.get("desks") or []
+    assert len(desks) == len(DESK_CATALOG) == 6
+    valid_slugs = {d["slug"] for d in desks}
+    assert valid_slugs == {
+        "phantom-savings",
+        "insiders-boards",
+        "middlemen-hidden",
+        "audit-warnings",
+        "private-contractors",
+        "bans-exclusions",
+    }
+    for item in etl.get("items") or []:
+        assert item.get("desk") in valid_slugs
+
+    srv = create_server(host="127.0.0.1", port=0, public_mode=True)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with httpx.Client(timeout=15.0) as client:
+            r_html = client.get(f"{base}/")
+            assert r_html.status_code == 200
+            for marker in ('id="sec-desks"', 'id="desk-grid"', 'id="desk-workspace"', 'id="desk-search-input"', 'id="btn-toggle-stories"'):
+                assert marker in r_html.text, f"Missing {marker} in 6-Desk homepage"
+
+            r_feed = client.get(f"{base}/api/live-blind-feed")
+            assert r_feed.status_code == 200
+            feed = r_feed.json()
+            assert len(feed.get("desks") or []) == 6
+            assert all(d.get("title") and d.get("hook") for d in feed["desks"])
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+

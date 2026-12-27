@@ -37,6 +37,121 @@ _AWARD_ID_RE = re.compile(r"\b((?:ASST_NON|CONT_AWD|CONT_IDV)_[A-Za-z0-9_.-]+)\b
 _EIN_RE = re.compile(r"\b(\d{9}|\d{2}-\d{7})\b")
 _UEI_RE = re.compile(r"\b([A-Z0-9]{12})\b")
 
+DESK_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "slug": "phantom-savings",
+        "icon": "✂️",
+        "title": "Phantom Savings & Ledger Math",
+        "hook": "Where reported 2025 cuts counted cash already paid out, or unused credit limits never funded.",
+        "what_we_checked": (
+            "We matched 2025 termination claims line by line against Treasury outlays, multi-year ceilings, "
+            "and modification histories to separate real unspent balances from unfunded caps."
+        ),
+        "watchlist_key": "d02_termination_ledger_mismatch",
+        "watchlist_label": "Open Canceled Contracts Ledger",
+        "pockets": ("d02_descope", "d02_outlay", "d02_other"),
+    },
+    {
+        "slug": "insiders-boards",
+        "icon": "🏛️",
+        "title": "Insiders, Boards & Shared Roofs",
+        "hook": "Smaller aid groups, charities sharing an office with for-profit firms, and overlapping boards.",
+        "what_we_checked": (
+            "We cross-checked charity tax returns, physical street addresses, lobbying disclosures, and board "
+            "rosters to flag shared-office charity/for-profit hubs and overlapping officer networks."
+        ),
+        "watchlist_key": "d10_co_located_hybrids_and_vendor_self_dealing",
+        "watchlist_label": "Open Shared-Office Watchlist",
+        "pockets": ("sub15m_pol", "d10_hybrid", "m3_mature"),
+    },
+    {
+        "slug": "middlemen-hidden",
+        "icon": "🌍",
+        "title": "Middlemen & Hidden Recipients",
+        "hook": "How aid hops through World Bank accounts, UN agencies, and Beltway primes into contested zones.",
+        "what_we_checked": (
+            "We traced prime grants into sub-award filings, international aid ledgers, and public cross-records "
+            "to track pass-through layers and identify recipients hidden behind redacted labels."
+        ),
+        "watchlist_key": "WORLD_BANK_BUCKETS",
+        "watchlist_label": "Open World Bank & Hidden Aid Tables",
+        "pockets": ("v22_cascade", "v22_d11"),
+    },
+    {
+        "slug": "audit-warnings",
+        "icon": "📋",
+        "title": "Ignored Audit Warnings & Overhead",
+        "hook": "Groups winning new awards after repeat CPA warnings, hugging the $750K audit line, or spiking HQ overhead.",
+        "what_we_checked": (
+            "We linked federal Single Audit findings and corrective action plans against post-warning grant awards, "
+            "$750K audit-threshold patterns, and multi-year charity overhead ratios."
+        ),
+        "watchlist_key": "d04_capacity_and_notch_bunching",
+        "watchlist_label": "Open Missing Audits & Overhead Watchlist",
+        "pockets": ("fac_repeat", "d01_overhead", "d04_notch", "d05_clone"),
+    },
+    {
+        "slug": "private-contractors",
+        "icon": "🏢",
+        "title": "Private Contractors & Stock Plans",
+        "hook": "Billion-dollar for-profit aid contractors tracked via Labor Department employee retirement filings.",
+        "what_we_checked": (
+            "Because private contractors do not file public Form 990 charity returns, we paired federal contract "
+            "outlays with Department of Labor Form 5500 employee-stock and benefit-plan disclosures."
+        ),
+        "watchlist_key": "TOP_RECIPIENTS",
+        "watchlist_label": "Open Top Contractors & Recipients",
+        "pockets": ("forprofit_esop",),
+    },
+    {
+        "slug": "bans-exclusions",
+        "icon": "🚫",
+        "title": "Bans, Suspensions & Watchdog Flags",
+        "hook": "Checking federal debarment lists, health exclusions, and World Bank bans against aid recipients.",
+        "what_we_checked": (
+            "We joined 248,900+ public SAM.gov, HHS-OIG, World Bank, and Treasury sanction records by exact entity ID "
+            "against prime awards and sub-awards, separating lawful closeouts from active exposure."
+        ),
+        "watchlist_key": "BLIND_VERIFIED",
+        "watchlist_label": "Open Full Blind Audit Feed",
+        "pockets": ("v22_d13", "blind_audit"),
+    },
+)
+
+_POCKET_TO_DESK: dict[str, str] = {
+    pocket: desk["slug"]
+    for desk in DESK_CATALOG
+    for pocket in desk["pockets"]
+}
+
+
+def _count_queued_by_desk(reports_dir: Path) -> dict[str, int]:
+    """Count materialized candidate rows per desk across v2.2 queue JSON reports."""
+    counts: dict[str, int] = {d["slug"]: 0 for d in DESK_CATALOG}
+    spec_files: list[tuple[str, str, str]] = [
+        ("v22_sub15m_pol_queue.json", "queue", "insiders-boards"),
+        ("v22_fac_repeat_queue.json", "pilot_queue", "audit-warnings"),
+        ("v22_cascade_and_d11_queue.json", "cascade_queue", "middlemen-hidden"),
+        ("v22_cascade_and_d11_queue.json", "d11_queue", "middlemen-hidden"),
+        ("v22_forprofit_esop_queue.json", "queue", "private-contractors"),
+        ("v22_d01_d04_queue.json", "d01_queue", "audit-warnings"),
+        ("v22_d01_d04_queue.json", "d04_queue", "audit-warnings"),
+        ("v22_d13_debarment_queue.json", "pilot_queue", "bans-exclusions"),
+    ]
+    cache: dict[str, dict[str, Any]] = {}
+    for fname, key, slug in spec_files:
+        p = reports_dir / fname
+        if not p.exists():
+            continue
+        if fname not in cache:
+            try:
+                cache[fname] = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                cache[fname] = {}
+        rows = cache[fname].get(key) or []
+        counts[slug] = counts.get(slug, 0) + len(rows)
+    return counts
+
 
 def _esc(p: Path) -> str:
     return str(p).replace("'", "''")
@@ -103,7 +218,7 @@ def _build_reader_summary(
             f"All three blind review panels confirmed that cancellation savings reported on {agency_lbl} contract "
             f"{award_id or 'records'} ({org_name}{for_txt}) largely came from lowering an unfunded maximum spending cap "
             f"rather than canceling already-funded obligations"
-            + (f" — an unsupported gap of {del_s} against a {anc_s} baseline." if del_s else ".")
+            + (f", leaving an unsupported gap of {del_s} against a {anc_s} baseline." if del_s else ".")
         )
         return headline, summary
 
@@ -531,6 +646,7 @@ def run_website_etl(
                 "packet_id": p["packet_id"],
                 "detector_id": p["detector_id"],
                 "pocket": pocket,
+                "desk": _POCKET_TO_DESK.get(pocket, "bans-exclusions"),
                 "display_name": org_disp,
                 "title": headline,
                 "select_label": f"{org_disp} ({amt_lbl}) • {outcome_badge}" if amt_lbl else f"{org_disp} • {outcome_badge}",
@@ -583,10 +699,36 @@ def run_website_etl(
         except Exception:
             pass
 
+    queued_by_desk = _count_queued_by_desk(reports_dir)
+    desks_summary: list[dict[str, Any]] = []
+    for spec in DESK_CATALOG:
+        slug = spec["slug"]
+        d_items = [x for x in ordered if x.get("desk") == slug]
+        d_prom = [x for x in d_items if x.get("final_status") == "PROMOTED_DOSSIER" or x.get("confirmed_count") == 3]
+        d_usd = sum(float(x.get("constant_dollars") or 0.0) for x in d_items)
+        desks_summary.append(
+            {
+                "slug": slug,
+                "icon": spec["icon"],
+                "title": spec["title"],
+                "hook": spec["hook"],
+                "what_we_checked": spec["what_we_checked"],
+                "watchlist_key": spec["watchlist_key"],
+                "watchlist_label": spec["watchlist_label"],
+                "verified_3of3_count": len(d_prom),
+                "total_count": len(d_items),
+                "queued_count": int(queued_by_desk.get(slug, 0)),
+                "total_exposure_usd": round(d_usd, 2),
+                "exposure_label": format_human_usd(d_usd) if d_usd >= 1000 else "",
+                "top_headline": d_items[0]["title"] if d_items else "",
+            }
+        )
+
     payload = {
         "updated_at": datetime.now(UTC).isoformat(),
         "total_public_blind_dossiers": len(ordered),
         "promoted_3of3_count": len(promoted),
+        "desks": desks_summary,
         "daemon": daemon_state,
         "items": ordered,
     }
