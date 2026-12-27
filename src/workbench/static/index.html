@@ -1722,12 +1722,12 @@
         <span>Public Audit</span>
       </a>
       <nav class="nav-links" aria-label="Report sections">
-        <a class="nav-link" href="#sec-stories">Front Page</a>
-        <a class="nav-link" href="#sec-desks">6 Investigations</a>
+        <a class="nav-link" href="#sec-stories">Top Stories</a>
+        <a class="nav-link" href="#sec-desks">Topics</a>
         <a class="nav-link" href="#sec-charts">Spending</a>
         <a class="nav-link" href="#sec-graph">Map</a>
         <a class="nav-link" href="#sec-queue">Watchlist</a>
-        <a class="nav-link" href="#sec-dossiers">Briefs</a>
+        <a class="nav-link" href="#sec-dossiers">Archive</a>
         <button id="terms-btn" type="button" aria-pressed="false" class="sec" style="min-height:40px;padding:7px 14px;font-size:14.5px;" onclick="toggleOfficialTerms()">Official Terms: Off</button>
         <button id="theme-btn" type="button" aria-pressed="false" class="sec" style="min-height:40px;padding:7px 14px;font-size:14.5px;" onclick="toggleTheme()">Dark Mode</button>
         <a id="hf-top-link" class="hf-cta" href="https://huggingface.co/datasets/kylebamboo/usaid-full-history" target="_blank" rel="noopener noreferrer">Raw Data (Hugging Face) <span aria-hidden="true">&#8599;</span><span class="sr-only"> (opens in a new tab)</span></a>
@@ -1762,12 +1762,12 @@
       <strong>Public Audit Menu</strong>
       <button type="button" class="sec" style="min-height:36px;padding:4px 10px;font-size:13.5px;width:auto;" onclick="scrollBackToTop()">Top &#8593;</button>
     </div>
-    <a class="nav-link" href="#sec-stories" onclick="closeFloatingNav()">Front Page</a>
-    <a class="nav-link" href="#sec-desks" onclick="closeFloatingNav()">6 Investigations</a>
+    <a class="nav-link" href="#sec-stories" onclick="closeFloatingNav()">Top Stories</a>
+    <a class="nav-link" href="#sec-desks" onclick="closeFloatingNav()">Browse by Topic</a>
     <a class="nav-link" href="#sec-charts" onclick="closeFloatingNav()">Spending Over Time</a>
     <a class="nav-link" href="#sec-graph" onclick="closeFloatingNav()">Connections Map</a>
     <a class="nav-link" href="#sec-queue" onclick="closeFloatingNav()">Watchlist</a>
-    <a class="nav-link" href="#sec-dossiers" onclick="closeFloatingNav()">Briefs &amp; Appendix</a>
+    <a class="nav-link" href="#sec-dossiers" onclick="closeFloatingNav()">Case Archive</a>
     <div class="floating-nav-divider" aria-hidden="true"></div>
     <button id="fab-terms-btn" type="button" aria-pressed="false" class="sec" style="padding:8px 14px;font-size:14.5px;" onclick="toggleOfficialTerms()">Official Terms: Off</button>
     <button id="fab-theme-btn" type="button" aria-pressed="false" class="sec" style="padding:8px 14px;font-size:14.5px;" onclick="toggleTheme()">Dark Mode</button>
@@ -1808,54 +1808,54 @@
       <div class="kpi-card"><span class="num">...</span><span class="label">Loading federal totals</span></div>
     </section>
 
-    <!-- Live Always-On 3-Lab Blind Audit Status Bar -->
-    <section id="live-blind-bar" class="live-blind-bar" aria-label="Always-on blind audit sweep status" aria-live="polite">
+    <!-- Live Independent Review Status Bar -->
+    <section id="live-blind-bar" class="live-blind-bar" aria-label="Independent review status" aria-live="polite">
       <div class="live-blind-left">
         <span id="live-blind-dot" class="live-dot idle" aria-hidden="true"></span>
-        <strong id="live-blind-title">3-Lab Blind Audit Feed: Loading...</strong>
-        <span id="live-blind-sub" class="live-blind-sub">Checking latest blind dossiers synced into this report...</span>
+        <strong id="live-blind-title">Independent Reviews: Loading...</strong>
+        <span id="live-blind-sub" class="live-blind-sub">Checking latest verified case files synced into this report...</span>
       </div>
       <div class="toolbar">
-        <button type="button" class="sec" style="min-height:42px;font-size:14.5px;" onclick="openBlindFeedView()">View Live Blind Feed &rarr;</button>
+        <button type="button" class="sec" style="min-height:42px;font-size:14.5px;" onclick="openBlindFeedView()">Browse Case Files &rarr;</button>
       </div>
     </section>
 
-    <!-- Section 1: Front Page Lead Stories -->
+    <!-- Section 1: Lead Investigations -->
     <section id="sec-stories" class="section-block">
       <div class="section-intro">
-        <h2>Front Page: Top Findings</h2>
-        <p>Start with our highest-impact investigations below, then browse all six audit desks right underneath. Every finding was verified blind across IRS, Treasury, Labor Department, and federal contract records.</p>
+        <h2>What We Found</h2>
+        <p>Cross-checked across IRS filings, Treasury outlays, Labor Department disclosures, and federal contracts, with organization names and dollar totals hidden during review.</p>
       </div>
       <div id="story-list" class="story-list">
         <article class="story-card"><p class="story-deck">Loading findings...</p></article>
       </div>
       <div id="stories-more-bar" class="stories-more-bar" style="display:none;">
-        <button id="btn-toggle-stories" type="button" class="sec" aria-expanded="false" onclick="toggleAllFeaturedStories()">Show All Lead Investigations</button>
+        <button id="btn-toggle-stories" type="button" class="sec" aria-expanded="false" onclick="toggleAllFeaturedStories()">Read All Featured Stories</button>
       </div>
     </section>
 
-    <!-- Section 1B: 6 Investigative Desks Directory & Filterable Workspace -->
+    <!-- Section 1B: Browse by Topic -->
     <section id="sec-desks" class="section-block">
       <div class="section-intro">
-        <h2>Explore by Investigation: 6 Audit Desks</h2>
-        <p>Pick any topic card below to browse verified blind reviews, search by charity or contractor, or jump straight into the underlying ledger table.</p>
+        <h2>Browse by Topic</h2>
+        <p>Pick a subject below to read verified case files, search by organization, or open the underlying spending table.</p>
       </div>
-      <div id="desk-grid" class="desk-grid" role="tablist" aria-label="Six investigative audit desks">
-        <div class="desk-card"><p class="desk-card-hook">Loading audit desks...</p></div>
+      <div id="desk-grid" class="desk-grid" role="tablist" aria-label="Investigation topics">
+        <div class="desk-card"><p class="desk-card-hook">Loading topics...</p></div>
       </div>
       <div id="desk-workspace" class="desk-workspace" role="tabpanel" aria-live="polite">
         <div class="desk-explainer">
           <div>
-            <h3 id="desk-active-title">Select an audit desk above</h3>
-            <p id="desk-active-desc">Loading verified blind audit briefs...</p>
+            <h3 id="desk-active-title">Pick a topic above</h3>
+            <p id="desk-active-desc">Loading verified case files...</p>
           </div>
           <div class="toolbar">
-            <button id="desk-jump-btn" type="button" class="primary" style="min-height:44px;font-size:14.5px;" onclick="jumpToActiveDeskLedger()">Open Matching Ledger &rarr;</button>
+            <button id="desk-jump-btn" type="button" class="primary" style="min-height:44px;font-size:14.5px;" onclick="jumpToActiveDeskLedger()">Open Spending Table &rarr;</button>
           </div>
         </div>
         <div class="desk-controls">
-          <label class="sr-only" for="desk-search-input">Filter findings inside this desk</label>
-          <input id="desk-search-input" type="search" placeholder="Filter this desk by organization, award, or keyword..." oninput="onDeskFilterChange()" />
+          <label class="sr-only" for="desk-search-input">Filter findings inside this topic</label>
+          <input id="desk-search-input" type="search" placeholder="Filter by organization, award, or keyword..." oninput="onDeskFilterChange()" />
           <div class="toolbar">
             <button id="desk-btn-top50" type="button" class="filter-btn active" aria-pressed="true" style="display:none;" onclick="setDeskFilterMode('top50')">Top 50 Notable</button>
             <button id="desk-btn-verified" type="button" class="filter-btn active" aria-pressed="true" onclick="setDeskFilterMode('verified')">Verified 3/3 Only</button>
@@ -2026,11 +2026,11 @@
       </div>
     </section>
 
-    <!-- Section 5: Additional Audit Briefs + Collapsed Technical Appendix -->
+    <!-- Section 5: Full Case Archive & Source Documents -->
     <section id="sec-dossiers" class="section-block">
       <div class="section-intro">
-        <h2>More Audit Briefs &amp; Researcher Appendix</h2>
-        <p>Each brief opens with a short summary. Expand the technical appendix for exact line numbers and diagrams, or download the raw files on Hugging Face.</p>
+        <h2>Full Case Archive &amp; Source Documents</h2>
+        <p>Each record opens with a short summary. Expand the source record for exact filing lines and diagrams, or download the raw files on Hugging Face.</p>
       </div>
       <div class="panel-card">
         <div class="panel-bar">
@@ -3019,15 +3019,15 @@ async function refreshLiveBlindStatus() {
     const cur = d.current_packet;
     const rem = Number(d.queue_remaining || 0);
     titleEl.textContent = running
-      ? `Live 3-Lab Blind Audit Active: ${promoted} Verified 3/3 (${totalPub} Public Reviews)`
-      : `3-Lab Blind Audit Archive: ${promoted} Verified 3/3 (${totalPub} Public Reviews)`;
+      ? `Live Review Running: ${promoted} Unanimous Findings (${totalPub} Cases Checked)`
+      : `Independent Reviews: ${promoted} Unanimous Findings (${totalPub} Cases Checked)`;
     if (running && cur && cur.award_id) {
       const stage = String(d.status || 'RUNNING').replaceAll('_', ' ').toLowerCase();
-      subEl.textContent = `Currently auditing ${cur.pocket || 'lead'} (${stage}); ${rem.toLocaleString()} unadjudicated leads queued. Auto-syncs on completion.`;
+      subEl.textContent = `Currently reviewing ${cur.pocket || 'case'} (${stage}); ${rem.toLocaleString()} queued. New findings sync automatically.`;
     } else if (d.last_completed && d.last_completed.tag) {
-      subEl.textContent = `Last finished: ${d.last_completed.tag} (${d.last_completed.confirmed_count}/3); ${rem.toLocaleString()} leads in queue.`;
+      subEl.textContent = `Latest case checked: ${d.last_completed.tag} (${d.last_completed.confirmed_count}/3 panels agreed).`;
     } else {
-      subEl.textContent = 'Every completed 3-lab blind review automatically syncs into this dashboard.';
+      subEl.textContent = 'Every completed blind review automatically syncs into this report.';
     }
     // If new dossier landed since last poll and user is viewing BLIND_VERIFIED, refresh rows quietly
     const upd = String(feed.updated_at || '');
@@ -3146,8 +3146,8 @@ function renderFeaturedStories(stories) {
       moreBar.style.display = 'flex';
       moreBtn.setAttribute('aria-expanded', String(showAllFeatured));
       moreBtn.textContent = showAllFeatured
-        ? 'Show Top 3 Front-Page Stories Only'
-        : `Show All ${stories.length} Front-Page Investigations`;
+        ? 'Show Fewer Stories'
+        : `Read All ${stories.length} Featured Stories`;
     } else {
       moreBar.style.display = 'none';
     }
