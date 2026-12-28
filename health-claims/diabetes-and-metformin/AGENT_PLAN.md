@@ -1,0 +1,11 @@
+# Diabetes and metformin research plan
+
+| Agent | Assignment | Deliverable |
+| --- | --- | --- |
+| Prevention evidence | Extract DPP enrollment, intervention intensity, diagnosis criteria, withdrawal results, and long-term follow-up by original assignment. Compare high- and lower-risk groups and report absolute effects. | Timeline and table covering diagnosis rates, time without diabetes, cardiovascular and microvascular outcomes, and limits of post-trial comparisons. |
+| Treatment evidence | Compare UKPDS, subsequent reviews, and current adult type 2 diabetes recommendations. Extract trial comparators, glycemic effects, patient-important outcomes, and treatment-era differences. | Evidence table by outcome, with notes about how cardiovascular disease, heart failure, and chronic kidney disease affect drug choice. |
+| Lifestyle and access | Compare trial lifestyle programs with available community services. Search for referral, enrollment, completion, and concurrent prescribing data to test whether the services are complements or substitutes in practice. | Comparison of program intensity and a plan to assess access and uptake using a defined population and comparator. |
+| Safety reviewer | Verify product-specific U.S. labeling and guideline evidence on gastrointestinal effects, vitamin B12, kidney function, and lactic acidosis. | Risk table with relevant population, absolute frequency where known, and dated source. |
+| Methods and Lean reviewer | Check for differences in endpoint definitions, timescale, treatment changes after randomization, and dropout. Review the model's disjoint first-diagnosis counts and its pair of hypothetical scenarios. | Compile the Lean file and audit which interpretations follow from the observed outcomes. |
+
+The topic lead adjudicates claims by indication, baseline risk, comparator, endpoint, and time horizon. A disagreement about glucose control can coexist with agreement about uncertainty in long-term outcomes. Treat loss of statistical significance as uncertainty about the size and direction of an effect, and report the confidence interval where available. Close the review when reported estimates have defined denominators and uncertainty, and when any claim about prescribing incentives has direct evidence.
